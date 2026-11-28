@@ -52,6 +52,9 @@ CACHE_REFRESH_SEC = 300
 TIMER_LIST_FONT_FHD = 42
 TIMER_LIST_FONT_HD = 30
 
+# Barva celeho radku v EPG pro oznacene porady (zluta)
+EPG_MARK_COLOR = 0x00FFCC33
+
 _EPG_HOOKED = False
 _EPG_LIST_HOOKED = False
 _LIVE_REC_HOOKED = False
@@ -74,6 +77,12 @@ def init_plugin_config():
         cfg.auto_cleanup_days = ConfigSelectionNumber(0, 30, 1, default=2)
     if not hasattr(cfg, "live_rec_selector"):
         cfg.live_rec_selector = ConfigYesNo(default=False)
+    if not hasattr(cfg, "local_margin_before"):
+        cfg.local_margin_before = ConfigInteger(default=1, limits=(0, 120))
+    if not hasattr(cfg, "local_margin_after"):
+        cfg.local_margin_after = ConfigInteger(default=2, limits=(0, 180))
+    if not hasattr(cfg, "local_last_dirname"):
+        cfg.local_last_dirname = ConfigText(default="", fixed_size=False)
 
     for idx in range(1, 5):
         sec_name = "box%d" % idx
@@ -92,6 +101,12 @@ def init_plugin_config():
             b_cfg.user = ConfigText(default="", fixed_size=False)
         if not hasattr(b_cfg, "password"):
             b_cfg.password = ConfigPassword(default="", fixed_size=False)
+        if not hasattr(b_cfg, "margin_before"):
+            b_cfg.margin_before = ConfigInteger(default=1, limits=(0, 120))
+        if not hasattr(b_cfg, "margin_after"):
+            b_cfg.margin_after = ConfigInteger(default=2, limits=(0, 180))
+        if not hasattr(b_cfg, "last_dirname"):
+            b_cfg.last_dirname = ConfigText(default="", fixed_size=False)
 
 
 init_plugin_config()
@@ -144,6 +159,7 @@ def get_active_boxes():
         tag = b_cfg.tag.value.strip() or ("B%d" % idx)
         active.append(
             {
+                "id": idx,
                 "name": name,
                 "tag": tag,
                 "ip": ip_str,
@@ -153,6 +169,58 @@ def get_active_boxes():
             }
         )
     return active
+
+
+def get_box_saved_prefs(box):
+    cfg = config.plugins.remotetimerselect
+    try:
+        if box is None:
+            return (
+                int(cfg.local_margin_before.value),
+                int(cfg.local_margin_after.value),
+                str(cfg.local_last_dirname.value or ""),
+            )
+        idx = box.get("id")
+        if idx:
+            b_cfg = getattr(cfg, "box%d" % int(idx), None)
+            if b_cfg is not None:
+                return (
+                    int(b_cfg.margin_before.value),
+                    int(b_cfg.margin_after.value),
+                    str(b_cfg.last_dirname.value or ""),
+                )
+    except Exception:
+        pass
+    return 1, 2, ""
+
+
+def save_box_prefs(box, margin_before, margin_after, last_dirname):
+    cfg = config.plugins.remotetimerselect
+    try:
+        m_b = max(0, min(120, int(margin_before)))
+        m_a = max(0, min(180, int(margin_after)))
+        d_name = str(last_dirname or "")
+        if box is None:
+            cfg.local_margin_before.value = m_b
+            cfg.local_margin_after.value = m_a
+            cfg.local_last_dirname.value = d_name
+            cfg.local_margin_before.save()
+            cfg.local_margin_after.save()
+            cfg.local_last_dirname.save()
+        else:
+            idx = box.get("id")
+            if idx:
+                b_cfg = getattr(cfg, "box%d" % int(idx), None)
+                if b_cfg is not None:
+                    b_cfg.margin_before.value = m_b
+                    b_cfg.margin_after.value = m_a
+                    b_cfg.last_dirname.value = d_name
+                    b_cfg.margin_before.save()
+                    b_cfg.margin_after.save()
+                    b_cfg.last_dirname.save()
+        configfile.save()
+    except Exception:
+        pass
 
 
 class RemoteTimerSetupScreen(ConfigListScreen, Screen):
@@ -289,7 +357,8 @@ class BoxSelectorScreen(Screen):
         self.cancel_timers = list(cancel_timers) if cancel_timers else []
         self.cancel_idx = 0
         self.base_items = list(items)
-        self.focus_cancel = bool(self.cancel_timers)
+        # Vychozi kurzor je vzdy na prvnim radku seznamu prijimacu (lokalni sat)
+        self.focus_cancel = False
 
         desktop_w = 1920
         desktop_h = 1080
@@ -930,7 +999,16 @@ class ChangeTimerEndScreen(Screen):
 
 
 class RemoteTimerMarginScreen(ConfigListScreen, Screen):
-    def __init__(self, session, box, timer_data, default_before, default_after, existing_timer=None):
+    def __init__(
+        self,
+        session,
+        box,
+        timer_data,
+        default_before,
+        default_after,
+        existing_timer=None,
+        default_dirname="",
+    ):
         Screen.__init__(self, session)
         self.existing_timer = existing_timer
         box_title = box["name"] if box is not None else "This receiver"
@@ -1036,7 +1114,15 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
             else:
                 loc_choices = [("", "Automatic (current on box)")]
                 sync_timer_cache_async()
-        self.cfg_dirname = ConfigSelection(default=loc_choices[0][0], choices=loc_choices)
+
+        saved_dir = str(default_dirname or "").strip()
+        choice_keys = [c[0] for c in loc_choices]
+        if saved_dir and saved_dir not in choice_keys and saved_dir.startswith("/"):
+            loc_choices.append((saved_dir, saved_dir))
+            choice_keys.append(saved_dir)
+
+        initial_dir = saved_dir if (saved_dir and saved_dir in choice_keys) else loc_choices[0][0]
+        self.cfg_dirname = ConfigSelection(default=initial_dir, choices=loc_choices)
 
         self.list = [
             getConfigListEntry("Margin before event (min)", self.cfg_before),
@@ -1125,11 +1211,11 @@ def get_default_margins_minutes():
     try:
         margin_before = int(config.recording.margin_before.value)
     except Exception:
-        margin_before = 0
+        margin_before = 1
     try:
         margin_after = int(config.recording.margin_after.value)
     except Exception:
-        margin_after = 0
+        margin_after = 2
     return margin_before, margin_after
 
 
@@ -1929,10 +2015,9 @@ def on_box_selected(
         delete_timer_from_epg(session, payload, on_changed_callback=on_changed_callback)
         return
 
-    default_before, default_after = get_default_margins_minutes()
-
     if action == "LOCAL":
         local_existing = next((ex for ex in ex_list if ex.get("is_local")), None)
+        saved_before, saved_after, saved_dir = get_box_saved_prefs(None)
 
         def on_local_margins_confirmed(margins):
             if margins is None:
@@ -1941,6 +2026,7 @@ def on_box_selected(
                 delete_timer_from_epg(session, margins[1], on_changed_callback=on_changed_callback)
                 return
             m_before, m_after, is_infinite, selected_dirname = margins
+            save_box_prefs(None, m_before, m_after, selected_dirname)
             add_local_timer(
                 session,
                 timer_data,
@@ -1956,9 +2042,10 @@ def on_box_selected(
             RemoteTimerMarginScreen,
             None,
             timer_data,
-            default_before,
-            default_after,
+            saved_before,
+            saved_after,
             existing_timer=local_existing,
+            default_dirname=saved_dir,
         )
         return
 
@@ -1974,6 +2061,7 @@ def on_box_selected(
         ),
         None,
     )
+    saved_before, saved_after, saved_dir = get_box_saved_prefs(box)
 
     def on_margins_confirmed(margins):
         if margins is None:
@@ -1982,6 +2070,7 @@ def on_box_selected(
             delete_timer_from_epg(session, margins[1], on_changed_callback=on_changed_callback)
             return
         m_before, m_after, is_infinite, selected_dirname = margins
+        save_box_prefs(box, m_before, m_after, selected_dirname)
         send_timer_http(
             session,
             box,
@@ -1998,9 +2087,10 @@ def on_box_selected(
         RemoteTimerMarginScreen,
         box,
         timer_data,
-        default_before,
-        default_after,
+        saved_before,
+        saved_after,
         existing_timer=remote_existing,
+        default_dirname=saved_dir,
     )
 
 
@@ -3234,6 +3324,32 @@ def install_live_rec_hook():
         pass
 
 
+def _colorize_epg_result(res, color=EPG_MARK_COLOR):
+    if not isinstance(res, list) or len(res) < 2:
+        return res
+    new_res = [res[0]]
+    for entry in res[1:]:
+        if (
+            isinstance(entry, tuple)
+            and len(entry) >= 8
+            and entry[0] == eListboxPythonMultiContent.TYPE_TEXT
+        ):
+            lst = list(entry)
+            if len(lst) == 8:
+                lst.append(color)
+                lst.append(color)
+            elif len(lst) == 9:
+                lst[8] = color
+                lst.append(color)
+            else:
+                lst[8] = color
+                lst[9] = color
+            new_res.append(tuple(lst))
+        else:
+            new_res.append(entry)
+    return new_res
+
+
 def _wrap_epg_builder(orig_fn):
     try:
         sig = inspect.signature(orig_fn)
@@ -3278,9 +3394,11 @@ def _wrap_epg_builder(orig_fn):
                         break
 
                 marks = get_epg_marks(service, event_id, begin_time, duration)
-                if marks and not b_args[name_key].startswith(marks):
-                    b_args[name_key] = marks + b_args[name_key]
-                    return orig_fn(*bound.args, **bound.kwargs)
+                if marks:
+                    if not b_args[name_key].startswith(marks):
+                        b_args[name_key] = marks + b_args[name_key]
+                    res = orig_fn(*bound.args, **bound.kwargs)
+                    return _colorize_epg_result(res, EPG_MARK_COLOR)
 
             event_obj = None
             for k in ("event", "ev", "epgEvent", "epg_event"):
@@ -3298,15 +3416,17 @@ def _wrap_epg_builder(orig_fn):
 
                 marks = get_epg_marks(service, ev_id, ev_begin, ev_dur)
                 res = orig_fn(*bound.args, **bound.kwargs)
-                if marks and orig_name and not orig_name.startswith(marks) and isinstance(res, list):
-                    new_res = []
-                    for entry in res:
-                        if isinstance(entry, tuple) and orig_name in entry:
-                            entry = tuple(
-                                (marks + x if x == orig_name else x) for x in entry
-                            )
-                        new_res.append(entry)
-                    return new_res
+                if marks and isinstance(res, list):
+                    if orig_name and not orig_name.startswith(marks):
+                        new_res = []
+                        for entry in res:
+                            if isinstance(entry, tuple) and orig_name in entry:
+                                entry = tuple(
+                                    (marks + x if x == orig_name else x) for x in entry
+                                )
+                            new_res.append(entry)
+                        res = new_res
+                    return _colorize_epg_result(res, EPG_MARK_COLOR)
                 return res
         except Exception:
             pass
