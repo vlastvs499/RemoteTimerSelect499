@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 
 import NavigationInstance
 from enigma import (
+    RT_HALIGN_CENTER,
     RT_HALIGN_LEFT,
     RT_HALIGN_RIGHT,
     RT_VALIGN_CENTER,
@@ -68,6 +69,7 @@ _CACHE_LOCK = threading.Lock()
 _ACTIVE_POLL_TIMERS = []
 REMOTE_TIMER_CACHE = []
 REMOTE_LOCATIONS_CACHE = {}
+_TRUNCATED_INSTANT_RECS = {}
 
 
 def init_plugin_config():
@@ -114,6 +116,34 @@ def init_plugin_config():
 
 
 init_plugin_config()
+
+
+def _box_rec_key(box):
+    if box is None:
+        return "LOCAL"
+    return (str(box.get("ip", "")), int(box.get("port", 80)))
+
+
+def mark_truncated_instant_rec(box, end_ts):
+    key = _box_rec_key(box)
+    with _CACHE_LOCK:
+        _TRUNCATED_INSTANT_RECS[key] = int(end_ts)
+
+
+def is_truncated_instant_rec_active(box, active_end_ts):
+    key = _box_rec_key(box)
+    now_ts = int(time.time())
+    with _CACHE_LOCK:
+        saved_end = _TRUNCATED_INSTANT_RECS.get(key)
+        if saved_end is None:
+            return False
+        if not active_end_ts or int(active_end_ts) <= 0 or now_ts >= saved_end:
+            _TRUNCATED_INSTANT_RECS.pop(key, None)
+            return False
+        if abs(int(active_end_ts) - int(saved_end)) > 90:
+            _TRUNCATED_INSTANT_RECS.pop(key, None)
+            return False
+        return True
 
 
 def _ip_list_to_str(ip_val):
@@ -354,15 +384,143 @@ def open_setup_screen(session, callback=None, **kwargs):
     session.openWithCallback(_on_closed, RemoteTimerSetupScreen)
 
 
+class ConflictWarningScreen(Screen):
+    def __init__(self, session, cut_end_ts=None):
+        Screen.__init__(self, session)
+        self.setTitle("")
+
+        desktop_w = 1920
+        desktop_h = 1080
+        try:
+            sz = getDesktop(0).size()
+            desktop_w = sz.width()
+            desktop_h = sz.height()
+        except Exception:
+            pass
+
+        is_fhd = desktop_w >= 1920
+        if is_fhd:
+            win_w, win_h = 1080, 390
+            pad_x = 40
+            f_msg, f_ask, f_list, f_hint = 38, 34, 36, 24
+            y_msg, h_msg = 34, 64
+            y_ask, h_ask = 112, 52
+            y_list, item_h = 186, 56
+            y_hint, h_hint = 328, 38
+        else:
+            win_w, win_h = 760, 280
+            pad_x = 28
+            f_msg, f_ask, f_list, f_hint = 26, 24, 25, 18
+            y_msg, h_msg = 24, 46
+            y_ask, h_ask = 80, 38
+            y_list, item_h = 132, 40
+            y_hint, h_hint = 234, 28
+
+        pos_x = max(20, (desktop_w - win_w) // 2)
+        pos_y = max(20, (desktop_h - win_h) // 2)
+        inner_w = win_w - (2 * pad_x)
+        list_h = 2 * item_h
+
+        self.skin = (
+            '<screen name="ConflictWarningScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#18000000">'
+            '<widget source="msg_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ff4444" backgroundColor="#18000000" transparent="1" halign="center" valign="center" noWrap="1" />'
+            '<widget source="ask_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ff4444" backgroundColor="#18000000" transparent="1" halign="center" valign="center" noWrap="1" />'
+            '<widget name="list" position="%d,%d" size="%d,%d" font="Regular;%d" itemHeight="%d" backgroundColor="#18000000" transparent="1" scrollbarMode="showNever" enableWrapAround="1" />'
+            '<widget source="hint_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ff4444" backgroundColor="#18000000" transparent="1" halign="center" valign="center" noWrap="1" />'
+            "</screen>"
+        ) % (
+            pos_x, pos_y, win_w, win_h,
+            pad_x, y_msg, inner_w, h_msg, f_msg,
+            pad_x, y_ask, inner_w, h_ask, f_ask,
+            pad_x, y_list, inner_w, list_h, f_list, item_h,
+            pad_x, y_hint, inner_w, h_hint, f_hint,
+        )
+
+        self["msg_lbl"] = StaticText("Aufnahme nicht vollständig (geplanter Timer)!!!")
+        ask_txt = "Fortfahren?"
+        if cut_end_ts:
+            try:
+                dt_c = datetime.fromtimestamp(int(cut_end_ts))
+                ask_txt = "Ende wird auf %d:%02d gekürzt. Fortfahren?" % (dt_c.hour, dt_c.minute)
+            except Exception:
+                pass
+        self["ask_lbl"] = StaticText(ask_txt)
+        self["hint_lbl"] = StaticText("OK = bestätigen  |  EXIT = Nein")
+
+        flags_c = RT_HALIGN_CENTER | RT_VALIGN_CENTER
+        red_col = 0x00FF4444
+        entries = [
+            [
+                True,
+                MultiContentEntryText(
+                    pos=(10, 0),
+                    size=(inner_w - 20, item_h),
+                    font=0,
+                    flags=flags_c,
+                    text="Ja",
+                    color=red_col,
+                    color_sel=red_col,
+                ),
+            ],
+            [
+                False,
+                MultiContentEntryText(
+                    pos=(10, 0),
+                    size=(inner_w - 20, item_h),
+                    font=0,
+                    flags=flags_c,
+                    text="Nein",
+                    color=red_col,
+                    color_sel=red_col,
+                ),
+            ],
+        ]
+
+        self["list"] = MenuList(
+            entries,
+            enableWrapAround=True,
+            content=eListboxPythonMultiContent,
+        )
+        self["list"].l.setFont(0, gFont("Regular", f_list))
+        self["list"].l.setItemHeight(item_h)
+
+        self["actions"] = ActionMap(
+            ["OkCancelActions", "ColorActions"],
+            {
+                "ok": self.keyOk,
+                "cancel": self.keyCancel,
+                "red": self.keyCancel,
+                "green": self.keyYes,
+            },
+            -2,
+        )
+
+    def keyOk(self):
+        cur = self["list"].getCurrent()
+        if cur:
+            self.close(bool(cur[0]))
+        else:
+            self.close(False)
+
+    def keyYes(self):
+        self.close(True)
+
+    def keyCancel(self):
+        self.close(False)
+
+
 class BoxSelectorScreen(Screen):
-    def __init__(self, session, title, items, cancel_timers=None):
+    def __init__(self, session, title, items, cancel_timers=None, footer_info=""):
         Screen.__init__(self, session)
         self.setTitle("")
         self.cancel_timers = list(cancel_timers) if cancel_timers else []
         self.cancel_idx = 0
         self.base_items = list(items)
+        self.footer_info = str(footer_info or "")
         # Vychozi kurzor je vzdy na prvnim radku seznamu prijimacu (lokalni sat)
         self.focus_cancel = False
+        self._blink_hidden = False
+        self._blink_timer = None
 
         desktop_w = 1920
         desktop_h = 1080
@@ -385,7 +543,7 @@ class BoxSelectorScreen(Screen):
             title_h = 56
             first_row_y = 108
             gap_mid = item_h // 2
-            right_w = 420
+            right_w = 380
             title_font = 40
             pad_bottom = 24
         else:
@@ -397,7 +555,7 @@ class BoxSelectorScreen(Screen):
             title_h = 40
             first_row_y = 78
             gap_mid = item_h // 2
-            right_w = 300
+            right_w = 270
             title_font = 28
             pad_bottom = 18
 
@@ -409,7 +567,16 @@ class BoxSelectorScreen(Screen):
             cancel_y = first_row_y
             list_y = first_row_y
 
-        win_h = list_y + list_h + pad_bottom
+        footer_widget_xml = ""
+        if self.footer_info:
+            footer_y = list_y + list_h + (2 * item_h)
+            footer_h = item_h
+            win_h = footer_y + footer_h + pad_bottom
+        else:
+            footer_y = 0
+            footer_h = 0
+            win_h = list_y + list_h + pad_bottom
+
         pos_x = max(20, (desktop_w - win_w) // 2)
         pos_y = max(20, (desktop_h - win_h) // 2)
         self.list_w = win_w - (2 * pad_x)
@@ -423,11 +590,18 @@ class BoxSelectorScreen(Screen):
                 % (pad_x, cancel_y, self.list_w, item_h, font_sz, item_h)
             )
 
+        if self.footer_info:
+            footer_widget_xml = (
+                '<widget source="footer_text" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffffff" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+                % (pad_x + 10, footer_y, self.list_w - 20, footer_h, font_sz)
+            )
+
         self.skin = (
             '<screen name="BoxSelectorScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#18000000">'
             '<widget source="title_text" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" backgroundColor="#18000000" transparent="1" noWrap="1" />'
             "%s"
             '<widget name="list" position="%d,%d" size="%d,%d" font="Regular;%d" itemHeight="%d" backgroundColor="#18000000" transparent="1" scrollbarMode="showOnDemand" enableWrapAround="1" />'
+            "%s"
             "</screen>"
         ) % (
             pos_x,
@@ -446,9 +620,12 @@ class BoxSelectorScreen(Screen):
             list_h,
             font_sz,
             item_h,
+            footer_widget_xml,
         )
 
         self["title_text"] = StaticText(title)
+        if self.footer_info:
+            self["footer_text"] = StaticText(self.footer_info)
 
         if self.cancel_timers:
             self["cancel_list"] = MenuList(
@@ -460,7 +637,7 @@ class BoxSelectorScreen(Screen):
             self["cancel_list"].l.setItemHeight(item_h)
 
         self["list"] = MenuList(
-            self._build_base_entries(),
+            self._build_base_entries(blink_hide=False),
             enableWrapAround=True,
             content=eListboxPythonMultiContent,
         )
@@ -481,7 +658,35 @@ class BoxSelectorScreen(Screen):
             -2,
         )
 
+        has_blink = any(len(it) >= 5 and it[4] for it in self.base_items)
+        if has_blink:
+            try:
+                self._blink_timer = eTimer()
+                self._blink_timer.callback.append(self._toggle_blink)
+                self._blink_timer.start(500, False)
+            except Exception:
+                self._blink_timer = None
+
+        self.onClose.append(self._stop_blink_timer)
         self.onLayoutFinish.append(self._update_focus)
+
+    def _toggle_blink(self):
+        try:
+            self._blink_hidden = not self._blink_hidden
+            idx = self["list"].getSelectedIndex()
+            self["list"].setList(self._build_base_entries(blink_hide=self._blink_hidden))
+            if idx is not None and idx >= 0:
+                self["list"].moveToIndex(idx)
+        except Exception:
+            pass
+
+    def _stop_blink_timer(self):
+        if self._blink_timer is not None:
+            try:
+                self._blink_timer.stop()
+            except Exception:
+                pass
+            self._blink_timer = None
 
     def _format_cancel_row_text(self):
         t = self.cancel_timers[self.cancel_idx]
@@ -541,11 +746,14 @@ class BoxSelectorScreen(Screen):
             )
         ]
 
-    def _build_base_entries(self):
-        return [
-            self._make_entry(left_txt, right_txt, color, payload)
-            for left_txt, right_txt, color, payload in self.base_items
-        ]
+    def _build_base_entries(self, blink_hide=False):
+        entries = []
+        for it in self.base_items:
+            left_txt, right_txt, color, payload = it[0], it[1], it[2], it[3]
+            blink_suffix = it[4] if len(it) >= 5 else ""
+            disp_left = left_txt + (blink_suffix if (blink_suffix and not blink_hide) else "")
+            entries.append(self._make_entry(disp_left, right_txt, color, payload))
+        return entries
 
     def _update_focus(self):
         try:
@@ -1202,6 +1410,30 @@ def _normalize_sref(sref):
     return s.upper()
 
 
+def _extract_transponder_key(sref):
+    norm = _normalize_sref(sref)
+    if not norm:
+        return ""
+    parts = norm.split(":")
+    if len(parts) >= 7:
+        tsid, onid, ns = parts[4], parts[5], parts[6]
+        if any(x and x != "0" for x in (tsid, onid, ns)):
+            return "%s:%s:%s" % (tsid, onid, ns)
+    return ""
+
+
+def _is_same_transponder(sref1, sref2):
+    n1 = _normalize_sref(sref1)
+    n2 = _normalize_sref(sref2)
+    if not n1 or not n2:
+        return False
+    if n1 == n2:
+        return True
+    tp1 = _extract_transponder_key(n1)
+    tp2 = _extract_transponder_key(n2)
+    return bool(tp1 and tp2 and tp1 == tp2)
+
+
 def get_sref_string(srv):
     if srv is None:
         return ""
@@ -1486,6 +1718,95 @@ def get_remote_next_timer_begin_ts(box):
     return min_begin
 
 
+def find_conflict_future_timer_for_box(session, box, rec_start, rec_end, target_sref=""):
+    now_ts = int(time.time())
+    earliest = None
+
+    if box is None:
+        try:
+            rec_timer = getattr(session.nav, "RecordTimer", None)
+            if rec_timer is not None:
+                for t in list(getattr(rec_timer, "timer_list", [])):
+                    if getattr(t, "disabled", False):
+                        continue
+                    if str(getattr(t, "state", 0)) in ("2", "3"):
+                        continue
+                    t_sref = get_sref_string(getattr(t, "service_ref", None))
+                    if target_sref and _is_same_transponder(target_sref, t_sref):
+                        continue
+                    t_begin = int(getattr(t, "begin", 0))
+                    t_end = int(getattr(t, "end", 0))
+                    if t_begin > now_ts and rec_start < t_end and rec_end > t_begin:
+                        if earliest is None or t_begin < earliest["begin"]:
+                            earliest = {
+                                "begin": t_begin,
+                                "end": t_end,
+                                "name": str(getattr(t, "name", "") or ""),
+                            }
+        except Exception:
+            pass
+        return earliest
+
+    try:
+        with _CACHE_LOCK:
+            snapshot = list(REMOTE_TIMER_CACHE)
+        for t in snapshot:
+            t_box = t.get("box")
+            if not t_box:
+                continue
+            if t_box.get("ip") != box.get("ip") or t_box.get("port") != box.get("port"):
+                continue
+            if t.get("state") in ("2", "3"):
+                continue
+            t_sref = t.get("sref", "")
+            if target_sref and _is_same_transponder(target_sref, t_sref):
+                continue
+            t_begin = int(t.get("begin", 0))
+            t_end = int(t.get("end", 0))
+            if t_begin > now_ts and rec_start < t_end and rec_end > t_begin:
+                if earliest is None or t_begin < earliest["begin"]:
+                    earliest = {
+                        "begin": t_begin,
+                        "end": t_end,
+                        "name": str(t.get("name", "") or ""),
+                    }
+    except Exception:
+        pass
+    return earliest
+
+
+def has_threatened_future_timer(session, raw_begin, raw_end, active_boxes, target_sref=""):
+    now_ts = int(time.time())
+    is_instant = raw_begin <= now_ts < raw_end
+
+    # 1. Kontrola budoucich casovacu na lokalnim prijimaci
+    l_before, l_after, _ = get_box_saved_prefs(None)
+    rec_start = now_ts if is_instant else (int(raw_begin) - (l_before * 60))
+    rec_end = int(raw_end) + (l_after * 60)
+    if (
+        find_conflict_future_timer_for_box(
+            session, None, rec_start, rec_end, target_sref=target_sref
+        )
+        is not None
+    ):
+        return True
+
+    # 2. Kontrola budoucich casovacu na vzdalenych boxech
+    for box in active_boxes:
+        b_before, b_after, _ = get_box_saved_prefs(box)
+        rec_start = now_ts if is_instant else (int(raw_begin) - (b_before * 60))
+        rec_end = int(raw_end) + (b_after * 60)
+        if (
+            find_conflict_future_timer_for_box(
+                session, box, rec_start, rec_end, target_sref=target_sref
+            )
+            is not None
+        ):
+            return True
+
+    return False
+
+
 def get_epg_marks(service, event_id, begin_time, duration):
     if not service or begin_time is None or duration is None:
         return ""
@@ -1706,10 +2027,15 @@ def add_local_timer(
     infinite=False,
     selected_dirname="",
     on_changed_callback=None,
+    override_end_ts=None,
+    is_truncated_instant=False,
 ):
     now_ts = int(time.time())
     begin = int(timer_data["raw_begin"]) - (int(margin_before_min) * 60)
-    if infinite:
+    if override_end_ts is not None:
+        end = int(override_end_ts)
+        infinite = False
+    elif infinite:
         end = max(begin, now_ts) + 86400
     else:
         end = int(timer_data["raw_end"]) + (int(margin_after_min) * 60)
@@ -1746,6 +2072,8 @@ def add_local_timer(
 
         conflicts = rec_timer.record(entry)
         if conflicts is None:
+            if is_truncated_instant:
+                mark_truncated_instant_rec(None, end)
             try:
                 auto_cleanup_old_local_timers(session)
             except Exception:
@@ -1756,7 +2084,10 @@ def add_local_timer(
                 except Exception:
                     pass
             dir_info = local_dir if local_dir else "Standard"
-            if infinite:
+            if override_end_ts is not None:
+                dt_e = datetime.fromtimestamp(end)
+                margin_info = "gekürzt bis %d:%02d" % (dt_e.hour, dt_e.minute)
+            elif infinite:
                 margin_info = "-%d Min. / endlos (\u221e)" % margin_before_min
             else:
                 margin_info = "-%d / +%d Min." % (margin_before_min, margin_after_min)
@@ -1796,10 +2127,15 @@ def send_timer_http(
     infinite=False,
     selected_dirname="",
     on_changed_callback=None,
+    override_end_ts=None,
+    is_truncated_instant=False,
 ):
     now_ts = int(time.time())
     begin = int(timer_data["raw_begin"]) - (int(margin_before_min) * 60)
-    if infinite:
+    if override_end_ts is not None:
+        end = int(override_end_ts)
+        infinite = False
+    elif infinite:
         end = max(begin, now_ts) + 86400
     else:
         end = int(timer_data["raw_end"]) + (int(margin_after_min) * 60)
@@ -1871,6 +2207,8 @@ def send_timer_http(
             statetext = _xml_text(root, "e2statetext", "Keine Antwort")
 
             if state_ok:
+                if is_truncated_instant:
+                    mark_truncated_instant_rec(box, end)
                 cur_ts = int(time.time())
                 init_state = "2" if (int(begin) <= cur_ts < int(end)) else "0"
                 with _CACHE_LOCK:
@@ -1894,7 +2232,10 @@ def send_timer_http(
                 sync_timer_cache_async()
 
                 dir_info = remote_dir if remote_dir else "Standard"
-                if infinite:
+                if override_end_ts is not None:
+                    dt_e = datetime.fromtimestamp(end)
+                    margin_info = "gekürzt bis %d:%02d" % (dt_e.hour, dt_e.minute)
+                elif infinite:
                     margin_info = "-%d Min. / endlos (\u221e)" % margin_before_min
                 else:
                     margin_info = "-%d / +%d Min." % (margin_before_min, margin_after_min)
@@ -2032,6 +2373,44 @@ def on_box_selected(
                 return
             m_before, m_after, is_infinite, selected_dirname = margins
             save_box_prefs(None, m_before, m_after, selected_dirname)
+
+            now_ts = int(time.time())
+            is_instant = int(timer_data["raw_begin"]) <= now_ts < int(timer_data["raw_end"])
+            rec_start = int(timer_data["raw_begin"]) - (int(m_before) * 60)
+            if is_infinite:
+                rec_end = max(rec_start, now_ts) + 86400
+            else:
+                rec_end = int(timer_data["raw_end"]) + (int(m_after) * 60)
+
+            conflict_t = find_conflict_future_timer_for_box(
+                session, None, rec_start, rec_end, target_sref=timer_data["sref"]
+            )
+            if conflict_t is not None:
+                cut_end = int(conflict_t["begin"]) - 60
+
+                def on_warn_answer(proceed):
+                    if not proceed:
+                        return
+                    override_ts = cut_end if cut_end > max(rec_start, now_ts) + 60 else None
+                    add_local_timer(
+                        session,
+                        timer_data,
+                        m_before,
+                        m_after,
+                        infinite=False if override_ts else is_infinite,
+                        selected_dirname=selected_dirname,
+                        on_changed_callback=on_changed_callback,
+                        override_end_ts=override_ts,
+                        is_truncated_instant=bool(is_instant and override_ts is not None),
+                    )
+
+                session.openWithCallback(
+                    on_warn_answer,
+                    ConflictWarningScreen,
+                    cut_end_ts=cut_end if cut_end > max(rec_start, now_ts) + 60 else None,
+                )
+                return
+
             add_local_timer(
                 session,
                 timer_data,
@@ -2076,6 +2455,45 @@ def on_box_selected(
             return
         m_before, m_after, is_infinite, selected_dirname = margins
         save_box_prefs(box, m_before, m_after, selected_dirname)
+
+        now_ts = int(time.time())
+        is_instant = int(timer_data["raw_begin"]) <= now_ts < int(timer_data["raw_end"])
+        rec_start = int(timer_data["raw_begin"]) - (int(m_before) * 60)
+        if is_infinite:
+            rec_end = max(rec_start, now_ts) + 86400
+        else:
+            rec_end = int(timer_data["raw_end"]) + (int(m_after) * 60)
+
+        conflict_t = find_conflict_future_timer_for_box(
+            session, box, rec_start, rec_end, target_sref=timer_data["sref"]
+        )
+        if conflict_t is not None:
+            cut_end = int(conflict_t["begin"]) - 60
+
+            def on_warn_answer(proceed):
+                if not proceed:
+                    return
+                override_ts = cut_end if cut_end > max(rec_start, now_ts) + 60 else None
+                send_timer_http(
+                    session,
+                    box,
+                    timer_data,
+                    m_before,
+                    m_after,
+                    infinite=False if override_ts else is_infinite,
+                    selected_dirname=selected_dirname,
+                    on_changed_callback=on_changed_callback,
+                    override_end_ts=override_ts,
+                    is_truncated_instant=bool(is_instant and override_ts is not None),
+                )
+
+            session.openWithCallback(
+                on_warn_answer,
+                ConflictWarningScreen,
+                cut_end_ts=cut_end if cut_end > max(rec_start, now_ts) + 60 else None,
+            )
+            return
+
         send_timer_http(
             session,
             box,
@@ -2148,13 +2566,16 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
             seen_keys.add(key)
             cancel_timers.append(t)
 
-    # Polozky: (levy_text, pravy_text, barva, payload)
+    # Polozky: (levy_text, pravy_text, barva, payload, blikajici_dodatek)
     items = []
 
     local_rec_end = get_local_recording_end_ts(session)
+    local_blink = ""
     if local_rec_end:
         local_right = _format_until_time(local_rec_end)
         local_color = 0x00FF5555
+        if is_truncated_instant_rec_active(None, local_rec_end):
+            local_blink = " (unvollständig!)"
     else:
         local_next = get_local_next_timer_begin_ts(session)
         local_right = _format_plan_in_minutes(local_next) if local_next else ""
@@ -2165,15 +2586,19 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
             local_right,
             local_color,
             ("LOCAL", None),
+            local_blink,
         )
     )
 
     active_boxes = get_active_boxes()
     for b in active_boxes:
         rem_rec_end = get_remote_recording_end_ts(b)
+        rem_blink = ""
         if rem_rec_end:
             rem_right = _format_until_time(rem_rec_end)
             rem_color = 0x00FF5555
+            if is_truncated_instant_rec_active(b, rem_rec_end):
+                rem_blink = " (unvollständig!)"
         else:
             rem_next = get_remote_next_timer_begin_ts(b)
             rem_right = _format_plan_in_minutes(rem_next) if rem_next else ""
@@ -2184,6 +2609,7 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
                 rem_right,
                 rem_color,
                 ("BOX", b),
+                rem_blink,
             )
         )
 
@@ -2194,8 +2620,18 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
                 "",
                 0x00FFCC33,
                 ("SETUP", None),
+                "",
             )
         )
+
+    footer_info = ""
+    if has_threatened_future_timer(session, raw_begin, raw_end, active_boxes, target_sref=sref):
+        now_ts = int(time.time())
+        if raw_begin <= now_ts < raw_end:
+            dur_mins = max(1, (raw_end - now_ts + 59) // 60)
+        else:
+            dur_mins = max(1, (raw_end - raw_begin + 59) // 60)
+        footer_info = "Geplante Aufnahmedauer: %d Min." % dur_mins
 
     title = "Aufnehmen mit: %s" % timer_data["name"]
     session.openWithCallback(
@@ -2211,6 +2647,7 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
         title,
         items,
         cancel_timers=cancel_timers,
+        footer_info=footer_info,
     )
 
 
