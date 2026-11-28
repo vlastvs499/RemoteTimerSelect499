@@ -55,9 +55,13 @@ TIMER_LIST_FONT_HD = 30
 # Barva celeho radku v EPG pro oznacene porady (zluta)
 EPG_MARK_COLOR = 0x00FFCC33
 
+# Doba zobrazeni systemove hlasky OpenATV o prepnuti tuneru (v sekundach)
+TUNER_SWITCH_MSG_TIMEOUT_SEC = 5
+
 _EPG_HOOKED = False
 _EPG_LIST_HOOKED = False
 _LIVE_REC_HOOKED = False
+_NOTIF_HOOKED = False
 _BYPASS_LIVE_REC = False
 _CACHE_TIMER = None
 _CACHE_LOCK = threading.Lock()
@@ -1091,7 +1095,8 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
         self["description"] = StaticText(
             "Wenn Sie sich in der Aufnahmeliste in einem anderen Ordner als dem Standard-Aufnahmeordner befinden, "
             "können Sie in der letzten Zeile mit Links/Rechts sofort den Aufnahmepfad wechseln. "
-            "Es stehen immer der Standardordner sowie der aktuell geöffnete Ordner zur Auswahl."
+            "Es stehen immer der Standardordner sowie der aktuell im Mediaplayer geöffnete Ordner zur Auswahl – gilt auch für entfernte Boxen. "
+            "So können Sie durch Öffnen eines anderen Ordners im Mediaplayer sofort den Aufnahmepfad ändern, er erscheint auch hier in der Auswahl."
         )
 
         val_before = max(0, min(120, int(default_before)))
@@ -3324,6 +3329,64 @@ def install_live_rec_hook():
         pass
 
 
+def _is_tuner_switch_notification(args, kwargs):
+    try:
+        parts = []
+        for a in args:
+            if isinstance(a, str):
+                parts.append(a)
+        for k in ("text", "message"):
+            v = kwargs.get(k)
+            if isinstance(v, str):
+                parts.append(v)
+        if not parts:
+            return False
+        full_txt = " ".join(parts).lower()
+        markers = (
+            "uvolnit tuner",
+            "přepnuta na nahrávaný",
+            "in order to record a timer",
+            "switched to the recording service",
+            "um einen timer aufzunehmen",
+            "auf den aufnahmesender umgeschaltet",
+        )
+        return any(m in full_txt for m in markers)
+    except Exception:
+        return False
+
+
+def install_notification_timeout_hook():
+    global _NOTIF_HOOKED
+    if _NOTIF_HOOKED:
+        return
+
+    try:
+        orig_init = MessageBox.__init__
+        if getattr(orig_init, "_rts_timeout_patched", False):
+            _NOTIF_HOOKED = True
+            return
+
+        def wrapped_init(self, *args, **kwargs):
+            try:
+                if _is_tuner_switch_notification(args, kwargs):
+                    # args: (session, text, type, timeout, ...)
+                    if len(args) >= 4:
+                        args_list = list(args)
+                        args_list[3] = int(TUNER_SWITCH_MSG_TIMEOUT_SEC)
+                        args = tuple(args_list)
+                    else:
+                        kwargs["timeout"] = int(TUNER_SWITCH_MSG_TIMEOUT_SEC)
+            except Exception:
+                pass
+            return orig_init(self, *args, **kwargs)
+
+        wrapped_init._rts_timeout_patched = True
+        MessageBox.__init__ = wrapped_init
+        _NOTIF_HOOKED = True
+    except Exception:
+        pass
+
+
 def _colorize_epg_result(res, color=EPG_MARK_COLOR):
     if not isinstance(res, list) or len(res) < 2:
         return res
@@ -3480,6 +3543,7 @@ def on_session_start(reason, **kwargs):
         install_epg_hook()
         install_live_rec_hook()
         install_epg_list_marks_hook()
+        install_notification_timeout_hook()
         sync_timer_cache_async()
         start_cache_timer()
 
