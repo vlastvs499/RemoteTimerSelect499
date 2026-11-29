@@ -1293,7 +1293,7 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
         self.existing_timer = existing_timer
         box_title = box["name"] if box is not None else "Dieser Receiver"
         win_title = "Zeitversatz (%s)" % box_title
-        self.setTitle(win_title)
+        self.setTitle("")
 
         desktop_w = 1920
         desktop_h = 1080
@@ -1310,21 +1310,20 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
             pad_x = 35
             inner_w = win_w - (2 * pad_x)
             self.skin = (
-                '<screen name="RemoteTimerMarginScreen" position="%d,%d" size="%d,%d" title="%s">'
-                '<widget source="title_lbl" render="Label" position="%d,20" size="%d,48" font="Regular;34" foregroundColor="#00ffcc33" noWrap="1" />'
-                '<widget source="event_lbl" render="Label" position="%d,72" size="%d,40" font="Regular;28" foregroundColor="#00ffffff" noWrap="1" />'
-                '<widget name="config" position="%d,125" size="%d,220" font="Regular;30" itemHeight="52" scrollbarMode="showOnDemand" enableWrapAround="1" />'
-                '<widget source="description" render="Label" position="%d,365" size="%d,175" font="Regular;26" foregroundColor="#00dddddd" />'
-                '<widget source="key_red" render="Label" position="%d,555" size="270,42" font="Regular;28" foregroundColor="#00ff5555" noWrap="1" />'
-                '<widget source="key_green" render="Label" position="%d,555" size="260,42" font="Regular;28" foregroundColor="#0055ff55" noWrap="1" />'
-                '<widget source="footnote" render="Label" position="%d,558" size="%d,38" font="Regular;24" foregroundColor="#00aaaaaa" halign="right" noWrap="1" />'
+                '<screen name="RemoteTimerMarginScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#18000000">'
+                '<widget source="title_lbl" render="Label" position="%d,20" size="%d,48" font="Regular;34" foregroundColor="#00ffcc33" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="event_lbl" render="Label" position="%d,72" size="%d,40" font="Regular;28" foregroundColor="#00ffffff" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget name="config" position="%d,125" size="%d,220" font="Regular;30" itemHeight="52" backgroundColor="#18000000" transparent="1" scrollbarMode="showOnDemand" enableWrapAround="1" />'
+                '<widget source="description" render="Label" position="%d,365" size="%d,175" font="Regular;26" foregroundColor="#00dddddd" backgroundColor="#18000000" transparent="1" />'
+                '<widget source="key_red" render="Label" position="%d,555" size="270,42" font="Regular;28" foregroundColor="#00ff5555" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="key_green" render="Label" position="%d,555" size="260,42" font="Regular;28" foregroundColor="#0055ff55" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="footnote" render="Label" position="%d,558" size="%d,38" font="Regular;24" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" halign="right" noWrap="1" />'
                 "</screen>"
             ) % (
                 max(20, (desktop_w - win_w) // 2),
                 max(20, (desktop_h - win_h) // 2),
                 win_w,
                 win_h,
-                win_title.replace('"', "&quot;"),
                 pad_x, inner_w,
                 pad_x, inner_w,
                 pad_x, inner_w,
@@ -1338,21 +1337,20 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
             pad_x = 24
             inner_w = win_w - (2 * pad_x)
             self.skin = (
-                '<screen name="RemoteTimerMarginScreen" position="%d,%d" size="%d,%d" title="%s">'
-                '<widget source="title_lbl" render="Label" position="%d,14" size="%d,34" font="Regular;24" foregroundColor="#00ffcc33" noWrap="1" />'
-                '<widget source="event_lbl" render="Label" position="%d,50" size="%d,28" font="Regular;20" foregroundColor="#00ffffff" noWrap="1" />'
-                '<widget name="config" position="%d,88" size="%d,156" font="Regular;21" itemHeight="38" scrollbarMode="showOnDemand" enableWrapAround="1" />'
-                '<widget source="description" render="Label" position="%d,258" size="%d,125" font="Regular;18" foregroundColor="#00dddddd" />'
-                '<widget source="key_red" render="Label" position="%d,394" size="190,30" font="Regular;20" foregroundColor="#00ff5555" noWrap="1" />'
-                '<widget source="key_green" render="Label" position="%d,394" size="185,30" font="Regular;20" foregroundColor="#0055ff55" noWrap="1" />'
-                '<widget source="footnote" render="Label" position="%d,396" size="%d,28" font="Regular;17" foregroundColor="#00aaaaaa" halign="right" noWrap="1" />'
+                '<screen name="RemoteTimerMarginScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#18000000">'
+                '<widget source="title_lbl" render="Label" position="%d,14" size="%d,34" font="Regular;24" foregroundColor="#00ffcc33" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="event_lbl" render="Label" position="%d,50" size="%d,28" font="Regular;20" foregroundColor="#00ffffff" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget name="config" position="%d,88" size="%d,156" font="Regular;21" itemHeight="38" backgroundColor="#18000000" transparent="1" scrollbarMode="showOnDemand" enableWrapAround="1" />'
+                '<widget source="description" render="Label" position="%d,258" size="%d,125" font="Regular;18" foregroundColor="#00dddddd" backgroundColor="#18000000" transparent="1" />'
+                '<widget source="key_red" render="Label" position="%d,394" size="190,30" font="Regular;20" foregroundColor="#00ff5555" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="key_green" render="Label" position="%d,394" size="185,30" font="Regular;20" foregroundColor="#0055ff55" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="footnote" render="Label" position="%d,396" size="%d,28" font="Regular;17" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" halign="right" noWrap="1" />'
                 "</screen>"
             ) % (
                 max(20, (desktop_w - win_w) // 2),
                 max(20, (desktop_h - win_h) // 2),
                 win_w,
                 win_h,
-                win_title.replace('"', "&quot;"),
                 pad_x, inner_w,
                 pad_x, inner_w,
                 pad_x, inner_w,
