@@ -545,7 +545,11 @@ class BoxSelectorScreen(Screen):
             gap_mid = item_h // 2
             right_w = 380
             title_font = 40
-            pad_bottom = 24
+            pad_bottom = 22
+            legend_font = 28
+            legend_h = 40
+            legend_gap = 20
+            l1_w, l2_w, l3_w = 215, 130, 320
         else:
             font_sz = 25
             item_h = 40
@@ -557,7 +561,11 @@ class BoxSelectorScreen(Screen):
             gap_mid = item_h // 2
             right_w = 270
             title_font = 28
-            pad_bottom = 18
+            pad_bottom = 16
+            legend_font = 20
+            legend_h = 30
+            legend_gap = 14
+            l1_w, l2_w, l3_w = 155, 95, 240
 
         list_h = visible_rows * item_h
         if self.cancel_timers:
@@ -571,11 +579,13 @@ class BoxSelectorScreen(Screen):
         if self.footer_info:
             footer_y = list_y + list_h + (2 * item_h)
             footer_h = item_h
-            win_h = footer_y + footer_h + pad_bottom
+            legend_y = footer_y + footer_h + legend_gap
         else:
             footer_y = 0
             footer_h = 0
-            win_h = list_y + list_h + pad_bottom
+            legend_y = list_y + list_h + legend_gap
+
+        win_h = legend_y + legend_h + pad_bottom
 
         pos_x = max(20, (desktop_w - win_w) // 2)
         pos_y = max(20, (desktop_h - win_h) // 2)
@@ -596,11 +606,25 @@ class BoxSelectorScreen(Screen):
                 % (pad_x + 10, footer_y, self.list_w - 20, footer_h, font_sz)
             )
 
+        lx1 = pad_x + 10
+        lx2 = lx1 + l1_w
+        lx3 = lx2 + l2_w
+        legend_widget_xml = (
+            '<widget source="legend_ok" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+            '<widget source="legend_green" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#0055ff55" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+            '<widget source="legend_zap" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+        ) % (
+            lx1, legend_y, l1_w, legend_h, legend_font,
+            lx2, legend_y, l2_w, legend_h, legend_font,
+            lx3, legend_y, l3_w, legend_h, legend_font,
+        )
+
         self.skin = (
             '<screen name="BoxSelectorScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#18000000">'
             '<widget source="title_text" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" backgroundColor="#18000000" transparent="1" noWrap="1" />'
             "%s"
             '<widget name="list" position="%d,%d" size="%d,%d" font="Regular;%d" itemHeight="%d" backgroundColor="#18000000" transparent="1" scrollbarMode="showOnDemand" enableWrapAround="1" />'
+            "%s"
             "%s"
             "</screen>"
         ) % (
@@ -621,9 +645,13 @@ class BoxSelectorScreen(Screen):
             font_sz,
             item_h,
             footer_widget_xml,
+            legend_widget_xml,
         )
 
         self["title_text"] = StaticText(title)
+        self["legend_ok"] = StaticText("OK = nahrát,")
+        self["legend_green"] = StaticText("ZELENÉ")
+        self["legend_zap"] = StaticText("= pouze přepnout")
         if self.footer_info:
             self["footer_text"] = StaticText(self.footer_info)
 
@@ -646,9 +674,10 @@ class BoxSelectorScreen(Screen):
 
         # Vyssi priorita (-2) pro smerove sipky, aby ridily oba seznamy bez preskakovani
         self["actions"] = ActionMap(
-            ["OkCancelActions", "DirectionActions"],
+            ["OkCancelActions", "DirectionActions", "ColorActions"],
             {
                 "ok": self.keyOk,
+                "green": self.keyGreen,
                 "cancel": self.keyCancel,
                 "left": self.keyLeft,
                 "right": self.keyRight,
@@ -822,6 +851,18 @@ class BoxSelectorScreen(Screen):
             cur = self["list"].getCurrent()
         if cur:
             self.close(cur[0])
+
+    def keyGreen(self):
+        if self.focus_cancel and self.cancel_timers:
+            return
+        cur = self["list"].getCurrent()
+        if not cur:
+            return
+        left_txt, (action, payload) = cur[0]
+        if action == "LOCAL":
+            self.close((left_txt, ("ZAP_LOCAL", None)))
+        elif action == "BOX":
+            self.close((left_txt, ("ZAP_BOX", payload)))
 
     def keyCancel(self):
         self.close(None)
@@ -2029,23 +2070,29 @@ def add_local_timer(
     on_changed_callback=None,
     override_end_ts=None,
     is_truncated_instant=False,
+    justplay=False,
 ):
     now_ts = int(time.time())
-    begin = int(timer_data["raw_begin"]) - (int(margin_before_min) * 60)
-    if override_end_ts is not None:
-        end = int(override_end_ts)
+    if justplay:
+        begin = int(timer_data["raw_begin"])
+        end = int(timer_data["raw_end"])
         infinite = False
-    elif infinite:
-        end = max(begin, now_ts) + 86400
     else:
-        end = int(timer_data["raw_end"]) + (int(margin_after_min) * 60)
+        begin = int(timer_data["raw_begin"]) - (int(margin_before_min) * 60)
+        if override_end_ts is not None:
+            end = int(override_end_ts)
+            infinite = False
+        elif infinite:
+            end = max(begin, now_ts) + 86400
+        else:
+            end = int(timer_data["raw_end"]) + (int(margin_after_min) * 60)
 
     try:
         from RecordTimer import AFTEREVENT, RecordTimerEntry
         from ServiceReference import ServiceReference
 
-        after_ev = getattr(AFTEREVENT, "AUTO", 3)
-        local_dir = selected_dirname if selected_dirname else None
+        after_ev = 0 if justplay else getattr(AFTEREVENT, "AUTO", 3)
+        local_dir = None if justplay else (selected_dirname if selected_dirname else None)
 
         entry = RecordTimerEntry(
             ServiceReference(timer_data["sref"]),
@@ -2055,7 +2102,7 @@ def add_local_timer(
             timer_data["desc"],
             int(timer_data.get("eit") or 0),
             disabled=False,
-            justplay=False,
+            justplay=bool(justplay),
             afterEvent=after_ev,
             dirname=local_dir,
         )
@@ -2072,7 +2119,7 @@ def add_local_timer(
 
         conflicts = rec_timer.record(entry)
         if conflicts is None:
-            if is_truncated_instant:
+            if is_truncated_instant and not justplay:
                 mark_truncated_instant_rec(None, end)
             try:
                 auto_cleanup_old_local_timers(session)
@@ -2083,19 +2130,22 @@ def add_local_timer(
                     on_changed_callback()
                 except Exception:
                     pass
-            dir_info = local_dir if local_dir else "výchozí"
-            if override_end_ts is not None:
-                dt_e = datetime.fromtimestamp(end)
-                margin_info = "zkráceno do %d:%02d" % (dt_e.hour, dt_e.minute)
-            elif infinite:
-                margin_info = "-%d min / nekonečné (\u221e)" % margin_before_min
+            if justplay:
+                msg = "Časovač přepnutí přidán na Tento přijímač:\n%s" % timer_data["name"]
             else:
-                margin_info = "-%d / +%d min" % (margin_before_min, margin_after_min)
-            msg = "Časovač přidán na Tento přijímač (%s):\n%s\nCesta: %s" % (
-                margin_info,
-                timer_data["name"],
-                dir_info,
-            )
+                dir_info = local_dir if local_dir else "výchozí"
+                if override_end_ts is not None:
+                    dt_e = datetime.fromtimestamp(end)
+                    margin_info = "zkráceno do %d:%02d" % (dt_e.hour, dt_e.minute)
+                elif infinite:
+                    margin_info = "-%d min / nekonečné (\u221e)" % margin_before_min
+                else:
+                    margin_info = "-%d / +%d min" % (margin_before_min, margin_after_min)
+                msg = "Časovač přidán na Tento přijímač (%s):\n%s\nCesta: %s" % (
+                    margin_info,
+                    timer_data["name"],
+                    dir_info,
+                )
             session.open(MessageBox, msg, MessageBox.TYPE_INFO, timeout=5)
         else:
             conflict_names = []
@@ -2129,16 +2179,22 @@ def send_timer_http(
     on_changed_callback=None,
     override_end_ts=None,
     is_truncated_instant=False,
+    justplay=False,
 ):
     now_ts = int(time.time())
-    begin = int(timer_data["raw_begin"]) - (int(margin_before_min) * 60)
-    if override_end_ts is not None:
-        end = int(override_end_ts)
+    if justplay:
+        begin = int(timer_data["raw_begin"])
+        end = int(timer_data["raw_end"])
         infinite = False
-    elif infinite:
-        end = max(begin, now_ts) + 86400
     else:
-        end = int(timer_data["raw_end"]) + (int(margin_after_min) * 60)
+        begin = int(timer_data["raw_begin"]) - (int(margin_before_min) * 60)
+        if override_end_ts is not None:
+            end = int(override_end_ts)
+            infinite = False
+        elif infinite:
+            end = max(begin, now_ts) + 86400
+        else:
+            end = int(timer_data["raw_end"]) + (int(margin_after_min) * 60)
 
     state = {"done": False, "ok": False, "msg": ""}
 
@@ -2162,11 +2218,16 @@ def send_timer_http(
                 pass
 
     wait_dlg = None
+    wait_txt = (
+        "Odesílám časovač přepnutí...\n(%s)" % box["name"]
+        if justplay
+        else "Připojuji (roztáčím) disk...\n(%s)" % box["name"]
+    )
     try:
         wait_dlg = session.openWithCallback(
             _show_result,
             MessageBox,
-            "Připojuji (roztáčím) disk...\n(%s)" % box["name"],
+            wait_txt,
             MessageBox.TYPE_INFO,
             enable_input=False,
         )
@@ -2175,7 +2236,9 @@ def send_timer_http(
 
     def _worker():
         try:
-            if selected_dirname:
+            if justplay:
+                remote_dir = None
+            elif selected_dirname:
                 remote_dir = selected_dirname
             else:
                 remote_dir = fetch_remote_dirname(box, timeout=10)
@@ -2189,8 +2252,8 @@ def send_timer_http(
                 "description": timer_data["desc"],
                 "eit": str(timer_data["eit"]),
                 "disabled": "0",
-                "justplay": "0",
-                "afterevent": "3",
+                "justplay": "1" if justplay else "0",
+                "afterevent": "0" if justplay else "3",
             }
 
             if remote_dir:
@@ -2207,7 +2270,7 @@ def send_timer_http(
             statetext = _xml_text(root, "e2statetext", "Bez odpovědi")
 
             if state_ok:
-                if is_truncated_instant:
+                if is_truncated_instant and not justplay:
                     mark_truncated_instant_rec(box, end)
                 cur_ts = int(time.time())
                 init_state = "2" if (int(begin) <= cur_ts < int(end)) else "0"
@@ -2231,22 +2294,30 @@ def send_timer_http(
                     pass
                 sync_timer_cache_async()
 
-                dir_info = remote_dir if remote_dir else "výchozí"
-                if override_end_ts is not None:
-                    dt_e = datetime.fromtimestamp(end)
-                    margin_info = "zkráceno do %d:%02d" % (dt_e.hour, dt_e.minute)
-                elif infinite:
-                    margin_info = "-%d min / nekonečné (\u221e)" % margin_before_min
+                if justplay:
+                    state["ok"] = True
+                    state["msg"] = "Časovač přepnutí přidán na %s:\n%s\n\n(%s)" % (
+                        box["name"],
+                        timer_data["name"],
+                        statetext,
+                    )
                 else:
-                    margin_info = "-%d / +%d min" % (margin_before_min, margin_after_min)
-                state["ok"] = True
-                state["msg"] = "Časovač přidán na %s (%s):\n%s\nCesta: %s\n\n(%s)" % (
-                    box["name"],
-                    margin_info,
-                    timer_data["name"],
-                    dir_info,
-                    statetext,
-                )
+                    dir_info = remote_dir if remote_dir else "výchozí"
+                    if override_end_ts is not None:
+                        dt_e = datetime.fromtimestamp(end)
+                        margin_info = "zkráceno do %d:%02d" % (dt_e.hour, dt_e.minute)
+                    elif infinite:
+                        margin_info = "-%d min / nekonečné (\u221e)" % margin_before_min
+                    else:
+                        margin_info = "-%d / +%d min" % (margin_before_min, margin_after_min)
+                    state["ok"] = True
+                    state["msg"] = "Časovač přidán na %s (%s):\n%s\nCesta: %s\n\n(%s)" % (
+                        box["name"],
+                        margin_info,
+                        timer_data["name"],
+                        dir_info,
+                        statetext,
+                    )
             else:
                 state["ok"] = False
                 state["msg"] = "Box %s časovač odmítl:\n%s" % (box["name"], statetext)
@@ -2359,6 +2430,29 @@ def on_box_selected(
 
     if action == "DELETE":
         delete_timer_from_epg(session, payload, on_changed_callback=on_changed_callback)
+        return
+
+    if action == "ZAP_LOCAL":
+        add_local_timer(
+            session,
+            timer_data,
+            0,
+            0,
+            justplay=True,
+            on_changed_callback=on_changed_callback,
+        )
+        return
+
+    if action == "ZAP_BOX":
+        send_timer_http(
+            session,
+            payload,
+            timer_data,
+            0,
+            0,
+            justplay=True,
+            on_changed_callback=on_changed_callback,
+        )
         return
 
     if action == "LOCAL":
