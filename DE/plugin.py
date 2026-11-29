@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.2.9 de
+# Remote Timer Select - ver.3.0 de
 import base64
 from datetime import datetime
 import inspect
@@ -48,7 +48,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "2.9"
+PLUGIN_VERSION = "3.0"
 
 # Interval aktualizace EPG znacek na pozadi (v sekundach)
 CACHE_REFRESH_SEC = 300
@@ -445,7 +445,7 @@ class ConflictWarningScreen(Screen):
         if cut_end_ts:
             try:
                 dt_c = datetime.fromtimestamp(int(cut_end_ts))
-                ask_txt = "Wird beendet um: %d:%02d. Fortfahren?" % (dt_c.hour, dt_c.minute)
+                ask_txt = "Wird beendet um %d:%02d. Fortfahren?" % (dt_c.hour, dt_c.minute)
             except Exception:
                 pass
         self["ask_lbl"] = StaticText(ask_txt)
@@ -2465,6 +2465,9 @@ def on_box_selected(
     if action == "LOCAL":
         local_existing = next((ex for ex in ex_list if ex.get("is_local")), None)
         saved_before, saved_after, saved_dir = get_box_saved_prefs(None)
+        now_open_ts = int(time.time())
+        is_instant_open = int(timer_data["raw_begin"]) <= now_open_ts < int(timer_data["raw_end"])
+        init_before = 0 if is_instant_open else saved_before
 
         def on_local_margins_confirmed(margins):
             if margins is None:
@@ -2473,7 +2476,9 @@ def on_box_selected(
                 delete_timer_from_epg(session, margins[1], on_changed_callback=on_changed_callback)
                 return
             m_before, m_after, is_infinite, selected_dirname = margins
-            save_box_prefs(None, m_before, m_after, selected_dirname)
+            # U okamziteho nahravani neprepisujeme ulozeny posun pred poradem pro EPG
+            save_before = saved_before if is_instant_open else m_before
+            save_box_prefs(None, save_before, m_after, selected_dirname)
 
             now_ts = int(time.time())
             is_instant = int(timer_data["raw_begin"]) <= now_ts < int(timer_data["raw_end"])
@@ -2527,7 +2532,7 @@ def on_box_selected(
             RemoteTimerMarginScreen,
             None,
             timer_data,
-            saved_before,
+            init_before,
             saved_after,
             existing_timer=local_existing,
             default_dirname=saved_dir,
@@ -2547,6 +2552,9 @@ def on_box_selected(
         None,
     )
     saved_before, saved_after, saved_dir = get_box_saved_prefs(box)
+    now_open_ts = int(time.time())
+    is_instant_open = int(timer_data["raw_begin"]) <= now_open_ts < int(timer_data["raw_end"])
+    init_before = 0 if is_instant_open else saved_before
 
     def on_margins_confirmed(margins):
         if margins is None:
@@ -2555,7 +2563,9 @@ def on_box_selected(
             delete_timer_from_epg(session, margins[1], on_changed_callback=on_changed_callback)
             return
         m_before, m_after, is_infinite, selected_dirname = margins
-        save_box_prefs(box, m_before, m_after, selected_dirname)
+        # U okamziteho nahravani neprepisujeme ulozeny posun pred poradem pro EPG
+        save_before = saved_before if is_instant_open else m_before
+        save_box_prefs(box, save_before, m_after, selected_dirname)
 
         now_ts = int(time.time())
         is_instant = int(timer_data["raw_begin"]) <= now_ts < int(timer_data["raw_end"])
@@ -2611,7 +2621,7 @@ def on_box_selected(
         RemoteTimerMarginScreen,
         box,
         timer_data,
-        saved_before,
+        init_before,
         saved_after,
         existing_timer=remote_existing,
         default_dirname=saved_dir,
