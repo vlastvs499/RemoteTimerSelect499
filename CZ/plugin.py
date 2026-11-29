@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+# Remote Timer Select - ver.2.8 (CZ)
 import base64
 from datetime import datetime
 import inspect
@@ -45,6 +46,9 @@ from Plugins.Plugin import PluginDescriptor
 from Screens.ChoiceBox import ChoiceBox
 from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
+
+# Verze pluginu
+PLUGIN_VERSION = "2.8"
 
 # Interval aktualizace EPG znacek na pozadi (v sekundach)
 CACHE_REFRESH_SEC = 300
@@ -441,7 +445,7 @@ class ConflictWarningScreen(Screen):
         if cut_end_ts:
             try:
                 dt_c = datetime.fromtimestamp(int(cut_end_ts))
-                ask_txt = "Konec bude zkrácen na %d:%02d. Pokračovat?" % (dt_c.hour, dt_c.minute)
+                ask_txt = "Konec bude zkrácen do: %d:%02d. Pokračovat?" % (dt_c.hour, dt_c.minute)
             except Exception:
                 pass
         self["ask_lbl"] = StaticText(ask_txt)
@@ -993,7 +997,8 @@ class CombinedTimersScreen(Screen):
                 '<widget source="hint_yellow" render="Label" position="520,922" size="95,38" font="Regular;26" foregroundColor="#00ffdd33" noWrap="1" />'
                 '<widget source="hint_setup" render="Label" position="615,922" size="225,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
                 '<widget source="hint_blue" render="Label" position="840,922" size="105,38" font="Regular;26" foregroundColor="#0055aaff" noWrap="1" />'
-                '<widget source="hint_rest" render="Label" position="945,922" size="850,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="hint_rest" render="Label" position="945,922" size="725,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="ver_lbl" render="Label" position="1675,926" size="120,32" font="Regular;20" foregroundColor="#00666666" halign="right" noWrap="1" />'
                 "</screen>"
             ) % (rows_h, font_sz, item_h)
         else:
@@ -1010,7 +1015,8 @@ class CombinedTimersScreen(Screen):
                 '<widget source="hint_yellow" render="Label" position="364,606" size="68,32" font="Regular;18" foregroundColor="#00ffdd33" noWrap="1" />'
                 '<widget source="hint_setup" render="Label" position="432,606" size="160,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
                 '<widget source="hint_blue" render="Label" position="592,606" size="76,32" font="Regular;18" foregroundColor="#0055aaff" noWrap="1" />'
-                '<widget source="hint_rest" render="Label" position="668,606" size="540,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="hint_rest" render="Label" position="668,606" size="445,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="ver_lbl" render="Label" position="1115,609" size="90,26" font="Regular;15" foregroundColor="#00666666" halign="right" noWrap="1" />'
                 "</screen>"
             ) % (rows_h, font_sz, item_h)
 
@@ -1025,6 +1031,7 @@ class CombinedTimersScreen(Screen):
         self["hint_setup"] = StaticText("/ MENU = boxy  |")
         self["hint_blue"] = StaticText("MODRÁ")
         self["hint_rest"] = StaticText("= Změna konce REC  |  EXIT = zavřít")
+        self["ver_lbl"] = StaticText("ver.%s" % PLUGIN_VERSION)
         self["list"] = MenuList(
             mc_entries,
             enableWrapAround=True,
