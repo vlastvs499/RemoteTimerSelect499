@@ -649,7 +649,7 @@ class BoxSelectorScreen(Screen):
         )
 
         self["title_text"] = StaticText(title)
-        self["legend_ok"] = StaticText("OK = nahrát,")
+        self["legend_ok"] = StaticText("OK = nahrát")
         self["legend_green"] = StaticText("ZELENÉ")
         self["legend_zap"] = StaticText("= pouze přepnout")
         if self.footer_info:
