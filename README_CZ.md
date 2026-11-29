@@ -105,4 +105,6 @@ killall -9 enigma2
 * **Žluté upozornění na brzké plánované nahrávání:** Přijímače s naplánovaným časovačem do 100 minut se ve výběru zvýrazňují **žlutě** (`Plán. REC za: X min`).
 * **Podpora roztáčení uspaných disků:** Odesílání vzdáleného časovače probíhá na pozadí s prodlouženým timeoutem a hláškou *Připojuji (roztáčím) disk...*, aby nedocházelo k zamrzání nebo chybám při probouzení disku.
 
+* **Přídáno pouze přepnutí** Pokud potřebujete jen v určitý čas přepnout na vybraný pořad, postup je jako při záznamu, tl. REC a pak na první obrazovce vyberte přijímač - pak zeleným tlačítkem zapíšete časované přepnutí.
+
 Upozornění: pokud se vám přijímač po pár hodinách běhu zpomalí, nebo zcela zasekne, máte na některém vzdáleném boxu 2 stejná připojení na jeden disk (můj případ). Jedno připojení smažte.
