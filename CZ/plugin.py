@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 # Remote Timer Select - ver.3.0 cz
 import base64
+import calendar
 from datetime import datetime
+import json
 import inspect
 import os
 import threading
@@ -49,6 +51,9 @@ from Screens.Screen import Screen
 
 # Verze pluginu
 PLUGIN_VERSION = "3.0"
+PLUGIN_LANG = "CZ"
+GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
+GITHUB_BRANCH = "main"
 
 # Interval aktualizace EPG znacek na pozadi (v sekundach)
 CACHE_REFRESH_SEC = 300
@@ -613,14 +618,24 @@ class BoxSelectorScreen(Screen):
         lx1 = pad_x + 10
         lx2 = lx1 + l1_w
         lx3 = lx2 + l2_w
+        blue_sq_sz = 22 if is_fhd else 16
+        blue_lbl_w = 210 if is_fhd else 155
+        blue_gap = 12 if is_fhd else 8
+        bx_lbl = win_w - pad_x - blue_lbl_w
+        bx_sq = bx_lbl - blue_gap - blue_sq_sz
+        by_sq = legend_y + (legend_h - blue_sq_sz) // 2
         legend_widget_xml = (
             '<widget source="legend_ok" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
             '<widget source="legend_green" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#0055ff55" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
             '<widget source="legend_zap" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+            '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#002277ff" />'
+            '<widget source="legend_blue" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
         ) % (
             lx1, legend_y, l1_w, legend_h, legend_font,
             lx2, legend_y, l2_w, legend_h, legend_font,
             lx3, legend_y, l3_w, legend_h, legend_font,
+            bx_sq, by_sq, blue_sq_sz, blue_sq_sz,
+            bx_lbl, legend_y, blue_lbl_w, legend_h, legend_font,
         )
 
         self.skin = (
@@ -656,6 +671,7 @@ class BoxSelectorScreen(Screen):
         self["legend_ok"] = StaticText("OK = nahrát")
         self["legend_green"] = StaticText("ZELENÉ")
         self["legend_zap"] = StaticText("= pouze přepnout")
+        self["legend_blue"] = StaticText("Update plugin")
         if self.footer_info:
             self["footer_text"] = StaticText(self.footer_info)
 
@@ -682,6 +698,7 @@ class BoxSelectorScreen(Screen):
             {
                 "ok": self.keyOk,
                 "green": self.keyGreen,
+                "blue": self.keyBlue,
                 "cancel": self.keyCancel,
                 "left": self.keyLeft,
                 "right": self.keyRight,
@@ -867,6 +884,9 @@ class BoxSelectorScreen(Screen):
             self.close((left_txt, ("ZAP_LOCAL", None)))
         elif action == "BOX":
             self.close((left_txt, ("ZAP_BOX", payload)))
+
+    def keyBlue(self):
+        self.close(("Update plugin", ("UPDATE_PLUGIN", None)))
 
     def keyCancel(self):
         self.close(None)
@@ -1386,9 +1406,9 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
         self.cfg_dirname = ConfigSelection(default=initial_dir, choices=loc_choices)
 
         self.list = [
+            getConfigListEntry("Nekonečné nahrávání", self.cfg_infinite),
             getConfigListEntry("Posun před pořadem (min)", self.cfg_before),
             getConfigListEntry("Posun za pořadem (min)", self.cfg_after),
-            getConfigListEntry("Nekonečné nahrávání", self.cfg_infinite),
             getConfigListEntry("Cesta pro záznam", self.cfg_dirname),
         ]
 
@@ -2417,6 +2437,196 @@ def delete_timer_from_epg(session, timer_item, on_changed_callback=None):
         session.open(MessageBox, msg, MessageBox.TYPE_ERROR, timeout=6)
 
 
+
+def _get_local_plugin_path():
+    p = os.path.abspath(__file__)
+    if p.endswith(".pyc") or p.endswith(".pyo"):
+        p = p[:-1]
+    return p
+
+
+def _fetch_github_file_timestamp(timeout=8):
+    api_url = (
+        "https://api.github.com/repos/%s/commits?path=%s/plugin.py&sha=%s&per_page=1"
+        % (GITHUB_REPO, PLUGIN_LANG, GITHUB_BRANCH)
+    )
+    req = urllib.request.Request(api_url)
+    req.add_header("User-Agent", "RemoteTimerSelect")
+    req.add_header("Accept", "application/vnd.github.v3+json")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if not data or not isinstance(data, list):
+        raise Exception("GitHub API nevrátilo žádný záznam.")
+    commit_info = data[0].get("commit", {})
+    date_str = (
+        (commit_info.get("committer") or {}).get("date")
+        or (commit_info.get("author") or {}).get("date")
+        or ""
+    )
+    if not date_str:
+        raise Exception("Chybí datum commitu na GitHubu.")
+    dt = datetime.strptime(date_str[:19], "%Y-%m-%dT%H:%M:%S")
+    return int(calendar.timegm(dt.timetuple()))
+
+
+def _download_and_install_update(session, remote_ts):
+    state = {"done": False, "ok": False, "err": ""}
+
+    def _on_dl_closed(_res=None):
+        if state["ok"]:
+            try:
+                from Screens.Standby import TryQuitMainloop
+                session.open(TryQuitMainloop, 3)
+            except Exception as e:
+                session.open(MessageBox, "Chyba při stahování aktualizace:\n%s" % str(e), MessageBox.TYPE_ERROR, timeout=7)
+        else:
+            session.open(MessageBox, "Chyba při stahování aktualizace:\n%s" % state["err"], MessageBox.TYPE_ERROR, timeout=7)
+
+    wait_dlg = None
+    try:
+        wait_dlg = session.openWithCallback(
+            _on_dl_closed,
+            MessageBox,
+            "Stahuji aktualizaci z GitHubu...",
+            MessageBox.TYPE_INFO,
+            enable_input=False,
+        )
+    except Exception:
+        wait_dlg = None
+
+    def _dl_worker():
+        try:
+            raw_url = "https://raw.githubusercontent.com/%s/%s/%s/plugin.py" % (
+                GITHUB_REPO,
+                GITHUB_BRANCH,
+                PLUGIN_LANG,
+            )
+            req = urllib.request.Request(raw_url)
+            req.add_header("User-Agent", "RemoteTimerSelect")
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw_bytes = resp.read()
+            new_src = raw_bytes.decode("utf-8")
+            local_path = _get_local_plugin_path()
+            # Overeni syntaxe pred prepsanim souboru
+            compile(new_src, local_path, "exec")
+            tmp_path = local_path + ".tmp"
+            with open(tmp_path, "wb") as f:
+                f.write(raw_bytes)
+            os.replace(tmp_path, local_path)
+            try:
+                new_mtime = max(int(time.time()), int(remote_ts))
+                os.utime(local_path, (new_mtime, new_mtime))
+            except Exception:
+                pass
+            state["ok"] = True
+        except Exception as e:
+            state["ok"] = False
+            state["err"] = str(e)
+        finally:
+            state["done"] = True
+
+    poll_timer = eTimer()
+    _ACTIVE_POLL_TIMERS.append(poll_timer)
+
+    def _check_dl():
+        if not state["done"]:
+            return
+        try:
+            poll_timer.stop()
+        except Exception:
+            pass
+        try:
+            _ACTIVE_POLL_TIMERS.remove(poll_timer)
+        except Exception:
+            pass
+        if wait_dlg is not None:
+            try:
+                wait_dlg.close()
+                return
+            except Exception:
+                pass
+        _on_dl_closed()
+
+    poll_timer.callback.append(_check_dl)
+    poll_timer.start(150, False)
+    threading.Thread(target=_dl_worker, daemon=True).start()
+
+
+def check_and_update_plugin(session):
+    state = {"done": False, "ok": False, "has_update": False, "remote_ts": 0, "err": ""}
+
+    def _on_check_closed(_res=None):
+        if not state["ok"]:
+            session.open(
+                MessageBox,
+                "Chyba při kontrole aktualizace:\n%s" % state["err"],
+                MessageBox.TYPE_ERROR,
+                timeout=6,
+            )
+            return
+        if not state["has_update"]:
+            session.open(MessageBox, "Aktualizace není k dispozici.", MessageBox.TYPE_INFO, timeout=4)
+            return
+
+        def _on_confirm_update(answer):
+            if answer:
+                _download_and_install_update(session, state["remote_ts"])
+
+        session.openWithCallback(_on_confirm_update, MessageBox, "Aktualizace k dispozici: provést update?", MessageBox.TYPE_YESNO)
+
+    wait_dlg = None
+    try:
+        wait_dlg = session.openWithCallback(
+            _on_check_closed,
+            MessageBox,
+            "Kontroluji aktualizace na GitHubu...",
+            MessageBox.TYPE_INFO,
+            enable_input=False,
+        )
+    except Exception:
+        wait_dlg = None
+
+    def _check_worker():
+        try:
+            remote_ts = _fetch_github_file_timestamp(timeout=8)
+            local_path = _get_local_plugin_path()
+            local_mtime = int(os.path.getmtime(local_path)) if os.path.exists(local_path) else 0
+            state["remote_ts"] = remote_ts
+            state["has_update"] = remote_ts > (local_mtime + 30)
+            state["ok"] = True
+        except Exception as e:
+            state["ok"] = False
+            state["err"] = str(e)
+        finally:
+            state["done"] = True
+
+    poll_timer = eTimer()
+    _ACTIVE_POLL_TIMERS.append(poll_timer)
+
+    def _check_done():
+        if not state["done"]:
+            return
+        try:
+            poll_timer.stop()
+        except Exception:
+            pass
+        try:
+            _ACTIVE_POLL_TIMERS.remove(poll_timer)
+        except Exception:
+            pass
+        if wait_dlg is not None:
+            try:
+                wait_dlg.close()
+                return
+            except Exception:
+                pass
+        _on_check_closed()
+
+    poll_timer.callback.append(_check_done)
+    poll_timer.start(150, False)
+    threading.Thread(target=_check_worker, daemon=True).start()
+
+
 def on_box_selected(
     session,
     choice,
@@ -2433,6 +2643,10 @@ def on_box_selected(
 
     if action == "SETUP":
         open_setup_screen(session)
+        return
+
+    if action == "UPDATE_PLUGIN":
+        check_and_update_plugin(session)
         return
 
     if action == "DELETE":
