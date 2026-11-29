@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+# Remote Timer Select - ver.2.9 de
 import base64
 from datetime import datetime
 import inspect
@@ -45,6 +46,9 @@ from Plugins.Plugin import PluginDescriptor
 from Screens.ChoiceBox import ChoiceBox
 from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
+
+# Verze pluginu
+PLUGIN_VERSION = "2.9"
 
 # Interval aktualizace EPG znacek na pozadi (v sekundach)
 CACHE_REFRESH_SEC = 300
@@ -436,12 +440,12 @@ class ConflictWarningScreen(Screen):
             pad_x, y_hint, inner_w, h_hint, f_hint,
         )
 
-        self["msg_lbl"] = StaticText("Aufnahme nicht vollständig (geplanter Timer)!!!")
+        self["msg_lbl"] = StaticText("Aufnahme nicht vollständig (Timer-Konflikt)!!!")
         ask_txt = "Fortfahren?"
         if cut_end_ts:
             try:
                 dt_c = datetime.fromtimestamp(int(cut_end_ts))
-                ask_txt = "Ende wird auf %d:%02d gekürzt. Fortfahren?" % (dt_c.hour, dt_c.minute)
+                ask_txt = "Wird beendet um: %d:%02d. Fortfahren?" % (dt_c.hour, dt_c.minute)
             except Exception:
                 pass
         self["ask_lbl"] = StaticText(ask_txt)
@@ -993,7 +997,8 @@ class CombinedTimersScreen(Screen):
                 '<widget source="hint_yellow" render="Label" position="490,922" size="85,38" font="Regular;26" foregroundColor="#00ffdd33" noWrap="1" />'
                 '<widget source="hint_setup" render="Label" position="575,922" size="240,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
                 '<widget source="hint_blue" render="Label" position="815,922" size="90,38" font="Regular;26" foregroundColor="#0055aaff" noWrap="1" />'
-                '<widget source="hint_rest" render="Label" position="905,922" size="890,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="hint_rest" render="Label" position="905,922" size="765,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="ver_lbl" render="Label" position="1675,926" size="120,32" font="Regular;20" foregroundColor="#00666666" halign="right" noWrap="1" />'
                 "</screen>"
             ) % (rows_h, font_sz, item_h)
         else:
@@ -1010,7 +1015,8 @@ class CombinedTimersScreen(Screen):
                 '<widget source="hint_yellow" render="Label" position="342,606" size="60,32" font="Regular;18" foregroundColor="#00ffdd33" noWrap="1" />'
                 '<widget source="hint_setup" render="Label" position="402,606" size="170,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
                 '<widget source="hint_blue" render="Label" position="572,606" size="65,32" font="Regular;18" foregroundColor="#0055aaff" noWrap="1" />'
-                '<widget source="hint_rest" render="Label" position="637,606" size="570,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="hint_rest" render="Label" position="637,606" size="475,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="ver_lbl" render="Label" position="1115,609" size="90,26" font="Regular;15" foregroundColor="#00666666" halign="right" noWrap="1" />'
                 "</screen>"
             ) % (rows_h, font_sz, item_h)
 
@@ -1025,6 +1031,7 @@ class CombinedTimersScreen(Screen):
         self["hint_setup"] = StaticText("/ MENÜ = Boxen  |")
         self["hint_blue"] = StaticText("BLAU")
         self["hint_rest"] = StaticText("= REC-Ende ändern  |  EXIT = schließen")
+        self["ver_lbl"] = StaticText("ver.%s" % PLUGIN_VERSION)
         self["list"] = MenuList(
             mc_entries,
             enableWrapAround=True,
