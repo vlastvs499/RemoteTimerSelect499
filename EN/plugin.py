@@ -1315,8 +1315,9 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
                 '<widget source="event_lbl" render="Label" position="%d,72" size="%d,40" font="Regular;28" foregroundColor="#00ffffff" backgroundColor="#18000000" transparent="1" noWrap="1" />'
                 '<widget name="config" position="%d,125" size="%d,220" font="Regular;30" itemHeight="52" backgroundColor="#18000000" transparent="1" scrollbarMode="showOnDemand" enableWrapAround="1" />'
                 '<widget source="description" render="Label" position="%d,365" size="%d,175" font="Regular;26" foregroundColor="#00dddddd" backgroundColor="#18000000" transparent="1" />'
-                '<widget source="key_red" render="Label" position="%d,555" size="270,42" font="Regular;28" foregroundColor="#00ff5555" backgroundColor="#18000000" transparent="1" noWrap="1" />'
-                '<widget source="key_green" render="Label" position="%d,555" size="260,42" font="Regular;28" foregroundColor="#0055ff55" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="key_red" render="Label" position="%d,555" size="225,42" font="Regular;26" foregroundColor="#00ff5555" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="key_green" render="Label" position="%d,555" size="300,42" font="Regular;26" foregroundColor="#0055ff55" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="key_blue" render="Label" position="%d,555" size="270,42" font="Regular;26" foregroundColor="#0055aaff" backgroundColor="#18000000" transparent="1" noWrap="1" />'
                 '<widget source="footnote" render="Label" position="%d,558" size="%d,38" font="Regular;24" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" halign="right" noWrap="1" />'
                 "</screen>"
             ) % (
@@ -1329,8 +1330,9 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
                 pad_x, inner_w,
                 pad_x, inner_w,
                 pad_x,
-                pad_x + 280,
-                pad_x + 550, inner_w - 550,
+                pad_x + 240,
+                pad_x + 555,
+                pad_x + 840, inner_w - 840,
             )
         else:
             win_w, win_h = 960, 440
@@ -1342,8 +1344,9 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
                 '<widget source="event_lbl" render="Label" position="%d,50" size="%d,28" font="Regular;20" foregroundColor="#00ffffff" backgroundColor="#18000000" transparent="1" noWrap="1" />'
                 '<widget name="config" position="%d,88" size="%d,156" font="Regular;21" itemHeight="38" backgroundColor="#18000000" transparent="1" scrollbarMode="showOnDemand" enableWrapAround="1" />'
                 '<widget source="description" render="Label" position="%d,258" size="%d,125" font="Regular;18" foregroundColor="#00dddddd" backgroundColor="#18000000" transparent="1" />'
-                '<widget source="key_red" render="Label" position="%d,394" size="190,30" font="Regular;20" foregroundColor="#00ff5555" backgroundColor="#18000000" transparent="1" noWrap="1" />'
-                '<widget source="key_green" render="Label" position="%d,394" size="185,30" font="Regular;20" foregroundColor="#0055ff55" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="key_red" render="Label" position="%d,394" size="165,30" font="Regular;18" foregroundColor="#00ff5555" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="key_green" render="Label" position="%d,394" size="215,30" font="Regular;18" foregroundColor="#0055ff55" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="key_blue" render="Label" position="%d,394" size="200,30" font="Regular;18" foregroundColor="#0055aaff" backgroundColor="#18000000" transparent="1" noWrap="1" />'
                 '<widget source="footnote" render="Label" position="%d,396" size="%d,28" font="Regular;17" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" halign="right" noWrap="1" />'
                 "</screen>"
             ) % (
@@ -1356,16 +1359,18 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
                 pad_x, inner_w,
                 pad_x, inner_w,
                 pad_x,
-                pad_x + 200,
-                pad_x + 395, inner_w - 395,
+                pad_x + 175,
+                pad_x + 400,
+                pad_x + 610, inner_w - 610,
             )
 
         self["title_lbl"] = StaticText(win_title)
         self["event_lbl"] = StaticText(timer_data["name"])
         red_label = "RED = Stop REC" if self.existing_timer is not None else "RED = Cancel"
         self["key_red"] = StaticText(red_label)
-        self["key_green"] = StaticText("GREEN = Record")
-        self["footnote"] = StaticText("LEFT/RIGHT = change  |  OK = record")
+        self["key_green"] = StaticText("GREEN/OK = Record")
+        self["key_blue"] = StaticText("BLUE = Zap only")
+        self["footnote"] = StaticText("LEFT/RIGHT = change")
         self["description"] = StaticText(
             "If you are browsing a different folder in the movie list than the default recording folder, "
             "you can immediately switch the recording path on the last row using Left/Right arrows. "
@@ -1418,6 +1423,7 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
             {
                 "green": self.keySave,
                 "red": self.keyRed,
+                "blue": self.keyBlue,
             },
             -3,
         )
@@ -1445,6 +1451,9 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
             self.close(("DELETE_EXISTING", self.existing_timer))
         else:
             self.close(None)
+
+    def keyBlue(self):
+        self.close(("ZAP_ONLY", None))
 
     def keyCancel(self):
         self.close(None)
@@ -2687,6 +2696,16 @@ def on_box_selected(
             if isinstance(margins, tuple) and len(margins) == 2 and margins[0] == "DELETE_EXISTING":
                 delete_timer_from_epg(session, margins[1], on_changed_callback=on_changed_callback)
                 return
+            if isinstance(margins, tuple) and len(margins) == 2 and margins[0] == "ZAP_ONLY":
+                add_local_timer(
+                    session,
+                    timer_data,
+                    0,
+                    0,
+                    justplay=True,
+                    on_changed_callback=on_changed_callback,
+                )
+                return
             m_before, m_after, is_infinite, selected_dirname = margins
             # U okamziteho nahravani neprepisujeme ulozeny posun pred poradem pro EPG
             save_before = saved_before if is_instant_open else m_before
@@ -2773,6 +2792,17 @@ def on_box_selected(
             return
         if isinstance(margins, tuple) and len(margins) == 2 and margins[0] == "DELETE_EXISTING":
             delete_timer_from_epg(session, margins[1], on_changed_callback=on_changed_callback)
+            return
+        if isinstance(margins, tuple) and len(margins) == 2 and margins[0] == "ZAP_ONLY":
+            send_timer_http(
+                session,
+                box,
+                timer_data,
+                0,
+                0,
+                justplay=True,
+                on_changed_callback=on_changed_callback,
+            )
             return
         m_before, m_after, is_infinite, selected_dirname = margins
         # U okamziteho nahravani neprepisujeme ulozeny posun pred poradem pro EPG
