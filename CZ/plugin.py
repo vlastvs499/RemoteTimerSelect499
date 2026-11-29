@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.2.8 (CZ)
+# Remote Timer Select - ver.2.9 cz
 import base64
 from datetime import datetime
 import inspect
@@ -48,7 +48,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "2.8"
+PLUGIN_VERSION = "2.9"
 
 # Interval aktualizace EPG znacek na pozadi (v sekundach)
 CACHE_REFRESH_SEC = 300
@@ -440,12 +440,12 @@ class ConflictWarningScreen(Screen):
             pad_x, y_hint, inner_w, h_hint, f_hint,
         )
 
-        self["msg_lbl"] = StaticText("Záznam nebude celý (budoucí časovač)!!!")
+        self["msg_lbl"] = StaticText("Záznam nebude celý (konflikt časovače)!!!")
         ask_txt = "Pokračovat?"
         if cut_end_ts:
             try:
                 dt_c = datetime.fromtimestamp(int(cut_end_ts))
-                ask_txt = "Konec bude zkrácen do: %d:%02d. Pokračovat?" % (dt_c.hour, dt_c.minute)
+                ask_txt = "Bude ukončen v: %d:%02d. Pokračovat?" % (dt_c.hour, dt_c.minute)
             except Exception:
                 pass
         self["ask_lbl"] = StaticText(ask_txt)
