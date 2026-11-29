@@ -549,7 +549,7 @@ class BoxSelectorScreen(Screen):
             legend_font = 28
             legend_h = 40
             legend_gap = 20
-            l1_w, l2_w, l3_w = 215, 130, 320
+            l1_w, l2_w, l3_w = 185, 100, 320
         else:
             font_sz = 25
             item_h = 40
@@ -565,7 +565,7 @@ class BoxSelectorScreen(Screen):
             legend_font = 20
             legend_h = 30
             legend_gap = 14
-            l1_w, l2_w, l3_w = 155, 95, 240
+            l1_w, l2_w, l3_w = 135, 72, 240
 
         list_h = visible_rows * item_h
         if self.cancel_timers:
