@@ -549,7 +549,7 @@ class BoxSelectorScreen(Screen):
             legend_font = 28
             legend_h = 40
             legend_gap = 20
-            l1_w, l2_w, l3_w = 240, 95, 320
+            l1_w, l2_w, l3_w = 220, 82, 320
         else:
             font_sz = 25
             item_h = 40
@@ -565,7 +565,7 @@ class BoxSelectorScreen(Screen):
             legend_font = 20
             legend_h = 30
             legend_gap = 14
-            l1_w, l2_w, l3_w = 175, 70, 240
+            l1_w, l2_w, l3_w = 160, 60, 240
 
         list_h = visible_rows * item_h
         if self.cancel_timers:
@@ -649,7 +649,7 @@ class BoxSelectorScreen(Screen):
         )
 
         self["title_text"] = StaticText(title)
-        self["legend_ok"] = StaticText("OK = aufnehmen,")
+        self["legend_ok"] = StaticText("OK = aufnehmen")
         self["legend_green"] = StaticText("GRÜN")
         self["legend_zap"] = StaticText("= nur umschalten")
         if self.footer_info:
