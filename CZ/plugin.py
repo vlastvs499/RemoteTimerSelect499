@@ -2854,11 +2854,11 @@ def fetch_local_timers(session):
     return timers
 
 
-def fetch_remote_timers(box):
+def fetch_remote_timers(box, timeout=4):
     url = "http://%s:%d/web/timerlist" % (box["ip"], box["port"])
     req = _build_request(box, url)
 
-    with urllib.request.urlopen(req, timeout=4) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         xml_data = resp.read()
 
     root = ET.fromstring(xml_data)
@@ -3522,12 +3522,61 @@ def open_combined_timers(session, **kwargs):
     except Exception:
         pass
 
-    for box in active_boxes:
-        try:
-            auto_cleanup_old_timers(box)
-            all_timers.extend(fetch_remote_timers(box))
-        except Exception:
-            offline_boxes.append(box["name"])
+    if active_boxes:
+        cleanup_days = get_auto_cleanup_days()
+        now_fetch_ts = int(time.time())
+        cutoff_ts = now_fetch_ts - (cleanup_days * 86400) if cleanup_days > 0 else 0
+        results_lock = threading.Lock()
+        to_cleanup_bg = []
+
+        def _fetch_one_box(b):
+            try:
+                b_timers = fetch_remote_timers(b, timeout=2)
+                keep = []
+                expired = []
+                for t in b_timers:
+                    if (
+                        cleanup_days > 0
+                        and _is_finished_or_failed(t, now_fetch_ts)
+                        and t["end"] > 0
+                        and t["end"] < cutoff_ts
+                    ):
+                        expired.append(t)
+                    else:
+                        keep.append(t)
+                with results_lock:
+                    all_timers.extend(keep)
+                    if expired:
+                        to_cleanup_bg.append((b, expired))
+            except Exception:
+                with results_lock:
+                    offline_boxes.append(b["name"])
+
+        threads = []
+        for box in active_boxes:
+            th = threading.Thread(target=_fetch_one_box, args=(box,), daemon=True)
+            th.start()
+            threads.append(th)
+
+        for th in threads:
+            th.join(timeout=2.5)
+
+        # Smazani starych casovacu na pozadi, aby se nebrzdilo otevreni menu
+        if to_cleanup_bg:
+            def _bg_delete_worker(items_to_del):
+                for b, exp_list in items_to_del:
+                    for t in exp_list:
+                        try:
+                            _delete_single_timer_raw(b, t)
+                        except Exception:
+                            pass
+
+            try:
+                threading.Thread(
+                    target=_bg_delete_worker, args=(to_cleanup_bg,), daemon=True
+                ).start()
+            except Exception:
+                pass
 
     # Razeni chronologicky podle data a casu zacatku
     all_timers.sort(key=lambda t: (t["begin"], t["end"], t["name"]))
