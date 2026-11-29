@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.2.8 (EN)
+# Remote Timer Select - ver.3.0 en
 import base64
+import calendar
 from datetime import datetime
+import json
 import inspect
 import os
 import threading
@@ -48,7 +50,10 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "2.8"
+PLUGIN_VERSION = "3.0"
+PLUGIN_LANG = "EN"
+GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
+GITHUB_BRANCH = "main"
 
 # Interval aktualizace EPG znacek na pozadi (v sekundach)
 CACHE_REFRESH_SEC = 300
@@ -440,12 +445,12 @@ class ConflictWarningScreen(Screen):
             pad_x, y_hint, inner_w, h_hint, f_hint,
         )
 
-        self["msg_lbl"] = StaticText("Recording will be incomplete (future timer)!!!")
+        self["msg_lbl"] = StaticText("Recording will be incomplete (timer conflict)!!!")
         ask_txt = "Continue?"
         if cut_end_ts:
             try:
                 dt_c = datetime.fromtimestamp(int(cut_end_ts))
-                ask_txt = "End will be shortened to %d:%02d. Continue?" % (dt_c.hour, dt_c.minute)
+                ask_txt = "Will end at %d:%02d. Continue?" % (dt_c.hour, dt_c.minute)
             except Exception:
                 pass
         self["ask_lbl"] = StaticText(ask_txt)
@@ -613,14 +618,24 @@ class BoxSelectorScreen(Screen):
         lx1 = pad_x + 10
         lx2 = lx1 + l1_w
         lx3 = lx2 + l2_w
+        blue_sq_sz = 22 if is_fhd else 16
+        blue_lbl_w = 210 if is_fhd else 155
+        blue_gap = 12 if is_fhd else 8
+        bx_lbl = win_w - pad_x - blue_lbl_w
+        bx_sq = bx_lbl - blue_gap - blue_sq_sz
+        by_sq = legend_y + (legend_h - blue_sq_sz) // 2
         legend_widget_xml = (
             '<widget source="legend_ok" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
             '<widget source="legend_green" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#0055ff55" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
             '<widget source="legend_zap" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+            '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#002277ff" />'
+            '<widget source="legend_blue" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
         ) % (
             lx1, legend_y, l1_w, legend_h, legend_font,
             lx2, legend_y, l2_w, legend_h, legend_font,
             lx3, legend_y, l3_w, legend_h, legend_font,
+            bx_sq, by_sq, blue_sq_sz, blue_sq_sz,
+            bx_lbl, legend_y, blue_lbl_w, legend_h, legend_font,
         )
 
         self.skin = (
@@ -656,6 +671,7 @@ class BoxSelectorScreen(Screen):
         self["legend_ok"] = StaticText("OK = record")
         self["legend_green"] = StaticText("GREEN")
         self["legend_zap"] = StaticText("= zap only")
+        self["legend_blue"] = StaticText("Update plugin")
         if self.footer_info:
             self["footer_text"] = StaticText(self.footer_info)
 
@@ -682,6 +698,7 @@ class BoxSelectorScreen(Screen):
             {
                 "ok": self.keyOk,
                 "green": self.keyGreen,
+                "blue": self.keyBlue,
                 "cancel": self.keyCancel,
                 "left": self.keyLeft,
                 "right": self.keyRight,
@@ -867,6 +884,9 @@ class BoxSelectorScreen(Screen):
             self.close((left_txt, ("ZAP_LOCAL", None)))
         elif action == "BOX":
             self.close((left_txt, ("ZAP_BOX", payload)))
+
+    def keyBlue(self):
+        self.close(("Update plugin", ("UPDATE_PLUGIN", None)))
 
     def keyCancel(self):
         self.close(None)
@@ -1273,7 +1293,7 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
         self.existing_timer = existing_timer
         box_title = box["name"] if box is not None else "This receiver"
         win_title = "Time margins (%s)" % box_title
-        self.setTitle(win_title)
+        self.setTitle("")
 
         desktop_w = 1920
         desktop_h = 1080
@@ -1290,21 +1310,20 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
             pad_x = 35
             inner_w = win_w - (2 * pad_x)
             self.skin = (
-                '<screen name="RemoteTimerMarginScreen" position="%d,%d" size="%d,%d" title="%s">'
-                '<widget source="title_lbl" render="Label" position="%d,20" size="%d,48" font="Regular;34" foregroundColor="#00ffcc33" noWrap="1" />'
-                '<widget source="event_lbl" render="Label" position="%d,72" size="%d,40" font="Regular;28" foregroundColor="#00ffffff" noWrap="1" />'
-                '<widget name="config" position="%d,125" size="%d,220" font="Regular;30" itemHeight="52" scrollbarMode="showOnDemand" enableWrapAround="1" />'
-                '<widget source="description" render="Label" position="%d,365" size="%d,175" font="Regular;26" foregroundColor="#00dddddd" />'
-                '<widget source="key_red" render="Label" position="%d,555" size="270,42" font="Regular;28" foregroundColor="#00ff5555" noWrap="1" />'
-                '<widget source="key_green" render="Label" position="%d,555" size="260,42" font="Regular;28" foregroundColor="#0055ff55" noWrap="1" />'
-                '<widget source="footnote" render="Label" position="%d,558" size="%d,38" font="Regular;24" foregroundColor="#00aaaaaa" halign="right" noWrap="1" />'
+                '<screen name="RemoteTimerMarginScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#18000000">'
+                '<widget source="title_lbl" render="Label" position="%d,20" size="%d,48" font="Regular;34" foregroundColor="#00ffcc33" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="event_lbl" render="Label" position="%d,72" size="%d,40" font="Regular;28" foregroundColor="#00ffffff" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget name="config" position="%d,125" size="%d,220" font="Regular;30" itemHeight="52" backgroundColor="#18000000" transparent="1" scrollbarMode="showOnDemand" enableWrapAround="1" />'
+                '<widget source="description" render="Label" position="%d,365" size="%d,175" font="Regular;26" foregroundColor="#00dddddd" backgroundColor="#18000000" transparent="1" />'
+                '<widget source="key_red" render="Label" position="%d,555" size="270,42" font="Regular;28" foregroundColor="#00ff5555" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="key_green" render="Label" position="%d,555" size="260,42" font="Regular;28" foregroundColor="#0055ff55" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="footnote" render="Label" position="%d,558" size="%d,38" font="Regular;24" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" halign="right" noWrap="1" />'
                 "</screen>"
             ) % (
                 max(20, (desktop_w - win_w) // 2),
                 max(20, (desktop_h - win_h) // 2),
                 win_w,
                 win_h,
-                win_title.replace('"', "&quot;"),
                 pad_x, inner_w,
                 pad_x, inner_w,
                 pad_x, inner_w,
@@ -1318,21 +1337,20 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
             pad_x = 24
             inner_w = win_w - (2 * pad_x)
             self.skin = (
-                '<screen name="RemoteTimerMarginScreen" position="%d,%d" size="%d,%d" title="%s">'
-                '<widget source="title_lbl" render="Label" position="%d,14" size="%d,34" font="Regular;24" foregroundColor="#00ffcc33" noWrap="1" />'
-                '<widget source="event_lbl" render="Label" position="%d,50" size="%d,28" font="Regular;20" foregroundColor="#00ffffff" noWrap="1" />'
-                '<widget name="config" position="%d,88" size="%d,156" font="Regular;21" itemHeight="38" scrollbarMode="showOnDemand" enableWrapAround="1" />'
-                '<widget source="description" render="Label" position="%d,258" size="%d,125" font="Regular;18" foregroundColor="#00dddddd" />'
-                '<widget source="key_red" render="Label" position="%d,394" size="190,30" font="Regular;20" foregroundColor="#00ff5555" noWrap="1" />'
-                '<widget source="key_green" render="Label" position="%d,394" size="185,30" font="Regular;20" foregroundColor="#0055ff55" noWrap="1" />'
-                '<widget source="footnote" render="Label" position="%d,396" size="%d,28" font="Regular;17" foregroundColor="#00aaaaaa" halign="right" noWrap="1" />'
+                '<screen name="RemoteTimerMarginScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#18000000">'
+                '<widget source="title_lbl" render="Label" position="%d,14" size="%d,34" font="Regular;24" foregroundColor="#00ffcc33" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="event_lbl" render="Label" position="%d,50" size="%d,28" font="Regular;20" foregroundColor="#00ffffff" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget name="config" position="%d,88" size="%d,156" font="Regular;21" itemHeight="38" backgroundColor="#18000000" transparent="1" scrollbarMode="showOnDemand" enableWrapAround="1" />'
+                '<widget source="description" render="Label" position="%d,258" size="%d,125" font="Regular;18" foregroundColor="#00dddddd" backgroundColor="#18000000" transparent="1" />'
+                '<widget source="key_red" render="Label" position="%d,394" size="190,30" font="Regular;20" foregroundColor="#00ff5555" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="key_green" render="Label" position="%d,394" size="185,30" font="Regular;20" foregroundColor="#0055ff55" backgroundColor="#18000000" transparent="1" noWrap="1" />'
+                '<widget source="footnote" render="Label" position="%d,396" size="%d,28" font="Regular;17" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" halign="right" noWrap="1" />'
                 "</screen>"
             ) % (
                 max(20, (desktop_w - win_w) // 2),
                 max(20, (desktop_h - win_h) // 2),
                 win_w,
                 win_h,
-                win_title.replace('"', "&quot;"),
                 pad_x, inner_w,
                 pad_x, inner_w,
                 pad_x, inner_w,
@@ -1386,9 +1404,9 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
         self.cfg_dirname = ConfigSelection(default=initial_dir, choices=loc_choices)
 
         self.list = [
+            getConfigListEntry("Infinite recording", self.cfg_infinite),
             getConfigListEntry("Margin before event (min)", self.cfg_before),
             getConfigListEntry("Margin after event (min)", self.cfg_after),
-            getConfigListEntry("Infinite recording", self.cfg_infinite),
             getConfigListEntry("Recording path", self.cfg_dirname),
         ]
 
@@ -2417,6 +2435,196 @@ def delete_timer_from_epg(session, timer_item, on_changed_callback=None):
         session.open(MessageBox, msg, MessageBox.TYPE_ERROR, timeout=6)
 
 
+
+def _get_local_plugin_path():
+    p = os.path.abspath(__file__)
+    if p.endswith(".pyc") or p.endswith(".pyo"):
+        p = p[:-1]
+    return p
+
+
+def _fetch_github_file_timestamp(timeout=8):
+    api_url = (
+        "https://api.github.com/repos/%s/commits?path=%s/plugin.py&sha=%s&per_page=1"
+        % (GITHUB_REPO, PLUGIN_LANG, GITHUB_BRANCH)
+    )
+    req = urllib.request.Request(api_url)
+    req.add_header("User-Agent", "RemoteTimerSelect")
+    req.add_header("Accept", "application/vnd.github.v3+json")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if not data or not isinstance(data, list):
+        raise Exception("GitHub API returned no commits.")
+    commit_info = data[0].get("commit", {})
+    date_str = (
+        (commit_info.get("committer") or {}).get("date")
+        or (commit_info.get("author") or {}).get("date")
+        or ""
+    )
+    if not date_str:
+        raise Exception("Missing commit date on GitHub.")
+    dt = datetime.strptime(date_str[:19], "%Y-%m-%dT%H:%M:%S")
+    return int(calendar.timegm(dt.timetuple()))
+
+
+def _download_and_install_update(session, remote_ts):
+    state = {"done": False, "ok": False, "err": ""}
+
+    def _on_dl_closed(_res=None):
+        if state["ok"]:
+            try:
+                from Screens.Standby import TryQuitMainloop
+                session.open(TryQuitMainloop, 3)
+            except Exception as e:
+                session.open(MessageBox, "Error downloading update:\n%s" % str(e), MessageBox.TYPE_ERROR, timeout=7)
+        else:
+            session.open(MessageBox, "Error downloading update:\n%s" % state["err"], MessageBox.TYPE_ERROR, timeout=7)
+
+    wait_dlg = None
+    try:
+        wait_dlg = session.openWithCallback(
+            _on_dl_closed,
+            MessageBox,
+            "Downloading update from GitHub...",
+            MessageBox.TYPE_INFO,
+            enable_input=False,
+        )
+    except Exception:
+        wait_dlg = None
+
+    def _dl_worker():
+        try:
+            raw_url = "https://raw.githubusercontent.com/%s/%s/%s/plugin.py" % (
+                GITHUB_REPO,
+                GITHUB_BRANCH,
+                PLUGIN_LANG,
+            )
+            req = urllib.request.Request(raw_url)
+            req.add_header("User-Agent", "RemoteTimerSelect")
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw_bytes = resp.read()
+            new_src = raw_bytes.decode("utf-8")
+            local_path = _get_local_plugin_path()
+            # Overeni syntaxe pred prepsanim souboru
+            compile(new_src, local_path, "exec")
+            tmp_path = local_path + ".tmp"
+            with open(tmp_path, "wb") as f:
+                f.write(raw_bytes)
+            os.replace(tmp_path, local_path)
+            try:
+                new_mtime = max(int(time.time()), int(remote_ts))
+                os.utime(local_path, (new_mtime, new_mtime))
+            except Exception:
+                pass
+            state["ok"] = True
+        except Exception as e:
+            state["ok"] = False
+            state["err"] = str(e)
+        finally:
+            state["done"] = True
+
+    poll_timer = eTimer()
+    _ACTIVE_POLL_TIMERS.append(poll_timer)
+
+    def _check_dl():
+        if not state["done"]:
+            return
+        try:
+            poll_timer.stop()
+        except Exception:
+            pass
+        try:
+            _ACTIVE_POLL_TIMERS.remove(poll_timer)
+        except Exception:
+            pass
+        if wait_dlg is not None:
+            try:
+                wait_dlg.close()
+                return
+            except Exception:
+                pass
+        _on_dl_closed()
+
+    poll_timer.callback.append(_check_dl)
+    poll_timer.start(150, False)
+    threading.Thread(target=_dl_worker, daemon=True).start()
+
+
+def check_and_update_plugin(session):
+    state = {"done": False, "ok": False, "has_update": False, "remote_ts": 0, "err": ""}
+
+    def _on_check_closed(_res=None):
+        if not state["ok"]:
+            session.open(
+                MessageBox,
+                "Error checking for updates:\n%s" % state["err"],
+                MessageBox.TYPE_ERROR,
+                timeout=6,
+            )
+            return
+        if not state["has_update"]:
+            session.open(MessageBox, "No update available.", MessageBox.TYPE_INFO, timeout=4)
+            return
+
+        def _on_confirm_update(answer):
+            if answer:
+                _download_and_install_update(session, state["remote_ts"])
+
+        session.openWithCallback(_on_confirm_update, MessageBox, "Update available: perform update?", MessageBox.TYPE_YESNO)
+
+    wait_dlg = None
+    try:
+        wait_dlg = session.openWithCallback(
+            _on_check_closed,
+            MessageBox,
+            "Checking for updates on GitHub...",
+            MessageBox.TYPE_INFO,
+            enable_input=False,
+        )
+    except Exception:
+        wait_dlg = None
+
+    def _check_worker():
+        try:
+            remote_ts = _fetch_github_file_timestamp(timeout=8)
+            local_path = _get_local_plugin_path()
+            local_mtime = int(os.path.getmtime(local_path)) if os.path.exists(local_path) else 0
+            state["remote_ts"] = remote_ts
+            state["has_update"] = remote_ts > (local_mtime + 30)
+            state["ok"] = True
+        except Exception as e:
+            state["ok"] = False
+            state["err"] = str(e)
+        finally:
+            state["done"] = True
+
+    poll_timer = eTimer()
+    _ACTIVE_POLL_TIMERS.append(poll_timer)
+
+    def _check_done():
+        if not state["done"]:
+            return
+        try:
+            poll_timer.stop()
+        except Exception:
+            pass
+        try:
+            _ACTIVE_POLL_TIMERS.remove(poll_timer)
+        except Exception:
+            pass
+        if wait_dlg is not None:
+            try:
+                wait_dlg.close()
+                return
+            except Exception:
+                pass
+        _on_check_closed()
+
+    poll_timer.callback.append(_check_done)
+    poll_timer.start(150, False)
+    threading.Thread(target=_check_worker, daemon=True).start()
+
+
 def on_box_selected(
     session,
     choice,
@@ -2433,6 +2641,10 @@ def on_box_selected(
 
     if action == "SETUP":
         open_setup_screen(session)
+        return
+
+    if action == "UPDATE_PLUGIN":
+        check_and_update_plugin(session)
         return
 
     if action == "DELETE":
@@ -2465,6 +2677,9 @@ def on_box_selected(
     if action == "LOCAL":
         local_existing = next((ex for ex in ex_list if ex.get("is_local")), None)
         saved_before, saved_after, saved_dir = get_box_saved_prefs(None)
+        now_open_ts = int(time.time())
+        is_instant_open = int(timer_data["raw_begin"]) <= now_open_ts < int(timer_data["raw_end"])
+        init_before = 0 if is_instant_open else saved_before
 
         def on_local_margins_confirmed(margins):
             if margins is None:
@@ -2473,7 +2688,9 @@ def on_box_selected(
                 delete_timer_from_epg(session, margins[1], on_changed_callback=on_changed_callback)
                 return
             m_before, m_after, is_infinite, selected_dirname = margins
-            save_box_prefs(None, m_before, m_after, selected_dirname)
+            # U okamziteho nahravani neprepisujeme ulozeny posun pred poradem pro EPG
+            save_before = saved_before if is_instant_open else m_before
+            save_box_prefs(None, save_before, m_after, selected_dirname)
 
             now_ts = int(time.time())
             is_instant = int(timer_data["raw_begin"]) <= now_ts < int(timer_data["raw_end"])
@@ -2527,7 +2744,7 @@ def on_box_selected(
             RemoteTimerMarginScreen,
             None,
             timer_data,
-            saved_before,
+            init_before,
             saved_after,
             existing_timer=local_existing,
             default_dirname=saved_dir,
@@ -2547,6 +2764,9 @@ def on_box_selected(
         None,
     )
     saved_before, saved_after, saved_dir = get_box_saved_prefs(box)
+    now_open_ts = int(time.time())
+    is_instant_open = int(timer_data["raw_begin"]) <= now_open_ts < int(timer_data["raw_end"])
+    init_before = 0 if is_instant_open else saved_before
 
     def on_margins_confirmed(margins):
         if margins is None:
@@ -2555,7 +2775,9 @@ def on_box_selected(
             delete_timer_from_epg(session, margins[1], on_changed_callback=on_changed_callback)
             return
         m_before, m_after, is_infinite, selected_dirname = margins
-        save_box_prefs(box, m_before, m_after, selected_dirname)
+        # U okamziteho nahravani neprepisujeme ulozeny posun pred poradem pro EPG
+        save_before = saved_before if is_instant_open else m_before
+        save_box_prefs(box, save_before, m_after, selected_dirname)
 
         now_ts = int(time.time())
         is_instant = int(timer_data["raw_begin"]) <= now_ts < int(timer_data["raw_end"])
@@ -2611,7 +2833,7 @@ def on_box_selected(
         RemoteTimerMarginScreen,
         box,
         timer_data,
-        saved_before,
+        init_before,
         saved_after,
         existing_timer=remote_existing,
         default_dirname=saved_dir,
@@ -2844,11 +3066,11 @@ def fetch_local_timers(session):
     return timers
 
 
-def fetch_remote_timers(box):
+def fetch_remote_timers(box, timeout=4):
     url = "http://%s:%d/web/timerlist" % (box["ip"], box["port"])
     req = _build_request(box, url)
 
-    with urllib.request.urlopen(req, timeout=4) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         xml_data = resp.read()
 
     root = ET.fromstring(xml_data)
@@ -3512,12 +3734,61 @@ def open_combined_timers(session, **kwargs):
     except Exception:
         pass
 
-    for box in active_boxes:
-        try:
-            auto_cleanup_old_timers(box)
-            all_timers.extend(fetch_remote_timers(box))
-        except Exception:
-            offline_boxes.append(box["name"])
+    if active_boxes:
+        cleanup_days = get_auto_cleanup_days()
+        now_fetch_ts = int(time.time())
+        cutoff_ts = now_fetch_ts - (cleanup_days * 86400) if cleanup_days > 0 else 0
+        results_lock = threading.Lock()
+        to_cleanup_bg = []
+
+        def _fetch_one_box(b):
+            try:
+                b_timers = fetch_remote_timers(b, timeout=2)
+                keep = []
+                expired = []
+                for t in b_timers:
+                    if (
+                        cleanup_days > 0
+                        and _is_finished_or_failed(t, now_fetch_ts)
+                        and t["end"] > 0
+                        and t["end"] < cutoff_ts
+                    ):
+                        expired.append(t)
+                    else:
+                        keep.append(t)
+                with results_lock:
+                    all_timers.extend(keep)
+                    if expired:
+                        to_cleanup_bg.append((b, expired))
+            except Exception:
+                with results_lock:
+                    offline_boxes.append(b["name"])
+
+        threads = []
+        for box in active_boxes:
+            th = threading.Thread(target=_fetch_one_box, args=(box,), daemon=True)
+            th.start()
+            threads.append(th)
+
+        for th in threads:
+            th.join(timeout=2.5)
+
+        # Smazani starych casovacu na pozadi, aby se nebrzdilo otevreni menu
+        if to_cleanup_bg:
+            def _bg_delete_worker(items_to_del):
+                for b, exp_list in items_to_del:
+                    for t in exp_list:
+                        try:
+                            _delete_single_timer_raw(b, t)
+                        except Exception:
+                            pass
+
+            try:
+                threading.Thread(
+                    target=_bg_delete_worker, args=(to_cleanup_bg,), daemon=True
+                ).start()
+            except Exception:
+                pass
 
     # Razeni chronologicky podle data a casu zacatku
     all_timers.sort(key=lambda t: (t["begin"], t["end"], t["name"]))
