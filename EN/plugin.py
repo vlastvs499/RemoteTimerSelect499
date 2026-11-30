@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.3.7 en
+# Remote Timer Select - ver.3.8 en
 import base64
 import calendar
 from datetime import datetime
@@ -50,7 +50,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "3.7"
+PLUGIN_VERSION = "3.8"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -554,6 +554,8 @@ class BoxSelectorScreen(Screen):
         self._play_pending = 0
         self._play_poll_timer = None
         self._play_dirty = False
+        self._rec_status_alt = False
+        self._rec_status_timer = None
 
         desktop_w = 1920
         desktop_h = 1080
@@ -776,9 +778,30 @@ class BoxSelectorScreen(Screen):
             except Exception:
                 self._blink_timer = None
 
+        has_rec_status = any(
+            isinstance(it[5] if len(it) >= 6 else None, dict)
+            and it[5].get("mode") == "REC"
+            for it in self.base_items
+        )
+        if not has_rec_status and self.cancel_timers:
+            now_init_ts = int(time.time())
+            has_rec_status = any(
+                (t.get("state") == "2")
+                or (int(t.get("begin") or 0) <= now_init_ts < int(t.get("end") or 0))
+                for t in self.cancel_timers
+            )
+        if has_rec_status:
+            try:
+                self._rec_status_timer = eTimer()
+                self._rec_status_timer.callback.append(self._toggle_rec_status)
+                self._rec_status_timer.start(2000, False)
+            except Exception:
+                self._rec_status_timer = None
+
         self._start_remote_play_fetch()
         self.onClose.append(self._stop_blink_timer)
         self.onClose.append(self._stop_play_poll_timer)
+        self.onClose.append(self._stop_rec_status_timer)
         self.onLayoutFinish.append(self._update_focus)
 
     def _toggle_blink(self):
@@ -806,6 +829,27 @@ class BoxSelectorScreen(Screen):
             except Exception:
                 pass
             self._play_poll_timer = None
+
+    def _stop_rec_status_timer(self):
+        if self._rec_status_timer is not None:
+            try:
+                self._rec_status_timer.stop()
+            except Exception:
+                pass
+            self._rec_status_timer = None
+
+    def _toggle_rec_status(self):
+        self._rec_status_alt = not self._rec_status_alt
+        self._update_status_bar()
+
+    def _reset_rec_status_cycle(self):
+        self._rec_status_alt = False
+        if self._rec_status_timer is not None:
+            try:
+                self._rec_status_timer.stop()
+                self._rec_status_timer.start(2000, False)
+            except Exception:
+                pass
 
     def _start_remote_play_fetch(self):
         remote_boxes = []
@@ -883,7 +927,11 @@ class BoxSelectorScreen(Screen):
                 )
                 detail = _format_station_event(t.get("sname", ""), t.get("name", ""))
                 if is_rec:
-                    self._set_status_bar("red", ("REC: %s" % detail) if detail else "REC")
+                    start_txt = _format_start_time(t.get("begin", 0))
+                    if self._rec_status_alt and start_txt:
+                        self._set_status_bar("red", "Started: %s" % start_txt)
+                    else:
+                        self._set_status_bar("red", ("REC: %s" % detail) if detail else "REC")
                 else:
                     self._set_status_bar(
                         "yellow",
@@ -904,8 +952,12 @@ class BoxSelectorScreen(Screen):
 
             mode = spec.get("mode", "NONE")
             if mode == "REC":
-                detail = _format_station_event(spec.get("sname", ""), spec.get("ename", ""))
-                self._set_status_bar("red", ("REC: %s" % detail) if detail else "REC")
+                start_txt = _format_start_time(spec.get("begin", 0))
+                if self._rec_status_alt and start_txt:
+                    self._set_status_bar("red", "Started: %s" % start_txt)
+                else:
+                    detail = _format_station_event(spec.get("sname", ""), spec.get("ename", ""))
+                    self._set_status_bar("red", ("REC: %s" % detail) if detail else "REC")
             elif mode == "WAIT":
                 detail = _format_station_event(spec.get("sname", ""), spec.get("ename", ""))
                 self._set_status_bar(
@@ -1026,6 +1078,7 @@ class BoxSelectorScreen(Screen):
                 self["list"].selectionEnabled(1)
         except Exception:
             pass
+        self._reset_rec_status_cycle()
         self._update_status_bar()
 
     def _rotate_cancel(self, delta):
@@ -1037,6 +1090,7 @@ class BoxSelectorScreen(Screen):
             self["cancel_list"].moveToIndex(0)
         except Exception:
             pass
+        self._reset_rec_status_cycle()
         self._update_status_bar()
 
     def keyUp(self):
@@ -1044,6 +1098,7 @@ class BoxSelectorScreen(Screen):
             return
         if not self.cancel_timers:
             self["list"].up()
+            self._reset_rec_status_cycle()
             self._update_status_bar()
             return
         if self.focus_cancel:
@@ -1056,6 +1111,7 @@ class BoxSelectorScreen(Screen):
                 self._update_focus()
             else:
                 self["list"].up()
+                self._reset_rec_status_cycle()
                 self._update_status_bar()
 
     def keyDown(self):
@@ -1063,6 +1119,7 @@ class BoxSelectorScreen(Screen):
             return
         if not self.cancel_timers:
             self["list"].down()
+            self._reset_rec_status_cycle()
             self._update_status_bar()
             return
         if self.focus_cancel:
@@ -1075,6 +1132,7 @@ class BoxSelectorScreen(Screen):
                 self._update_focus()
             else:
                 self["list"].down()
+                self._reset_rec_status_cycle()
                 self._update_status_bar()
 
     def keyLeft(self):
@@ -1785,6 +1843,16 @@ def _format_station_event(sname, ename):
     return s or e
 
 
+def _format_start_time(begin_ts):
+    try:
+        ts = int(begin_ts or 0)
+        if ts <= 0:
+            return ""
+        return datetime.fromtimestamp(ts).strftime("%d.%m %H:%M")
+    except Exception:
+        return ""
+
+
 def get_default_margins_minutes():
     try:
         margin_before = int(config.recording.margin_before.value)
@@ -1993,6 +2061,7 @@ def get_local_recording_info(session):
     max_end = 0
     best_sname = ""
     best_name = ""
+    best_begin = 0
     try:
         rec_timer = getattr(session.nav, "RecordTimer", None)
         if rec_timer is not None:
@@ -2006,14 +2075,15 @@ def get_local_recording_info(session):
                         t_sname = _get_service_name_safe(getattr(t, "service_ref", None))
                         t_name = str(getattr(t, "name", "") or "").strip()
                         if t_begin > 0 and (t_end - t_begin) >= 82800:
-                            return -1, t_sname, t_name
+                            return -1, t_sname, t_name, t_begin
                         if t_end > max_end:
                             max_end = t_end
                             best_sname = t_sname
                             best_name = t_name
+                            best_begin = t_begin
     except Exception:
         pass
-    return max_end, best_sname, best_name
+    return max_end, best_sname, best_name, best_begin
 
 
 def get_local_recording_end_ts(session):
@@ -2053,6 +2123,7 @@ def get_remote_recording_info(box):
     max_end = 0
     best_sname = ""
     best_name = ""
+    best_begin = 0
     with _CACHE_LOCK:
         snapshot = list(REMOTE_TIMER_CACHE)
 
@@ -2066,13 +2137,15 @@ def get_remote_recording_info(box):
         if is_rec and t["end"] > now_ts:
             t_sname = t.get("sname", "") or _get_service_name_safe(t.get("raw_sref", ""))
             t_name = str(t.get("name", "") or "").strip()
-            if t["begin"] > 0 and (t["end"] - t["begin"]) >= 82800:
-                return -1, t_sname, t_name
+            t_begin = int(t.get("begin", 0))
+            if t_begin > 0 and (t["end"] - t_begin) >= 82800:
+                return -1, t_sname, t_name, t_begin
             if t["end"] > max_end:
                 max_end = t["end"]
                 best_sname = t_sname
                 best_name = t_name
-    return max_end, best_sname, best_name
+                best_begin = t_begin
+    return max_end, best_sname, best_name, best_begin
 
 
 def get_remote_recording_end_ts(box):
@@ -3318,14 +3391,14 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
     # Polozky: (levy_text, pravy_text, barva, payload, blikajici_dodatek, status_spec)
     items = []
 
-    local_rec_end, local_rec_sname, local_rec_name = get_local_recording_info(session)
+    local_rec_end, local_rec_sname, local_rec_name, local_rec_begin = get_local_recording_info(session)
     local_blink = ""
     if local_rec_end:
         local_right = _format_until_time(local_rec_end)
         local_color = 0x00FF5555
         if is_truncated_instant_rec_active(None, local_rec_end):
             local_blink = " (incomplete!)"
-        local_status = {"mode": "REC", "sname": local_rec_sname, "ename": local_rec_name}
+        local_status = {"mode": "REC", "sname": local_rec_sname, "ename": local_rec_name, "begin": local_rec_begin}
     else:
         local_next, local_next_sname, local_next_name = get_local_next_timer_info(session)
         local_right = _format_plan_in_minutes(local_next) if local_next else ""
@@ -3348,14 +3421,14 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
 
     active_boxes = get_active_boxes()
     for b in active_boxes:
-        rem_rec_end, rem_rec_sname, rem_rec_name = get_remote_recording_info(b)
+        rem_rec_end, rem_rec_sname, rem_rec_name, rem_rec_begin = get_remote_recording_info(b)
         rem_blink = ""
         if rem_rec_end:
             rem_right = _format_until_time(rem_rec_end)
             rem_color = 0x00FF5555
             if is_truncated_instant_rec_active(b, rem_rec_end):
                 rem_blink = " (incomplete!)"
-            rem_status = {"mode": "REC", "sname": rem_rec_sname, "ename": rem_rec_name}
+            rem_status = {"mode": "REC", "sname": rem_rec_sname, "ename": rem_rec_name, "begin": rem_rec_begin}
         else:
             rem_next, rem_next_sname, rem_next_name = get_remote_next_timer_info(b)
             rem_right = _format_plan_in_minutes(rem_next) if rem_next else ""
