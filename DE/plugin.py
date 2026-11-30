@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.3.4 de
+# Remote Timer Select - ver.3.5 de
 import base64
 import calendar
 from datetime import datetime
@@ -50,7 +50,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "3.4"
+PLUGIN_VERSION = "3.5"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -86,6 +86,8 @@ def init_plugin_config():
         config.plugins.remotetimerselect = ConfigSubsection()
 
     cfg = config.plugins.remotetimerselect
+    if not hasattr(cfg, "plugin_disabled"):
+        cfg.plugin_disabled = ConfigYesNo(default=False)
     if not hasattr(cfg, "local_tag"):
         cfg.local_tag = ConfigText(default="L", fixed_size=False)
     if not hasattr(cfg, "auto_cleanup_days"):
@@ -164,6 +166,13 @@ def _ip_list_to_str(ip_val):
         return "%d.%d.%d.%d" % tuple(ip_val)
     except Exception:
         return ""
+
+
+def is_plugin_disabled():
+    try:
+        return bool(config.plugins.remotetimerselect.plugin_disabled.value)
+    except Exception:
+        return False
 
 
 def get_local_tag():
@@ -274,11 +283,16 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
 
         self["key_red"] = StaticText("Abbrechen")
         self["key_green"] = StaticText("Speichern")
-        self["footnote"] = StaticText("OK = Tastatur für Text   |   Grün = Speichern")
+        self["key_blue"] = StaticText("Plugin aktualisieren")
+        self["footnote"] = StaticText("OK = Tastatur   |   Grün = Speichern   |   Blau = Update")
         self["description"] = StaticText("")
 
         cfg = config.plugins.remotetimerselect
         self.list = [
+            (
+                getConfigListEntry("Plugin deaktivieren", cfg.plugin_disabled),
+                "Deaktiviert vorübergehend Eingriffe des Plugins in EPG, REC-Taste und Hauptmenü (geplante Timer bleiben erhalten).",
+            ),
             (
                 getConfigListEntry("Kennung dieses Receivers (max. 2 Zeichen)", cfg.local_tag),
                 "Kurze Kennung (max. 2 Zeichen) im EPG und in der Timer-Übersicht für diesen lokalen Receiver (Standard: L).",
@@ -345,6 +359,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 "green": self.keySave,
                 "cancel": self.keyCancel,
                 "red": self.keyCancel,
+                "blue": self.keyBlue,
             },
             -2,
         )
@@ -363,6 +378,9 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         except Exception:
             pass
 
+    def keyBlue(self):
+        check_and_update_plugin(self.session)
+
     def keySave(self):
         for entry in self.cfg_entries:
             try:
@@ -374,7 +392,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             configfile.save()
         except Exception:
             pass
-        sync_timer_cache_async()
+        apply_plugin_enabled_state()
         self.close(True)
 
     def keyCancel(self):
@@ -1626,8 +1644,17 @@ def fetch_remote_dirname(box, timeout=10):
     return None
 
 
+def clear_timer_cache():
+    global REMOTE_TIMER_CACHE
+    with _CACHE_LOCK:
+        REMOTE_TIMER_CACHE = []
+
+
 def _sync_timer_cache_worker():
     global REMOTE_TIMER_CACHE
+    if is_plugin_disabled():
+        clear_timer_cache()
+        return
     new_items = []
     new_locations = {}
     for box in get_active_boxes():
@@ -1685,6 +1712,8 @@ def _sync_timer_cache_worker():
 
 
 def sync_timer_cache_async():
+    if is_plugin_disabled():
+        return
     try:
         t = threading.Thread(target=_sync_timer_cache_worker, daemon=True)
         t.start()
@@ -1890,6 +1919,8 @@ def has_threatened_future_timer(session, raw_begin, raw_end, active_boxes, targe
 
 
 def get_epg_marks(service, event_id, begin_time, duration):
+    if is_plugin_disabled():
+        return ""
     if not service or begin_time is None or duration is None:
         return ""
     sref = _normalize_sref(get_sref_string(service))
@@ -2470,7 +2501,7 @@ def _fetch_github_file_timestamp(timeout=8):
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     if not data or not isinstance(data, list):
-        raise Exception("GitHub API nevrátilo žádný záznam.")
+        raise Exception("GitHub API hat keine Einträge zurückgegeben.")
     commit_info = data[0].get("commit", {})
     date_str = (
         (commit_info.get("committer") or {}).get("date")
@@ -2478,7 +2509,7 @@ def _fetch_github_file_timestamp(timeout=8):
         or ""
     )
     if not date_str:
-        raise Exception("Chybí datum commitu na GitHubu.")
+        raise Exception("Commit-Datum auf GitHub fehlt.")
     dt = datetime.strptime(date_str[:19], "%Y-%m-%dT%H:%M:%S")
     return int(calendar.timegm(dt.timetuple()))
 
@@ -3761,6 +3792,14 @@ def delete_any_timer(session, timer_item):
 
 
 def open_combined_timers(session, **kwargs):
+    if is_plugin_disabled():
+        session.open(
+            MessageBox,
+            "Das Plugin ist deaktiviert.\nSie können es in den Remote-Timer Einstellungen wieder aktivieren.",
+            MessageBox.TYPE_INFO,
+            timeout=5,
+        )
+        return
     all_timers = []
     offline_boxes = []
     active_boxes = get_active_boxes()
@@ -3867,7 +3906,12 @@ def open_combined_timers(session, **kwargs):
         cmd, selected = result
 
         if cmd == "OPEN_SETUP" or selected == "OPEN_SETUP":
-            open_setup_screen(session, callback=lambda _saved: open_combined_timers(session))
+            open_setup_screen(
+                session,
+                callback=lambda _saved: (
+                    None if is_plugin_disabled() else open_combined_timers(session)
+                ),
+            )
             return
 
         if cmd == "CHANGE_END":
@@ -4000,6 +4044,12 @@ def open_combined_timers(session, **kwargs):
 
 
 def timer_menu_entry(menuid, **kwargs):
+    if is_plugin_disabled():
+        if menuid == "timermenu":
+            return [
+                ("Remote-Timer Einstellungen", open_setup_screen, "remote_timer_setup", 51),
+            ]
+        return []
     if menuid == "mainmenu":
         return [("Alle Timer", open_combined_timers, "remote_timer_main", 15)]
     if menuid == "timermenu":
@@ -4021,6 +4071,9 @@ def _patch_method(cls, method_name):
         return True
 
     def wrapped_timer_action(self, *args, **kwargs):
+        if is_plugin_disabled():
+            return orig_method(self, *args, **kwargs)
+
         def refresh_epg_ui():
             try:
                 lst = self["list"]
@@ -4103,7 +4156,7 @@ def _patch_live_rec_method(cls, method_name):
 
     def wrapped_live_rec(self, *args, **kwargs):
         global _BYPASS_LIVE_REC
-        if _BYPASS_LIVE_REC or not is_live_rec_selector_enabled():
+        if _BYPASS_LIVE_REC or is_plugin_disabled() or not is_live_rec_selector_enabled():
             return orig_method(self, *args, **kwargs)
 
         def call_orig():
@@ -4214,7 +4267,7 @@ def install_notification_timeout_hook():
 
         def wrapped_init(self, *args, **kwargs):
             try:
-                if _is_tuner_switch_notification(args, kwargs):
+                if not is_plugin_disabled() and _is_tuner_switch_notification(args, kwargs):
                     # args: (session, text, type, timeout, ...)
                     if len(args) >= 4:
                         args_list = list(args)
@@ -4266,6 +4319,8 @@ def _wrap_epg_builder(orig_fn):
         return orig_fn
 
     def wrapped(*args, **kwargs):
+        if is_plugin_disabled():
+            return orig_fn(*args, **kwargs)
         try:
             bound = sig.bind(*args, **kwargs)
             bound.apply_defaults()
@@ -4372,8 +4427,21 @@ def install_epg_list_marks_hook():
         _EPG_LIST_HOOKED = True
 
 
+def stop_cache_timer():
+    global _CACHE_TIMER
+    if _CACHE_TIMER is not None:
+        try:
+            _CACHE_TIMER.stop()
+        except Exception:
+            pass
+        _CACHE_TIMER = None
+
+
 def start_cache_timer():
     global _CACHE_TIMER
+    if is_plugin_disabled():
+        stop_cache_timer()
+        return
     if _CACHE_TIMER is not None:
         return
     try:
@@ -4384,14 +4452,22 @@ def start_cache_timer():
         pass
 
 
+def apply_plugin_enabled_state():
+    if is_plugin_disabled():
+        stop_cache_timer()
+        clear_timer_cache()
+    else:
+        sync_timer_cache_async()
+        start_cache_timer()
+
+
 def on_session_start(reason, **kwargs):
     if reason == 0:
         install_epg_hook()
         install_live_rec_hook()
         install_epg_list_marks_hook()
         install_notification_timeout_hook()
-        sync_timer_cache_async()
-        start_cache_timer()
+        apply_plugin_enabled_state()
 
 
 def get_current_live_event(session):
@@ -4406,6 +4482,14 @@ def get_current_live_event(session):
 
 
 def eventinfo(session, selectedevent=None, service=None, event=None, **kwargs):
+    if is_plugin_disabled():
+        session.open(
+            MessageBox,
+            "Das Plugin ist deaktiviert.\nSie können es in den Remote-Timer Einstellungen wieder aktivieren.",
+            MessageBox.TYPE_INFO,
+            timeout=5,
+        )
+        return
     if selectedevent is not None:
         if isinstance(selectedevent, (tuple, list)) and len(selectedevent) >= 2:
             event = selectedevent[0]
@@ -4424,6 +4508,14 @@ def eventinfo(session, selectedevent=None, service=None, event=None, **kwargs):
 
 
 def main_extension(session, **kwargs):
+    if is_plugin_disabled():
+        session.open(
+            MessageBox,
+            "Das Plugin ist deaktiviert.\nSie können es in den Remote-Timer Einstellungen wieder aktivieren.",
+            MessageBox.TYPE_INFO,
+            timeout=5,
+        )
+        return
     event, service = get_current_live_event(session)
     open_box_selector(session, event, service)
 
