@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.3.0 de
+# Remote Timer Select - ver.3.4 de
 import base64
 import calendar
 from datetime import datetime
@@ -50,7 +50,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "3.0"
+PLUGIN_VERSION = "3.4"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -295,39 +295,40 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
 
         for idx in range(1, 5):
             b_cfg = getattr(cfg, "box%d" % idx)
+            b_col = "\\c00ffffff" if (idx % 2 == 1) else "\\c00ffdd33"
             self.list.append(
                 (
-                    getConfigListEntry("Box %d - Receiver-Name" % idx, b_cfg.name),
+                    getConfigListEntry(b_col + "Box %d - Receiver-Name" % idx, b_cfg.name),
                     "Name der %d. entfernten Box in der Auswahl und in Meldungen (z. B. Wohnzimmer oder SF8008)." % idx,
                 )
             )
             self.list.append(
                 (
-                    getConfigListEntry("Box %d - Kennung (Tag)" % idx, b_cfg.tag),
+                    getConfigListEntry(b_col + "Box %d - Kennung (Tag)" % idx, b_cfg.tag),
                     "Kurze Kennung im EPG und in den Timern für die %d. Box (z. B. M, V, B%d)." % (idx, idx),
                 )
             )
             self.list.append(
                 (
-                    getConfigListEntry("Box %d - IP-Adresse (0.0.0.0 = aus)" % idx, b_cfg.ip),
+                    getConfigListEntry(b_col + "Box %d - IP-Adresse (0.0.0.0 = aus)" % idx, b_cfg.ip),
                     "IP-Adresse der %d. Box im lokalen Netzwerk (Zifferntasten). 0.0.0.0 = nicht verwendet." % idx,
                 )
             )
             self.list.append(
                 (
-                    getConfigListEntry("Box %d - OpenWebif HTTP-Port" % idx, b_cfg.port),
+                    getConfigListEntry(b_col + "Box %d - OpenWebif HTTP-Port" % idx, b_cfg.port),
                     "HTTP-Port von OpenWebif auf der %d. Box (Standard ist 80)." % idx,
                 )
             )
             self.list.append(
                 (
-                    getConfigListEntry("Box %d - OpenWebif Benutzer" % idx, b_cfg.user),
+                    getConfigListEntry(b_col + "Box %d - OpenWebif Benutzer" % idx, b_cfg.user),
                     "Benutzername für OpenWebif (leer lassen, wenn kein Passwort aktiv ist).",
                 )
             )
             self.list.append(
                 (
-                    getConfigListEntry("Box %d - OpenWebif Passwort" % idx, b_cfg.password),
+                    getConfigListEntry(b_col + "Box %d - OpenWebif Passwort" % idx, b_cfg.password),
                     "Passwort für OpenWebif auf der %d. Box (leer lassen, wenn nicht erforderlich)." % idx,
                 )
             )
@@ -750,6 +751,9 @@ class BoxSelectorScreen(Screen):
     def _make_entry(self, left_txt, right_txt, color, payload):
         flags_l = RT_HALIGN_LEFT | RT_VALIGN_CENTER
         flags_r = RT_HALIGN_RIGHT | RT_VALIGN_CENTER
+        col_prefix = ("\\c%08x" % int(color)) if color is not None else ""
+        disp_left = col_prefix + left_txt if col_prefix else left_txt
+        disp_right = col_prefix + right_txt if (col_prefix and right_txt) else right_txt
         if right_txt:
             left_w = self.list_w - self.right_w - 20
             return [
@@ -759,16 +763,18 @@ class BoxSelectorScreen(Screen):
                     size=(left_w, self.item_h),
                     font=0,
                     flags=flags_l,
-                    text=left_txt,
+                    text=disp_left,
                     color=color,
+                    color_sel=color,
                 ),
                 MultiContentEntryText(
                     pos=(self.list_w - self.right_w - 10, 0),
                     size=(self.right_w, self.item_h),
                     font=0,
                     flags=flags_r,
-                    text=right_txt,
+                    text=disp_right,
                     color=color,
+                    color_sel=color,
                 ),
             ]
         return [
@@ -778,8 +784,9 @@ class BoxSelectorScreen(Screen):
                 size=(self.list_w - 20, self.item_h),
                 font=0,
                 flags=flags_l,
-                text=left_txt,
+                text=disp_left,
                 color=color,
+                color_sel=color,
             ),
         ]
 
