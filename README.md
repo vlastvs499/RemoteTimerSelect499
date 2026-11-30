@@ -108,7 +108,28 @@ killall -9 enigma2
 
 ## Changelog
 
-### 26.–27.11.2026
+### 2026-11-30
+
+- **Disable plugin toggle:** Added a *Disable plugin* (`Yes`/`No`) option on the first row of *Remote Timer Settings*. Turning it on immediately disables EPG marks, REC hooks, and background polling without deleting scheduled timers, while keeping settings accessible to re-enable it anytime.
+
+- **Update plugin in Settings (BLUE button):** Added the **BLUE** button (*Update plugin*) directly to the native *Remote Timer Settings* screen.
+
+- **Duplicate timer detection & grouping:** In *All Timers*, timers for the same show and channel scheduled on two or more receivers (even with different start/end margins) are automatically grouped together, marked with a **`D`** badge after the receiver tag (e.g. `[L] D`), and alternate green **`[Waiting]`** ↔ **`[Double]`** every 0.8 s.
+
+- **Infinite recording indicator:** Active infinite recordings in *All Timers* now alternate red **`[Recording]`** ↔ **`[∞]`** instead of blinking blank.
+
+- **Live status bar in Box Selector:** Extended the receiver selector window below the button legend with a live status row for the highlighted receiver (and cancel row): **`REC: Channel - Program`** (red), **`Waiting: Channel - Program`** (yellow), or **`Play: Channel - Program`** (white, fetched asynchronously via EPG/OpenWebif; displays `Standby` or `Offline` when inactive).
+
+- **Recording start time alternation:** For active recordings in the *Box Selector* status bar, **`REC: Channel - Program`** alternates every 2 seconds with **`Started: DD.MM HH:MM`** matching the start time in *All Timers*.
+
+### 2026-11-27
+- Defined REC button behavior when enabled in Remote Timer Settings.
+- Defined REC button behavior when the REC button box selector is enabled in Remote Timer Settings (unified margins & recording path selection).
+- Added the option to select the recording destination between the system default folder and the currently active folder.
+- Fixed **Stop REC** (RED button) when stopping a local recording with the REC button option enabled in Remote Timer Settings.
+- Fixed Stop REC when stopping a local recording with the REC button option enabled in Remote Timer Settings.
+
+### 2026-11-26
 
 * **Optional Live TV REC button:** Added a configurable setting (*Box selector on REC button (live TV)*) to open the receiver selector directly from live TV (with full OpenATV 8.0 support).
 
@@ -120,10 +141,3 @@ killall -9 enigma2
 
 * **Sleeping HDD spin-up handling:** Background timer creation with extended timeouts and a *Connecting (spinning up disk)...* notification to prevent freezes/timeouts on spun-down drives.
 
-* ### 2026-11-27
-- Defined REC button behavior when enabled in Remote Timer Settings.
-- ### 27.11.2026
-- Defined REC button behavior when the REC button box selector is enabled in Remote Timer Settings (unified margins & recording path selection).
-- Added the option to select the recording destination between the system default folder and the currently active folder.
-- Fixed **Stop REC** (RED button) when stopping a local recording with the REC button option enabled in Remote Timer Settings.
-- Fixed Stop REC when stopping a local recording with the REC button option enabled in Remote Timer Settings.
