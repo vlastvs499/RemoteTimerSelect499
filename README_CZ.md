@@ -107,7 +107,7 @@ killall -9 enigma2
 
 - **Indikátor nekonečného nahrávání:** Probíhající nekonečné nahrávky ve *Všech časovačích* nyní střídají červený nápis **`[Nahrává]`** ↔ **`[∞]`** místo prázdného blikání. Obě závorky drží pevnou šířku odpovídající aktivnímu fontu skinu se symbolem **`∞`** vycentrovaným uprostřed, takže při střídání neposkakují.
 
-- **Živý stavový řádek ve výběru přijímačů:** Okno výběru přijímačů (*Čím nahrát*) bylo pod legendou tlačítek rozšířeno o živý stavový řádek pro aktuálně označený přijímač (i řádek zrušení časovače): **`REC: Stanice - Pořad`** (červeně), **`Čeká: Stanice - Pořad`** (žlutě) nebo **`Play: Stanice - Pořad`** (bíle, načítáno asynchronně z EPG/OpenWebif; při nečinnosti zobrazuje `Standby` nebo `Offline`).
+- **Řádek s názvem aktuálního pořadu ve výběru přijímačů:** Okno výběru přijímačů (*Čím nahrát*) bylo pod legendou tlačítek rozšířeno o živý stavový řádek pro aktuálně označený přijímač: **`REC: Stanice - Pořad`** (červeně), **`Čeká: Stanice - Pořad`** (žlutě) nebo **`Play: Stanice - Pořad`** (bíle, načítáno asynchronně z EPG/OpenWebif; při nečinnosti zobrazuje `Standby` nebo `Offline`).
 
 - **Střídání času zahájení nahrávání:** U probíhajících nahrávek se ve stavovém řádku výběru přijímačů každé 2 sekundy střídá **`REC: Stanice - Pořad`** s údajem **`Zahájeno: DD.MM HH:MM`** odpovídajícím času začátku ve *Všech časovačích*.
 
