@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.3.5 cz
+# Remote Timer Select - ver.3.7 cz
 import base64
 import calendar
 from datetime import datetime
@@ -50,7 +50,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "3.5"
+PLUGIN_VERSION = "3.7"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -549,6 +549,11 @@ class BoxSelectorScreen(Screen):
         self.focus_cancel = False
         self._blink_hidden = False
         self._blink_timer = None
+        self._remote_play_results = {}
+        self._play_lock = threading.Lock()
+        self._play_pending = 0
+        self._play_poll_timer = None
+        self._play_dirty = False
 
         desktop_w = 1920
         desktop_h = 1080
@@ -613,7 +618,24 @@ class BoxSelectorScreen(Screen):
             footer_h = 0
             legend_y = list_y + list_h + legend_gap
 
-        win_h = legend_y + legend_h + pad_bottom
+        if is_fhd:
+            sep_gap_top = 12
+            sep_h = 2
+            sep_gap_bot = 12
+            status_h = 44
+            status_font = 30
+            pad_bottom = 18
+        else:
+            sep_gap_top = 8
+            sep_h = 1
+            sep_gap_bot = 8
+            status_h = 32
+            status_font = 21
+            pad_bottom = 14
+
+        sep_y = legend_y + legend_h + sep_gap_top
+        status_y = sep_y + sep_h + sep_gap_bot
+        win_h = status_y + status_h + pad_bottom
 
         pos_x = max(20, (desktop_w - win_w) // 2)
         pos_y = max(20, (desktop_h - win_h) // 2)
@@ -664,6 +686,7 @@ class BoxSelectorScreen(Screen):
             '<widget name="list" position="%d,%d" size="%d,%d" font="Regular;%d" itemHeight="%d" backgroundColor="#18000000" transparent="1" scrollbarMode="showOnDemand" enableWrapAround="1" />'
             "%s"
             "%s"
+            "%s"
             "</screen>"
         ) % (
             pos_x,
@@ -684,6 +707,19 @@ class BoxSelectorScreen(Screen):
             item_h,
             footer_widget_xml,
             legend_widget_xml,
+            (
+                '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#00444444" />'
+                '<widget source="status_red" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ff5555" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+                '<widget source="status_yellow" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffdd33" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+                '<widget source="status_white" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffffff" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+                '<widget source="status_gray" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+            ) % (
+                pad_x, sep_y, self.list_w, sep_h,
+                pad_x + 10, status_y, self.list_w - 20, status_h, status_font,
+                pad_x + 10, status_y, self.list_w - 20, status_h, status_font,
+                pad_x + 10, status_y, self.list_w - 20, status_h, status_font,
+                pad_x + 10, status_y, self.list_w - 20, status_h, status_font,
+            ),
         )
 
         self["title_text"] = StaticText(title)
@@ -691,6 +727,10 @@ class BoxSelectorScreen(Screen):
         self["legend_green"] = StaticText("ZELENÉ")
         self["legend_zap"] = StaticText("= pouze přepnout")
         self["legend_blue"] = StaticText("Update plugin")
+        self["status_red"] = StaticText("")
+        self["status_yellow"] = StaticText("")
+        self["status_white"] = StaticText("")
+        self["status_gray"] = StaticText("")
         if self.footer_info:
             self["footer_text"] = StaticText(self.footer_info)
 
@@ -736,7 +776,9 @@ class BoxSelectorScreen(Screen):
             except Exception:
                 self._blink_timer = None
 
+        self._start_remote_play_fetch()
         self.onClose.append(self._stop_blink_timer)
+        self.onClose.append(self._stop_play_poll_timer)
         self.onLayoutFinish.append(self._update_focus)
 
     def _toggle_blink(self):
@@ -756,6 +798,151 @@ class BoxSelectorScreen(Screen):
             except Exception:
                 pass
             self._blink_timer = None
+
+    def _stop_play_poll_timer(self):
+        if self._play_poll_timer is not None:
+            try:
+                self._play_poll_timer.stop()
+            except Exception:
+                pass
+            self._play_poll_timer = None
+
+    def _start_remote_play_fetch(self):
+        remote_boxes = []
+        seen_keys = set()
+        for it in self.base_items:
+            spec = it[5] if len(it) >= 6 else None
+            if isinstance(spec, dict) and spec.get("mode") == "PLAY_REMOTE":
+                b = spec.get("box")
+                if b:
+                    rk = _box_rec_key(b)
+                    if rk not in seen_keys:
+                        seen_keys.add(rk)
+                        remote_boxes.append((rk, b))
+        if not remote_boxes:
+            return
+        self._play_pending = len(remote_boxes)
+
+        def _worker(r_key, box_cfg):
+            try:
+                res = fetch_remote_current_play(box_cfg, timeout=2.5)
+            except Exception:
+                res = ("OFFLINE", "", "")
+            with self._play_lock:
+                self._remote_play_results[r_key] = res
+                self._play_pending -= 1
+                self._play_dirty = True
+
+        try:
+            self._play_poll_timer = eTimer()
+            self._play_poll_timer.callback.append(self._poll_remote_play)
+            self._play_poll_timer.start(150, False)
+        except Exception:
+            self._play_poll_timer = None
+
+        for rk, b in remote_boxes:
+            try:
+                threading.Thread(target=_worker, args=(rk, b), daemon=True).start()
+            except Exception:
+                with self._play_lock:
+                    self._remote_play_results[rk] = ("OFFLINE", "", "")
+                    self._play_pending -= 1
+                    self._play_dirty = True
+
+    def _poll_remote_play(self):
+        dirty = False
+        done = False
+        with self._play_lock:
+            if self._play_dirty:
+                dirty = True
+                self._play_dirty = False
+            if self._play_pending <= 0:
+                done = True
+        if dirty:
+            self._update_status_bar()
+        if done:
+            self._stop_play_poll_timer()
+
+    def _set_status_bar(self, color_key, text):
+        txt = str(text or "")
+        try:
+            self["status_red"].setText(txt if color_key == "red" else "")
+            self["status_yellow"].setText(txt if color_key == "yellow" else "")
+            self["status_white"].setText(txt if color_key == "white" else "")
+            self["status_gray"].setText(txt if color_key == "gray" else "")
+        except Exception:
+            pass
+
+    def _update_status_bar(self):
+        try:
+            if self.focus_cancel and self.cancel_timers:
+                t = self.cancel_timers[self.cancel_idx]
+                now_ts = int(time.time())
+                is_rec = (t.get("state") == "2") or (
+                    int(t.get("begin") or 0) <= now_ts < int(t.get("end") or 0)
+                )
+                detail = _format_station_event(t.get("sname", ""), t.get("name", ""))
+                if is_rec:
+                    self._set_status_bar("red", ("REC: %s" % detail) if detail else "REC")
+                else:
+                    self._set_status_bar(
+                        "yellow",
+                        ("Čeká: %s" % detail) if detail else "Čeká",
+                    )
+                return
+
+            idx = self["list"].getSelectedIndex()
+            if idx is None or idx < 0 or idx >= len(self.base_items):
+                self._set_status_bar("gray", "")
+                return
+
+            it = self.base_items[idx]
+            spec = it[5] if len(it) >= 6 else None
+            if not isinstance(spec, dict):
+                self._set_status_bar("gray", "")
+                return
+
+            mode = spec.get("mode", "NONE")
+            if mode == "REC":
+                detail = _format_station_event(spec.get("sname", ""), spec.get("ename", ""))
+                self._set_status_bar("red", ("REC: %s" % detail) if detail else "REC")
+            elif mode == "WAIT":
+                detail = _format_station_event(spec.get("sname", ""), spec.get("ename", ""))
+                self._set_status_bar(
+                    "yellow",
+                    ("Čeká: %s" % detail) if detail else "Čeká",
+                )
+            elif mode == "PLAY_LOCAL":
+                kind = spec.get("kind", "NONE")
+                if kind == "STANDBY":
+                    self._set_status_bar("gray", "Standby")
+                elif kind == "PLAY":
+                    detail = _format_station_event(spec.get("sname", ""), spec.get("ename", ""))
+                    self._set_status_bar("white", ("Play: %s" % detail) if detail else "")
+                else:
+                    self._set_status_bar("gray", "")
+            elif mode == "PLAY_REMOTE":
+                b = spec.get("box")
+                rk = _box_rec_key(b) if b else None
+                with self._play_lock:
+                    res = self._remote_play_results.get(rk)
+                if res is None:
+                    self._set_status_bar("gray", "Play: ...")
+                else:
+                    kind, sname, ename = res
+                    if kind == "STANDBY":
+                        self._set_status_bar("gray", "Standby")
+                    elif kind == "OFFLINE":
+                        self._set_status_bar("gray", "Offline")
+                    elif kind == "PLAY":
+                        detail = _format_station_event(sname, ename)
+                        self._set_status_bar("white", ("Play: %s" % detail) if detail else "")
+                    else:
+                        self._set_status_bar("gray", "")
+            else:
+                self._set_status_bar("gray", "")
+        except Exception:
+            pass
 
     def _format_cancel_row_text(self):
         t = self.cancel_timers[self.cancel_idx]
@@ -839,6 +1026,7 @@ class BoxSelectorScreen(Screen):
                 self["list"].selectionEnabled(1)
         except Exception:
             pass
+        self._update_status_bar()
 
     def _rotate_cancel(self, delta):
         if not self.focus_cancel or len(self.cancel_timers) <= 1:
@@ -849,12 +1037,14 @@ class BoxSelectorScreen(Screen):
             self["cancel_list"].moveToIndex(0)
         except Exception:
             pass
+        self._update_status_bar()
 
     def keyUp(self):
         if not self.base_items:
             return
         if not self.cancel_timers:
             self["list"].up()
+            self._update_status_bar()
             return
         if self.focus_cancel:
             self.focus_cancel = False
@@ -866,12 +1056,14 @@ class BoxSelectorScreen(Screen):
                 self._update_focus()
             else:
                 self["list"].up()
+                self._update_status_bar()
 
     def keyDown(self):
         if not self.base_items:
             return
         if not self.cancel_timers:
             self["list"].down()
+            self._update_status_bar()
             return
         if self.focus_cancel:
             self.focus_cancel = False
@@ -883,6 +1075,7 @@ class BoxSelectorScreen(Screen):
                 self._update_focus()
             else:
                 self["list"].down()
+                self._update_status_bar()
 
     def keyLeft(self):
         self._rotate_cancel(-1)
@@ -939,6 +1132,16 @@ def _is_infinite_recording(timer_item):
     return b_ts > 0 and (e_ts - b_ts) >= 82800
 
 
+def _is_duplicate_waiting(timer_item):
+    if not isinstance(timer_item, dict):
+        return False
+    if not timer_item.get("is_duplicate"):
+        return False
+    if timer_item.get("disabled") == "1":
+        return False
+    return timer_item.get("state") in ("0", "1")
+
+
 def _build_banner_entry(payload, text, is_fhd, item_h, color=0x00FFCC33):
     list_w = 1770 if is_fhd else 1190
     flags = RT_HALIGN_LEFT | RT_VALIGN_CENTER
@@ -959,10 +1162,16 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_hide=False):
     flags = RT_HALIGN_LEFT | RT_VALIGN_CENTER
     time_txt = timer_item["time_txt"]
     if blink_hide and _is_infinite_recording(timer_item):
-        state_txt = ""
+        state_txt = "[∞]"
+    elif blink_hide and _is_duplicate_waiting(timer_item):
+        state_txt = "[Double]"
     else:
         state_txt = "[%s]" % timer_item["state_txt"] if timer_item.get("state_txt") else ""
-    tag_txt = "[%s]" % timer_item["tag"]
+    tag_txt = (
+        "[%s] D" % timer_item["tag"]
+        if timer_item.get("is_duplicate")
+        else "[%s]" % timer_item["tag"]
+    )
     detail_txt = "%s  |  %s" % (timer_item["sname"], timer_item["name"])
     st_color = _state_color(timer_item.get("state_txt", ""))
 
@@ -970,13 +1179,13 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_hide=False):
     if is_fhd:
         col1_x, col1_w = 5, 355
         col2_x, col2_w = 370, 225
-        col3_x, col3_w = 605, 135
-        col4_x, col4_w = 750, 1015
+        col3_x, col3_w = 605, 155
+        col4_x, col4_w = 770, 995
     else:
         col1_x, col1_w = 5, 250
         col2_x, col2_w = 260, 165
-        col3_x, col3_w = 430, 95
-        col4_x, col4_w = 530, 655
+        col3_x, col3_w = 430, 110
+        col4_x, col4_w = 545, 640
 
     return [
         timer_item,
@@ -1098,15 +1307,16 @@ class CombinedTimersScreen(Screen):
             -1,
         )
 
-        has_inf_rec = any(
-            row_type == "TIMER" and _is_infinite_recording(payload)
+        has_blink_row = any(
+            row_type == "TIMER"
+            and (_is_infinite_recording(payload) or _is_duplicate_waiting(payload))
             for row_type, payload, _text in rows_spec
         )
-        if has_inf_rec:
+        if has_blink_row:
             try:
                 self._blink_timer = eTimer()
                 self._blink_timer.callback.append(self._toggle_blink)
-                self._blink_timer.start(500, False)
+                self._blink_timer.start(800, False)
             except Exception:
                 self._blink_timer = None
 
@@ -1544,6 +1754,37 @@ def get_sref_string(srv):
     return str(srv)
 
 
+def _get_service_name_safe(srv_or_sref):
+    try:
+        if srv_or_sref is None:
+            return ""
+        if hasattr(srv_or_sref, "getServiceName"):
+            name = srv_or_sref.getServiceName()
+            if name:
+                return str(name).strip()
+        sref_str = get_sref_string(srv_or_sref)
+        if sref_str:
+            from ServiceReference import ServiceReference
+            name = ServiceReference(sref_str).getServiceName()
+            if name:
+                return str(name).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _format_station_event(sname, ename):
+    s = str(sname or "").strip()
+    e = str(ename or "").strip()
+    if e.lower() in ("none", "n/a"):
+        e = ""
+    if s.lower() in ("none", "n/a"):
+        s = ""
+    if s and e and s.lower() != e.lower():
+        return "%s - %s" % (s, e)
+    return s or e
+
+
 def get_default_margins_minutes():
     try:
         margin_before = int(config.recording.margin_before.value)
@@ -1671,6 +1912,7 @@ def _sync_timer_cache_worker():
                 if disabled_str == "1" or state_str == "3":
                     continue
                 raw_sref = _xml_text(item, "e2servicereference")
+                sname = _xml_text(item, "e2servicename", "")
                 sref = _normalize_sref(raw_sref)
                 name = _xml_text(item, "e2name", "Bez názvu")
                 eit_str = _xml_text(item, "e2eit", "0")
@@ -1687,6 +1929,7 @@ def _sync_timer_cache_worker():
                             "state": state_str,
                             "sref": sref,
                             "raw_sref": raw_sref,
+                            "sname": sname,
                             "eit": eit_val,
                             "begin": b_ts,
                             "end": e_ts,
@@ -1745,9 +1988,11 @@ def _format_plan_in_minutes(begin_ts):
         return ""
 
 
-def get_local_recording_end_ts(session):
+def get_local_recording_info(session):
     now_ts = int(time.time())
     max_end = 0
+    best_sname = ""
+    best_name = ""
     try:
         rec_timer = getattr(session.nav, "RecordTimer", None)
         if rec_timer is not None:
@@ -1758,18 +2003,28 @@ def get_local_recording_end_ts(session):
                     t_begin = int(getattr(t, "begin", 0))
                     t_end = int(getattr(t, "end", 0))
                     if t_end > now_ts:
+                        t_sname = _get_service_name_safe(getattr(t, "service_ref", None))
+                        t_name = str(getattr(t, "name", "") or "").strip()
                         if t_begin > 0 and (t_end - t_begin) >= 82800:
-                            return -1
+                            return -1, t_sname, t_name
                         if t_end > max_end:
                             max_end = t_end
+                            best_sname = t_sname
+                            best_name = t_name
     except Exception:
         pass
-    return max_end
+    return max_end, best_sname, best_name
 
 
-def get_local_next_timer_begin_ts(session):
+def get_local_recording_end_ts(session):
+    return get_local_recording_info(session)[0]
+
+
+def get_local_next_timer_info(session):
     now_ts = int(time.time())
     min_begin = 0
+    best_sname = ""
+    best_name = ""
     try:
         rec_timer = getattr(session.nav, "RecordTimer", None)
         if rec_timer is not None:
@@ -1782,14 +2037,22 @@ def get_local_next_timer_begin_ts(session):
                 if t_begin > now_ts:
                     if min_begin == 0 or t_begin < min_begin:
                         min_begin = t_begin
+                        best_sname = _get_service_name_safe(getattr(t, "service_ref", None))
+                        best_name = str(getattr(t, "name", "") or "").strip()
     except Exception:
         pass
-    return min_begin
+    return min_begin, best_sname, best_name
 
 
-def get_remote_recording_end_ts(box):
+def get_local_next_timer_begin_ts(session):
+    return get_local_next_timer_info(session)[0]
+
+
+def get_remote_recording_info(box):
     now_ts = int(time.time())
     max_end = 0
+    best_sname = ""
+    best_name = ""
     with _CACHE_LOCK:
         snapshot = list(REMOTE_TIMER_CACHE)
 
@@ -1801,16 +2064,26 @@ def get_remote_recording_end_ts(box):
             continue
         is_rec = (t.get("state") == "2") or (t["begin"] <= now_ts < t["end"])
         if is_rec and t["end"] > now_ts:
+            t_sname = t.get("sname", "") or _get_service_name_safe(t.get("raw_sref", ""))
+            t_name = str(t.get("name", "") or "").strip()
             if t["begin"] > 0 and (t["end"] - t["begin"]) >= 82800:
-                return -1
+                return -1, t_sname, t_name
             if t["end"] > max_end:
                 max_end = t["end"]
-    return max_end
+                best_sname = t_sname
+                best_name = t_name
+    return max_end, best_sname, best_name
 
 
-def get_remote_next_timer_begin_ts(box):
+def get_remote_recording_end_ts(box):
+    return get_remote_recording_info(box)[0]
+
+
+def get_remote_next_timer_info(box):
     now_ts = int(time.time())
     min_begin = 0
+    best_sname = ""
+    best_name = ""
     with _CACHE_LOCK:
         snapshot = list(REMOTE_TIMER_CACHE)
 
@@ -1826,7 +2099,82 @@ def get_remote_next_timer_begin_ts(box):
         if t_begin > now_ts:
             if min_begin == 0 or t_begin < min_begin:
                 min_begin = t_begin
-    return min_begin
+                best_sname = t.get("sname", "") or _get_service_name_safe(t.get("raw_sref", ""))
+                best_name = str(t.get("name", "") or "").strip()
+    return min_begin, best_sname, best_name
+
+
+def get_remote_next_timer_begin_ts(box):
+    return get_remote_next_timer_info(box)[0]
+
+
+def get_local_current_play(session):
+    try:
+        from Screens import Standby
+        if getattr(Standby, "inStandby", None) is not None:
+            return ("STANDBY", "", "")
+    except Exception:
+        pass
+    try:
+        srv_ref = session.nav.getCurrentlyPlayingServiceReference()
+        cur_srv = session.nav.getCurrentService()
+        sname = _get_service_name_safe(srv_ref)
+        ename = ""
+        if cur_srv:
+            info = cur_srv.info()
+            if info:
+                if not sname:
+                    try:
+                        sname = str(info.getName() or "").strip()
+                    except Exception:
+                        pass
+                try:
+                    ev = info.getEvent(0)
+                    if ev is not None:
+                        ename = str(ev.getEventName() or "").strip()
+                except Exception:
+                    pass
+        if sname or ename:
+            return ("PLAY", sname, ename)
+    except Exception:
+        pass
+    return ("NONE", "", "")
+
+
+def fetch_remote_current_play(box, timeout=2.5):
+    try:
+        url_ps = "http://%s:%d/web/powerstate" % (box["ip"], box["port"])
+        req_ps = _build_request(box, url_ps)
+        with urllib.request.urlopen(req_ps, timeout=timeout) as resp:
+            ps_root = ET.fromstring(resp.read())
+        if _xml_text(ps_root, "e2instandby", "").lower() == "true":
+            return ("STANDBY", "", "")
+    except Exception:
+        return ("OFFLINE", "", "")
+
+    try:
+        url_cur = "http://%s:%d/web/getcurrent" % (box["ip"], box["port"])
+        req_cur = _build_request(box, url_cur)
+        with urllib.request.urlopen(req_cur, timeout=timeout) as resp:
+            cur_root = ET.fromstring(resp.read())
+        svc = cur_root.find("e2service")
+        sname = (
+            _xml_text(svc, "e2servicename", "")
+            if svc is not None
+            else _xml_text(cur_root, "e2servicename", "")
+        )
+        ev = None
+        ev_list = cur_root.find("e2eventlist")
+        if ev_list is not None:
+            ev = ev_list.find("e2event")
+        if ev is None:
+            ev = cur_root.find("e2event")
+        ename = _xml_text(ev, "e2eventname", "") if ev is not None else ""
+        if sname or ename:
+            return ("PLAY", sname, ename)
+        return ("NONE", "", "")
+    except Exception:
+        return ("OFFLINE", "", "")
 
 
 def find_conflict_future_timer_for_box(session, box, rec_start, rec_end, target_sref=""):
@@ -2033,6 +2381,8 @@ def find_matching_timers_for_event(session, service, event):
                             "tag": l_tag,
                             "local_obj": t,
                             "sref": t_sref,
+                            "sname": _get_service_name_safe(getattr(t, "service_ref", None)),
+                            "state": str(getattr(t, "state", 0)),
                             "begin": t_begin,
                             "end": t_end,
                             "name": str(getattr(t, "name", "Bez názvu") or "Bez názvu"),
@@ -2063,6 +2413,8 @@ def find_matching_timers_for_event(session, service, event):
                     "tag": t["tag"],
                     "local_obj": None,
                     "sref": t["raw_sref"],
+                    "sname": t.get("sname", "") or _get_service_name_safe(t.get("raw_sref", "")),
+                    "state": t.get("state", "0"),
                     "begin": t["begin"],
                     "end": t["end"],
                     "name": t.get("name", "Bez názvu"),
@@ -2099,6 +2451,8 @@ def find_all_active_recording_timers(session):
                                 "tag": l_tag,
                                 "local_obj": t,
                                 "sref": t_sref,
+                                "sname": _get_service_name_safe(getattr(t, "service_ref", None)),
+                                "state": str(getattr(t, "state", 0)),
                                 "begin": t_begin,
                                 "end": t_end,
                                 "name": str(getattr(t, "name", "Bez názvu") or "Bez názvu"),
@@ -2123,6 +2477,8 @@ def find_all_active_recording_timers(session):
                     "tag": t["tag"],
                     "local_obj": None,
                     "sref": t["raw_sref"],
+                    "sname": t.get("sname", "") or _get_service_name_safe(t.get("raw_sref", "")),
+                    "state": t.get("state", "0"),
                     "begin": t["begin"],
                     "end": t["end"],
                     "name": t.get("name", "Bez názvu"),
@@ -2354,6 +2710,7 @@ def send_timer_http(
                             "state": init_state,
                             "sref": _normalize_sref(timer_data["sref"]),
                             "raw_sref": timer_data["sref"],
+                            "sname": timer_data.get("sname", ""),
                             "eit": int(timer_data.get("eit") or 0),
                             "begin": int(begin),
                             "end": int(end),
@@ -2933,6 +3290,7 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
 
     timer_data = {
         "sref": sref,
+        "sname": _get_service_name_safe(service),
         "raw_begin": raw_begin,
         "raw_end": raw_end,
         "name": event.getEventName() or "Bez názvu",
@@ -2957,20 +3315,26 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
             seen_keys.add(key)
             cancel_timers.append(t)
 
-    # Polozky: (levy_text, pravy_text, barva, payload, blikajici_dodatek)
+    # Polozky: (levy_text, pravy_text, barva, payload, blikajici_dodatek, status_spec)
     items = []
 
-    local_rec_end = get_local_recording_end_ts(session)
+    local_rec_end, local_rec_sname, local_rec_name = get_local_recording_info(session)
     local_blink = ""
     if local_rec_end:
         local_right = _format_until_time(local_rec_end)
         local_color = 0x00FF5555
         if is_truncated_instant_rec_active(None, local_rec_end):
             local_blink = " (neúplné!)"
+        local_status = {"mode": "REC", "sname": local_rec_sname, "ename": local_rec_name}
     else:
-        local_next = get_local_next_timer_begin_ts(session)
+        local_next, local_next_sname, local_next_name = get_local_next_timer_info(session)
         local_right = _format_plan_in_minutes(local_next) if local_next else ""
         local_color = 0x00FFDD33 if local_right else None
+        if local_right:
+            local_status = {"mode": "WAIT", "sname": local_next_sname, "ename": local_next_name}
+        else:
+            p_kind, p_sname, p_ename = get_local_current_play(session)
+            local_status = {"mode": "PLAY_LOCAL", "kind": p_kind, "sname": p_sname, "ename": p_ename}
     items.append(
         (
             "(%s) Tento přijímač" % get_local_tag(),
@@ -2978,22 +3342,28 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
             local_color,
             ("LOCAL", None),
             local_blink,
+            local_status,
         )
     )
 
     active_boxes = get_active_boxes()
     for b in active_boxes:
-        rem_rec_end = get_remote_recording_end_ts(b)
+        rem_rec_end, rem_rec_sname, rem_rec_name = get_remote_recording_info(b)
         rem_blink = ""
         if rem_rec_end:
             rem_right = _format_until_time(rem_rec_end)
             rem_color = 0x00FF5555
             if is_truncated_instant_rec_active(b, rem_rec_end):
                 rem_blink = " (neúplné!)"
+            rem_status = {"mode": "REC", "sname": rem_rec_sname, "ename": rem_rec_name}
         else:
-            rem_next = get_remote_next_timer_begin_ts(b)
+            rem_next, rem_next_sname, rem_next_name = get_remote_next_timer_info(b)
             rem_right = _format_plan_in_minutes(rem_next) if rem_next else ""
             rem_color = 0x00FFDD33 if rem_right else None
+            if rem_right:
+                rem_status = {"mode": "WAIT", "sname": rem_next_sname, "ename": rem_next_name}
+            else:
+                rem_status = {"mode": "PLAY_REMOTE", "box": b}
         items.append(
             (
                 "%s [%s] (%s)" % (b["name"], b["tag"], b["ip"]),
@@ -3001,6 +3371,7 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
                 rem_color,
                 ("BOX", b),
                 rem_blink,
+                rem_status,
             )
         )
 
@@ -3012,6 +3383,7 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
                 0x00FFCC33,
                 ("SETUP", None),
                 "",
+                {"mode": "NONE"},
             )
         )
 
@@ -3095,6 +3467,7 @@ def fetch_local_timers(session):
         try:
             begin_ts = int(getattr(t, "begin", 0))
             end_ts = int(getattr(t, "end", 0))
+            eit_val = int(getattr(t, "eit", 0) or 0)
             state_str = str(getattr(t, "state", 0))
             disabled_str = "1" if getattr(t, "disabled", False) else "0"
             name = str(getattr(t, "name", "Bez názvu") or "Bez názvu")
@@ -3120,6 +3493,7 @@ def fetch_local_timers(session):
                     "sref": sref_str,
                     "sname": sname,
                     "name": name,
+                    "eit": eit_val,
                     "begin": begin_ts,
                     "end": end_ts,
                     "state": state_str,
@@ -3151,6 +3525,7 @@ def fetch_remote_timers(box, timeout=4):
         sname = _xml_text(item, "e2servicename", "Neznámý kanál")
         name = _xml_text(item, "e2name", "Bez názvu")
         filename = _xml_text(item, "e2filename", "")
+        eit_str = _xml_text(item, "e2eit", "0")
         begin_str = _xml_text(item, "e2timebegin", "0")
         end_str = _xml_text(item, "e2timeend", "0")
         state_str = _xml_text(item, "e2state", "0")
@@ -3162,6 +3537,10 @@ def fetch_remote_timers(box, timeout=4):
         except Exception:
             begin_ts = 0
             end_ts = 0
+        try:
+            eit_val = int(float(eit_str)) if eit_str else 0
+        except Exception:
+            eit_val = 0
 
         time_txt = _format_time_range(begin_ts, end_ts)
         state_txt = _format_timer_state(state_str, disabled_str, end_ts, now_ts)
@@ -3177,6 +3556,7 @@ def fetch_remote_timers(box, timeout=4):
                 "sref": sref,
                 "sname": sname,
                 "name": name,
+                "eit": eit_val,
                 "begin": begin_ts,
                 "end": end_ts,
                 "state": state_str,
@@ -3791,6 +4171,108 @@ def delete_any_timer(session, timer_item):
         session.open(MessageBox, msg, MessageBox.TYPE_ERROR, timeout=6)
 
 
+
+def _timers_same_channel(t1, t2):
+    s1 = _normalize_sref(t1.get("sref", ""))
+    s2 = _normalize_sref(t2.get("sref", ""))
+    if s1 and s2 and s1 == s2:
+        return True
+    n1 = (t1.get("sname") or "").strip().lower()
+    n2 = (t2.get("sname") or "").strip().lower()
+    unknown = ("neznámý kanál", "unbekannter sender", "unknown channel", "")
+    if n1 not in unknown and n2 not in unknown and n1 == n2:
+        return True
+    return False
+
+
+def _timers_same_broadcast(t1, t2):
+    name1 = (t1.get("name") or "").strip().lower()
+    name2 = (t2.get("name") or "").strip().lower()
+    if not name1 or name1 != name2:
+        return False
+    if not _timers_same_channel(t1, t2):
+        return False
+
+    b1 = int(t1.get("begin") or 0)
+    e1 = int(t1.get("end") or 0)
+    b2 = int(t2.get("begin") or 0)
+    e2 = int(t2.get("end") or 0)
+    if b1 <= 0 or e1 <= b1 or b2 <= 0 or e2 <= b2:
+        return False
+
+    eit1 = int(t1.get("eit") or 0)
+    eit2 = int(t2.get("eit") or 0)
+    if eit1 > 0 and eit2 > 0 and eit1 == eit2 and abs(b1 - b2) <= 7200:
+        return True
+
+    ov = min(e1, e2) - max(b1, b2)
+    if ov <= 0:
+        return False
+    min_dur = min(e1 - b1, e2 - b2)
+    # Pokud maji oba rozdilne EIT, vyzadujeme vetsi prekryv (65 %), aby se nesloucily 2 dily za sebou
+    threshold = 0.65 if (eit1 > 0 and eit2 > 0 and eit1 != eit2) else 0.50
+    return ov >= (min_dur * threshold)
+
+
+def _mark_and_sort_combined_timers(all_timers, now_ts):
+    eligible_idx = []
+    for i, t in enumerate(all_timers):
+        t["is_duplicate"] = False
+        t.pop("_dup_sort_begin", None)
+        t.pop("_dup_group_id", None)
+        if t.get("disabled") == "1" or _is_finished_or_failed(t, now_ts):
+            continue
+        if t.get("state") in ("0", "1", "2"):
+            eligible_idx.append(i)
+
+    parent = {i: i for i in eligible_idx}
+
+    def _find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a, b):
+        ra = _find(a)
+        rb = _find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for pos_a in range(len(eligible_idx)):
+        ia = eligible_idx[pos_a]
+        for pos_b in range(pos_a + 1, len(eligible_idx)):
+            ib = eligible_idx[pos_b]
+            if _timers_same_broadcast(all_timers[ia], all_timers[ib]):
+                _union(ia, ib)
+
+    groups = {}
+    for i in eligible_idx:
+        r = _find(i)
+        groups.setdefault(r, []).append(i)
+
+    group_id = 0
+    for idxs in groups.values():
+        if len(idxs) < 2:
+            continue
+        box_keys = set(_box_rec_key(all_timers[i].get("box")) for i in idxs)
+        if len(box_keys) < 2:
+            continue
+        group_id += 1
+        min_begin = min(all_timers[i]["begin"] for i in idxs)
+        for i in idxs:
+            all_timers[i]["is_duplicate"] = True
+            all_timers[i]["_dup_sort_begin"] = min_begin
+            all_timers[i]["_dup_group_id"] = group_id
+
+    def _sort_key(t):
+        if t.get("is_duplicate"):
+            return (t["_dup_sort_begin"], 0, t["_dup_group_id"], t["begin"], t["end"], t["tag"])
+        return (t["begin"], 1, 0, t["begin"], t["end"], t["name"])
+
+    all_timers.sort(key=_sort_key)
+
+
 def open_combined_timers(session, **kwargs):
     if is_plugin_disabled():
         session.open(
@@ -3866,10 +4348,9 @@ def open_combined_timers(session, **kwargs):
             except Exception:
                 pass
 
-    # Razeni chronologicky podle data a casu zacatku
-    all_timers.sort(key=lambda t: (t["begin"], t["end"], t["name"]))
-
+    # Detekce dublovanych casovacu (2+ prijimace) a razeni pod sebe
     now_ts = int(time.time())
+    _mark_and_sort_combined_timers(all_timers, now_ts)
     finished_or_failed = [t for t in all_timers if _is_finished_or_failed(t, now_ts)]
 
     rows_spec = []
