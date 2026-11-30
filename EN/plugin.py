@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.3.8 en
+# Remote Timer Select - ver.3.9 en
 import base64
 import calendar
 from datetime import datetime
@@ -50,7 +50,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "3.8"
+PLUGIN_VERSION = "3.9"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -79,6 +79,7 @@ _ACTIVE_POLL_TIMERS = []
 REMOTE_TIMER_CACHE = []
 REMOTE_LOCATIONS_CACHE = {}
 _TRUNCATED_INSTANT_RECS = {}
+_TEXT_WIDTH_CACHE = {}
 
 
 def init_plugin_config():
@@ -1216,12 +1217,33 @@ def _build_banner_entry(payload, text, is_fhd, item_h, color=0x00FFCC33):
     ]
 
 
+def _measure_text_width(text, font_sz, item_h, fallback_w):
+    key = (str(text), int(font_sz))
+    cached = _TEXT_WIDTH_CACHE.get(key)
+    if cached is not None:
+        return cached
+    width = int(fallback_w)
+    try:
+        from enigma import eRect, eTextPara
+
+        para = eTextPara(eRect(0, 0, 1000, max(10, int(item_h))))
+        para.setFont(gFont("Regular", int(font_sz)))
+        para.renderString(str(text))
+        bbox = para.getBoundBox()
+        w = int(bbox.width()) + max(0, int(bbox.left()))
+        if w > 0:
+            width = w
+    except Exception:
+        pass
+    _TEXT_WIDTH_CACHE[key] = width
+    return width
+
+
 def _build_timer_entry(timer_item, is_fhd, item_h, blink_hide=False):
     flags = RT_HALIGN_LEFT | RT_VALIGN_CENTER
     time_txt = timer_item["time_txt"]
-    if blink_hide and _is_infinite_recording(timer_item):
-        state_txt = "[∞]"
-    elif blink_hide and _is_duplicate_waiting(timer_item):
+    is_inf = _is_infinite_recording(timer_item)
+    if blink_hide and _is_duplicate_waiting(timer_item):
         state_txt = "[Double]"
     else:
         state_txt = "[%s]" % timer_item["state_txt"] if timer_item.get("state_txt") else ""
@@ -1245,38 +1267,81 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_hide=False):
         col3_x, col3_w = 440, 110
         col4_x, col4_w = 555, 630
 
-    return [
-        timer_item,
-        MultiContentEntryText(
-            pos=(col1_x, 0),
-            size=(col1_w, item_h),
-            font=0,
-            flags=flags,
-            text=time_txt,
-        ),
-        MultiContentEntryText(
-            pos=(col2_x, 0),
-            size=(col2_w, item_h),
-            font=0,
-            flags=flags,
-            text=state_txt,
-            color=st_color,
-        ),
-        MultiContentEntryText(
-            pos=(col3_x, 0),
-            size=(col3_w, item_h),
-            font=0,
-            flags=flags,
-            text=tag_txt,
-        ),
-        MultiContentEntryText(
-            pos=(col4_x, 0),
-            size=(col4_w, item_h),
-            font=0,
-            flags=flags,
-            text=detail_txt,
-        ),
-    ]
+    # Pro nekonecne nahravani drzi zavorky pevnou sirku podle slova stavu a znak se centruje
+    if is_inf and timer_item.get("state_txt"):
+        font_sz = int(TIMER_LIST_FONT_FHD if is_fhd else TIMER_LIST_FONT_HD)
+        fallback_w = 235 if is_fhd else 168
+        pad_w = 6 if is_fhd else 4
+        full_label = "[%s]" % timer_item["state_txt"]
+        box_w = min(col2_w, _measure_text_width(full_label, font_sz, item_h, fallback_w) + pad_w)
+        inner_txt = "∞" if blink_hide else timer_item["state_txt"]
+        state_entries = [
+            MultiContentEntryText(
+                pos=(col2_x, 0),
+                size=(box_w, item_h),
+                font=0,
+                flags=RT_HALIGN_LEFT | RT_VALIGN_CENTER,
+                text="[",
+                color=st_color,
+            ),
+            MultiContentEntryText(
+                pos=(col2_x, 0),
+                size=(box_w, item_h),
+                font=0,
+                flags=RT_HALIGN_CENTER | RT_VALIGN_CENTER,
+                text=inner_txt,
+                color=st_color,
+            ),
+            MultiContentEntryText(
+                pos=(col2_x, 0),
+                size=(box_w, item_h),
+                font=0,
+                flags=RT_HALIGN_RIGHT | RT_VALIGN_CENTER,
+                text="]",
+                color=st_color,
+            ),
+        ]
+    else:
+        state_entries = [
+            MultiContentEntryText(
+                pos=(col2_x, 0),
+                size=(col2_w, item_h),
+                font=0,
+                flags=flags,
+                text=state_txt,
+                color=st_color,
+            )
+        ]
+
+    return (
+        [
+            timer_item,
+            MultiContentEntryText(
+                pos=(col1_x, 0),
+                size=(col1_w, item_h),
+                font=0,
+                flags=flags,
+                text=time_txt,
+            ),
+        ]
+        + state_entries
+        + [
+            MultiContentEntryText(
+                pos=(col3_x, 0),
+                size=(col3_w, item_h),
+                font=0,
+                flags=flags,
+                text=tag_txt,
+            ),
+            MultiContentEntryText(
+                pos=(col4_x, 0),
+                size=(col4_w, item_h),
+                font=0,
+                flags=flags,
+                text=detail_txt,
+            ),
+        ]
+    )
 
 
 class CombinedTimersScreen(Screen):
