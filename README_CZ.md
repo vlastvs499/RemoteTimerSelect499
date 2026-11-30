@@ -103,7 +103,7 @@ killall -9 enigma2
 
 - **Aktualizace pluginu v nastavení (MODRÉ tlačítko):** Přidáno **MODRÉ** tlačítko (*Aktualizovat plugin*) přímo do nativní obrazovky *Nastavení vzdálených časovačů*.
 
-- **Detekce a seskupování dublovaných časovačů:** V přehledu *Všechny časovače* se časovače stejného pořadu a stanice naplánované na dvou a více přijímačích (i s rozdílným posunem začátku/konce) automaticky seskupí pod sebe, označí symbolem **`D`** za značkou přijímače (např. `[L] D`) a každých 0,8 s střídají zelený nápis **`[Čeká]`** ↔ **`[Double]`**.
+- **Detekce a seskupování dublovaných časovačů:** V přehledu *Všechny časovače* se časovače stejného pořadu a stanice naplánované na dvou a více přijímačích (i s rozdílným posunem začátku/konce) automaticky seskupí pod sebe, označí symbolem **`D`** za značkou přijímače (např. `[L] D`) a každých 0,8 s střídají zelený nápis **`[Čeká]`** ↔ **`[Double]`**. Je to jen upozornění, záznam bez problému proběhne na všech strojích uvedených v seznamu všech časovačů.
 
 - **Indikátor nekonečného nahrávání:** Probíhající nekonečné nahrávky ve *Všech časovačích* nyní střídají červený nápis **`[Nahrává]`** ↔ **`[∞]`** místo prázdného blikání. Obě závorky drží pevnou šířku odpovídající aktivnímu fontu skinu se symbolem **`∞`** vycentrovaným uprostřed, takže při střídání neposkakují.
 
