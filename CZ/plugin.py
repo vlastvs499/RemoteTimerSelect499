@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.3.9 cz
+# Remote Timer Select - ver.4.0 cz
 import base64
 import calendar
 from datetime import datetime
@@ -50,7 +50,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "3.9"
+PLUGIN_VERSION = "4.0"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -1368,13 +1368,15 @@ class CombinedTimersScreen(Screen):
                 '<screen name="CombinedTimersScreen" position="50,55" size="1820,970" title="Všechny časovače">'
                 '<widget source="title_text" render="Label" position="25,15" size="1770,50" font="Regular;34" foregroundColor="#00ffcc33" noWrap="1" />'
                 '<widget name="list" position="25,75" size="1770,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />'
-                '<widget source="hint_ok" render="Label" position="25,922" size="190,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
-                '<widget source="hint_red" render="Label" position="215,922" size="130,38" font="Regular;26" foregroundColor="#00ff5555" noWrap="1" />'
-                '<widget source="hint_stop" render="Label" position="345,922" size="175,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
-                '<widget source="hint_yellow" render="Label" position="520,922" size="95,38" font="Regular;26" foregroundColor="#00ffdd33" noWrap="1" />'
-                '<widget source="hint_setup" render="Label" position="615,922" size="225,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
-                '<widget source="hint_blue" render="Label" position="840,922" size="105,38" font="Regular;26" foregroundColor="#0055aaff" noWrap="1" />'
-                '<widget source="hint_rest" render="Label" position="945,922" size="725,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="hint_ok" render="Label" position="25,922" size="205,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="hint_play" render="Label" position="234,922" size="28,38" font="Regular;26" foregroundColor="#00ffffff" halign="center" noWrap="1" />'
+                '<widget source="hint_play_t" render="Label" position="262,922" size="161,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="hint_red" render="Label" position="427,922" size="132,38" font="Regular;26" foregroundColor="#00ff5555" noWrap="1" />'
+                '<widget source="hint_stop" render="Label" position="559,922" size="182,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="hint_yellow" render="Label" position="745,922" size="91,38" font="Regular;26" foregroundColor="#00ffdd33" noWrap="1" />'
+                '<widget source="hint_setup" render="Label" position="836,922" size="222,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="hint_blue" render="Label" position="1062,922" size="107,38" font="Regular;26" foregroundColor="#0055aaff" noWrap="1" />'
+                '<widget source="hint_rest" render="Label" position="1169,922" size="501,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
                 '<widget source="ver_lbl" render="Label" position="1675,926" size="120,32" font="Regular;20" foregroundColor="#00666666" halign="right" noWrap="1" />'
                 "</screen>"
             ) % (rows_h, font_sz, item_h)
@@ -1386,13 +1388,15 @@ class CombinedTimersScreen(Screen):
                 '<screen name="CombinedTimersScreen" position="30,35" size="1220,650" title="Všechny časovače">'
                 '<widget source="title_text" render="Label" position="15,10" size="1190,36" font="Regular;24" foregroundColor="#00ffcc33" noWrap="1" />'
                 '<widget name="list" position="15,52" size="1190,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />'
-                '<widget source="hint_ok" render="Label" position="15,606" size="135,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
-                '<widget source="hint_red" render="Label" position="150,606" size="92,32" font="Regular;18" foregroundColor="#00ff5555" noWrap="1" />'
-                '<widget source="hint_stop" render="Label" position="242,606" size="122,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
-                '<widget source="hint_yellow" render="Label" position="364,606" size="68,32" font="Regular;18" foregroundColor="#00ffdd33" noWrap="1" />'
-                '<widget source="hint_setup" render="Label" position="432,606" size="160,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
-                '<widget source="hint_blue" render="Label" position="592,606" size="76,32" font="Regular;18" foregroundColor="#0055aaff" noWrap="1" />'
-                '<widget source="hint_rest" render="Label" position="668,606" size="445,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="hint_ok" render="Label" position="15,606" size="141,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="hint_play" render="Label" position="158,606" size="20,32" font="Regular;18" foregroundColor="#00ffffff" halign="center" noWrap="1" />'
+                '<widget source="hint_play_t" render="Label" position="178,606" size="110,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="hint_red" render="Label" position="290,606" size="90,32" font="Regular;18" foregroundColor="#00ff5555" noWrap="1" />'
+                '<widget source="hint_stop" render="Label" position="380,606" size="125,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="hint_yellow" render="Label" position="507,606" size="62,32" font="Regular;18" foregroundColor="#00ffdd33" noWrap="1" />'
+                '<widget source="hint_setup" render="Label" position="569,606" size="152,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
+                '<widget source="hint_blue" render="Label" position="723,606" size="73,32" font="Regular;18" foregroundColor="#0055aaff" noWrap="1" />'
+                '<widget source="hint_rest" render="Label" position="796,606" size="314,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
                 '<widget source="ver_lbl" render="Label" position="1115,609" size="90,26" font="Regular;15" foregroundColor="#00666666" halign="right" noWrap="1" />'
                 "</screen>"
             ) % (rows_h, font_sz, item_h)
@@ -1402,12 +1406,14 @@ class CombinedTimersScreen(Screen):
 
         self["title_text"] = StaticText(title)
         self["hint_ok"] = StaticText("OK = smazat  |")
+        self["hint_play"] = StaticText("\u25ba")
+        self["hint_play_t"] = StaticText("= přehrát  |")
         self["hint_red"] = StaticText("ČERVENÁ")
         self["hint_stop"] = StaticText("= stop REC  |")
         self["hint_yellow"] = StaticText("ŽLUTÁ")
-        self["hint_setup"] = StaticText("/ MENU = boxy  |")
+        self["hint_setup"] = StaticText("/MENU = boxy  |")
         self["hint_blue"] = StaticText("MODRÁ")
-        self["hint_rest"] = StaticText("= Změna konce REC  |  EXIT = zavřít")
+        self["hint_rest"] = StaticText("= konec REC  |  EXIT = zavřít")
         self["ver_lbl"] = StaticText("ver.%s" % PLUGIN_VERSION)
         self["list"] = MenuList(
             mc_entries,
@@ -1418,7 +1424,13 @@ class CombinedTimersScreen(Screen):
         self["list"].l.setItemHeight(item_h)
 
         self["actions"] = ActionMap(
-            ["OkCancelActions", "ColorActions", "MenuActions"],
+            [
+                "OkCancelActions",
+                "ColorActions",
+                "MenuActions",
+                "MediaPlayerActions",
+                "InfobarSeekActions",
+            ],
             {
                 "ok": self.keyOk,
                 "cancel": self.keyCancel,
@@ -1426,6 +1438,9 @@ class CombinedTimersScreen(Screen):
                 "yellow": self.keySetup,
                 "blue": self.keyBlue,
                 "menu": self.keySetup,
+                "play": self.keyPlay,
+                "playpauseService": self.keyPlay,
+                "unPauseService": self.keyPlay,
             },
             -1,
         )
@@ -1495,6 +1510,40 @@ class CombinedTimersScreen(Screen):
         cur = self["list"].getCurrent()
         if cur:
             self.close(("CHANGE_END", cur[0]))
+
+    def keyPlay(self):
+        cur = self["list"].getCurrent()
+        if not cur or not isinstance(cur[0], dict):
+            return
+        t_item = cur[0]
+        if t_item.get("justplay"):
+            self.session.open(
+                MessageBox,
+                "Záznam neexistuje (pouze přepnutí)!!!",
+                MessageBox.TYPE_INFO,
+                timeout=4,
+            )
+            return
+        now_ts = int(time.time())
+        state_str = t_item.get("state", "0")
+        disabled_str = t_item.get("disabled", "0")
+        begin_ts = int(t_item.get("begin") or 0)
+        end_ts = int(t_item.get("end") or 0)
+        is_waiting = (
+            disabled_str != "1"
+            and state_str in ("0", "1")
+            and (end_ts == 0 or end_ts >= now_ts)
+        )
+        is_unstarted_disabled = disabled_str == "1" and begin_ts > now_ts
+        if is_waiting or is_unstarted_disabled:
+            self.session.open(
+                MessageBox,
+                "Záznam ještě neexistuje!!!",
+                MessageBox.TYPE_INFO,
+                timeout=4,
+            )
+            return
+        self.close(("PLAY_REC", t_item))
 
     def keySetup(self):
         self.close(("OPEN_SETUP", None))
@@ -3610,6 +3659,8 @@ def fetch_local_timers(session):
             disabled_str = "1" if getattr(t, "disabled", False) else "0"
             name = str(getattr(t, "name", "Bez názvu") or "Bez názvu")
             filename = str(getattr(t, "Filename", "") or "")
+            dirname = str(getattr(t, "dirname", "") or "")
+            justplay = bool(getattr(t, "justplay", False))
             sref_obj = getattr(t, "service_ref", None)
             if sref_obj and hasattr(sref_obj, "getServiceName"):
                 sname = sref_obj.getServiceName() or "Neznámý kanál"
@@ -3628,6 +3679,10 @@ def fetch_local_timers(session):
                     "tag": l_tag,
                     "local_obj": t,
                     "filename": filename,
+                "dirname": dirname,
+                "justplay": justplay,
+                    "dirname": dirname,
+                    "justplay": justplay,
                     "sref": sref_str,
                     "sname": sname,
                     "name": name,
@@ -3663,6 +3718,8 @@ def fetch_remote_timers(box, timeout=4):
         sname = _xml_text(item, "e2servicename", "Neznámý kanál")
         name = _xml_text(item, "e2name", "Bez názvu")
         filename = _xml_text(item, "e2filename", "")
+        dirname = _xml_text(item, "e2dirname", "")
+        justplay = _xml_text(item, "e2justplay", "0") == "1"
         eit_str = _xml_text(item, "e2eit", "0")
         begin_str = _xml_text(item, "e2timebegin", "0")
         end_str = _xml_text(item, "e2timeend", "0")
@@ -3984,27 +4041,36 @@ def _find_remote_movie_sref(box, timer_item):
         return "1:0:0:0:0:0:0:0:0:0:" + ts_path
 
     # Zaloha: dohledani nahravky pres /web/movielist podle nazvu a casu
-    try:
-        url = "http://%s:%d/web/movielist" % (box["ip"], box["port"])
-        req = _build_request(box, url)
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            xml_data = resp.read()
-        root = ET.fromstring(xml_data)
-        target_name = (timer_item.get("name") or "").strip().lower()
-        target_begin = int(timer_item.get("begin") or 0)
-        for movie in root.findall("e2movie"):
-            m_sref = _xml_text(movie, "e2servicereference")
-            m_title = _xml_text(movie, "e2title").lower()
-            m_time_str = _xml_text(movie, "e2time", "0")
-            try:
-                m_time = int(float(m_time_str))
-            except Exception:
-                m_time = 0
-            if m_sref and target_name and m_title == target_name:
-                if target_begin == 0 or abs(m_time - target_begin) < 1800:
-                    return m_sref
-    except Exception:
-        pass
+    urls = []
+    t_dir = (timer_item.get("dirname") or "").strip()
+    if t_dir:
+        urls.append(
+            "http://%s:%d/web/movielist?%s"
+            % (box["ip"], box["port"], urllib.parse.urlencode({"dirname": t_dir}))
+        )
+    urls.append("http://%s:%d/web/movielist" % (box["ip"], box["port"]))
+
+    target_name = (timer_item.get("name") or "").strip().lower()
+    target_begin = int(timer_item.get("begin") or 0)
+    for url in urls:
+        try:
+            req = _build_request(box, url)
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                xml_data = resp.read()
+            root = ET.fromstring(xml_data)
+            for movie in root.findall("e2movie"):
+                m_sref = _xml_text(movie, "e2servicereference")
+                m_title = _xml_text(movie, "e2title").lower()
+                m_time_str = _xml_text(movie, "e2time", "0")
+                try:
+                    m_time = int(float(m_time_str))
+                except Exception:
+                    m_time = 0
+                if m_sref and target_name and m_title == target_name:
+                    if target_begin == 0 or abs(m_time - target_begin) < 1800:
+                        return m_sref
+        except Exception:
+            pass
     return ""
 
 
@@ -4023,6 +4089,266 @@ def _delete_remote_recording_raw(box, timer_item):
     state_ok = _xml_text(root, "e2state").lower() == "true"
     statetext = _xml_text(root, "e2statetext", "Bez odpovědi")
     return state_ok, statetext
+
+
+def _extract_path_from_sref(movie_sref):
+    s = str(movie_sref or "").strip()
+    if not s:
+        return ""
+    if s.startswith("/"):
+        return s
+    parts = s.split(":", 10)
+    if len(parts) > 10 and parts[10].startswith("/"):
+        return parts[10]
+    return ""
+
+
+def _resolve_local_recording_path(timer_item):
+    filename = (timer_item.get("filename") or "").strip()
+    if not filename:
+        t_obj = timer_item.get("local_obj")
+        if t_obj is not None:
+            filename = str(getattr(t_obj, "Filename", "") or "").strip()
+    if not filename:
+        return ""
+    candidates = []
+    if filename.endswith(".ts"):
+        candidates.append(filename)
+    else:
+        candidates.append(filename + ".ts")
+        candidates.append(filename)
+    for p in candidates:
+        try:
+            if os.path.exists(p):
+                return p
+        except Exception:
+            pass
+    return ""
+
+
+def _build_remote_file_stream_url(box, remote_ts, with_auth=True):
+    auth_part = ""
+    if with_auth and box.get("user"):
+        u_enc = urllib.parse.quote(box["user"], safe="")
+        p_enc = urllib.parse.quote(box.get("password", ""), safe="")
+        auth_part = "%s:%s@" % (u_enc, p_enc)
+    return "http://%s%s:%d/file?%s" % (
+        auth_part,
+        box["ip"],
+        box["port"],
+        urllib.parse.urlencode({"file": remote_ts}),
+    )
+
+
+def _check_remote_file_exists(box, remote_ts, timeout=10):
+    check_url = _build_remote_file_stream_url(box, remote_ts, with_auth=False)
+    req = _build_request(box, check_url)
+    req.add_header("Range", "bytes=0-63")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        ctype = str(resp.headers.get("Content-Type", "") or "").lower()
+        sample = resp.read(64)
+        if ctype.startswith("text/html") or ctype.startswith("text/plain"):
+            low = sample.decode("utf-8", errors="ignore").lower()
+            if "not found" in low or "<html" in low or "error" in low:
+                return False
+        return True
+
+
+def _open_movie_player(session, sref, title, on_closed):
+    try:
+        from Screens.InfoBar import MoviePlayer
+
+        try:
+            if title:
+                sref.setName(str(title))
+        except Exception:
+            pass
+        last_srv = None
+        try:
+            last_srv = session.nav.getCurrentlyPlayingServiceReference()
+        except Exception:
+            pass
+        try:
+            session.openWithCallback(on_closed, MoviePlayer, sref, lastservice=last_srv)
+        except TypeError:
+            session.openWithCallback(on_closed, MoviePlayer, sref)
+    except Exception as e:
+        session.openWithCallback(
+            on_closed,
+            MessageBox,
+            "Chyba při spouštění přehrávače:\n%s" % str(e),
+            MessageBox.TYPE_ERROR,
+            timeout=6,
+        )
+
+
+def play_any_timer(session, timer_item):
+    def _reopen(*_args):
+        open_combined_timers(session)
+
+    if not isinstance(timer_item, dict):
+        _reopen()
+        return
+
+    if timer_item.get("justplay"):
+        session.openWithCallback(
+            _reopen,
+            MessageBox,
+            "Záznam neexistuje (pouze přepnutí)!!!",
+            MessageBox.TYPE_INFO,
+            timeout=4,
+        )
+        return
+
+    now_ts = int(time.time())
+    state_str = timer_item.get("state", "0")
+    disabled_str = timer_item.get("disabled", "0")
+    begin_ts = int(timer_item.get("begin") or 0)
+    end_ts = int(timer_item.get("end") or 0)
+    is_waiting = (
+        disabled_str != "1"
+        and state_str in ("0", "1")
+        and (end_ts == 0 or end_ts >= now_ts)
+    )
+    if is_waiting or (disabled_str == "1" and begin_ts > now_ts):
+        session.openWithCallback(
+            _reopen,
+            MessageBox,
+            "Záznam ještě neexistuje!!!",
+            MessageBox.TYPE_INFO,
+            timeout=4,
+        )
+        return
+
+    if timer_item.get("is_local"):
+        ts_path = _resolve_local_recording_path(timer_item)
+        if not ts_path:
+            session.openWithCallback(
+                _reopen,
+                MessageBox,
+                "Soubor nahrávky nebyl nalezen na disku.",
+                MessageBox.TYPE_WARNING,
+                timeout=5,
+            )
+            return
+        try:
+            sref = eServiceReference(1, 0, ts_path)
+        except Exception:
+            sref = eServiceReference("1:0:0:0:0:0:0:0:0:0:" + ts_path)
+        _open_movie_player(session, sref, timer_item.get("name", ""), _reopen)
+        return
+
+    box = timer_item.get("box")
+    if not box:
+        _reopen()
+        return
+
+    state = {"done": False, "ok": False, "stream_url": "", "msg": ""}
+
+    def _on_wait_closed(_res=None):
+        if state["ok"] and state["stream_url"]:
+            url = state["stream_url"]
+            try:
+                sref = eServiceReference(4097, 0, url)
+            except Exception:
+                sref = eServiceReference(
+                    "4097:0:1:0:0:0:0:0:0:0:" + url.replace(":", "%3a")
+                )
+            _open_movie_player(session, sref, timer_item.get("name", ""), _reopen)
+        else:
+            session.openWithCallback(
+                _reopen,
+                MessageBox,
+                state["msg"] or ("Soubor nahrávky nebyl na přijímači %s nalezen." % box["name"]),
+                MessageBox.TYPE_WARNING,
+                timeout=6,
+            )
+
+    wait_dlg = None
+    try:
+        wait_dlg = session.openWithCallback(
+            _on_wait_closed,
+            MessageBox,
+            "Načítám záznam...\n(%s)" % box["name"],
+            MessageBox.TYPE_INFO,
+            enable_input=False,
+        )
+    except Exception:
+        wait_dlg = None
+
+    def _worker():
+        try:
+            filename = (timer_item.get("filename") or "").strip()
+            remote_ts = ""
+            if filename:
+                remote_ts = filename if filename.endswith(".ts") else (filename + ".ts")
+            else:
+                movie_sref = _find_remote_movie_sref(box, timer_item)
+                remote_ts = _extract_path_from_sref(movie_sref)
+
+            if not remote_ts:
+                state["ok"] = False
+                state["msg"] = "Soubor nahrávky nebyl na přijímači %s nalezen." % box["name"]
+                return
+
+            exists = _check_remote_file_exists(box, remote_ts, timeout=10)
+            if not exists:
+                # Zaloha: zkusit dohledat aktualni cestu pres movielist
+                movie_sref = _find_remote_movie_sref(
+                    box, dict(timer_item, filename="")
+                )
+                alt_ts = _extract_path_from_sref(movie_sref)
+                if alt_ts and alt_ts != remote_ts and _check_remote_file_exists(box, alt_ts, timeout=8):
+                    remote_ts = alt_ts
+                    exists = True
+
+            if not exists:
+                state["ok"] = False
+                state["msg"] = "Soubor nahrávky nebyl na přijímači %s nalezen." % box["name"]
+                return
+
+            state["stream_url"] = _build_remote_file_stream_url(box, remote_ts, with_auth=True)
+            state["ok"] = True
+        except urllib.error.HTTPError as e:
+            state["ok"] = False
+            if e.code == 404:
+                state["msg"] = "Soubor nahrávky nebyl na přijímači %s nalezen." % box["name"]
+            else:
+                state["msg"] = "Nelze se připojit k %s (%s):\n%s" % (box["name"], box["ip"], "HTTP %s" % e.code)
+        except urllib.error.URLError as e:
+            state["ok"] = False
+            state["msg"] = "Nelze se připojit k %s (%s):\n%s" % (box["name"], box["ip"], e.reason)
+        except Exception as e:
+            state["ok"] = False
+            state["msg"] = "Nelze se připojit k %s (%s):\n%s" % (box["name"], box["ip"], str(e))
+        finally:
+            state["done"] = True
+
+    poll_timer = eTimer()
+    _ACTIVE_POLL_TIMERS.append(poll_timer)
+
+    def _check_done():
+        if not state["done"]:
+            return
+        try:
+            poll_timer.stop()
+        except Exception:
+            pass
+        try:
+            _ACTIVE_POLL_TIMERS.remove(poll_timer)
+        except Exception:
+            pass
+        if wait_dlg is not None:
+            try:
+                wait_dlg.close()
+                return
+            except Exception:
+                pass
+        _on_wait_closed()
+
+    poll_timer.callback.append(_check_done)
+    poll_timer.start(150, False)
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 def stop_any_timer(session, timer_item, delete_after=False):
@@ -4523,6 +4849,10 @@ def open_combined_timers(session, **kwargs):
         if not result:
             return
         cmd, selected = result
+
+        if cmd == "PLAY_REC":
+            play_any_timer(session, selected)
+            return
 
         if cmd == "OPEN_SETUP" or selected == "OPEN_SETUP":
             open_setup_screen(
