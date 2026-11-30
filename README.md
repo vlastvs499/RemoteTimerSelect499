@@ -108,9 +108,10 @@ killall -9 enigma2
 
 ## Changelog
 
+
 ### 2026-11-30
 
-- **Disable plugin toggle:** Added a *Disable plugin* (`Yes`/`No`) option on the first row of *Remote Timer Settings*. Turning it on immediately disables EPG marks, REC hooks, and background polling without deleting scheduled timers, while keeping settings accessible to re-enable it anytime.
+- **Disable plugin toggle:** Added a *Disable plugin* (`Yes`/`No`) option as the first item in **Menu/Timers/Remote Timer Settings**. Turning it on immediately disables EPG marks, REC hooks, and background polling without deleting scheduled timers, while keeping settings accessible to re-enable it anytime.
 
 - **Update plugin in Settings (BLUE button):** Added the **BLUE** button (*Update plugin*) directly to the native *Remote Timer Settings* screen.
 
@@ -121,6 +122,7 @@ killall -9 enigma2
 - **Live status bar in Box Selector:** Extended the receiver selector window below the button legend with a live status row for the highlighted receiver (and cancel row): **`REC: Channel - Program`** (red), **`Waiting: Channel - Program`** (yellow), or **`Play: Channel - Program`** (white, fetched asynchronously via EPG/OpenWebif; displays `Standby` or `Offline` when inactive).
 
 - **Recording start time alternation:** For active recordings in the *Box Selector* status bar, **`REC: Channel - Program`** alternates every 2 seconds with **`Started: DD.MM HH:MM`** matching the start time in *All Timers*.
+
 
 ### 2026-11-27
 - Defined REC button behavior when enabled in Remote Timer Settings.
