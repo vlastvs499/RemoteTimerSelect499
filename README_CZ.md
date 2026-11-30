@@ -97,6 +97,22 @@ killall -9 enigma2
 
 ## Přehled změn (Changelog)
 
+### 2026-11-30
+
+- **Přepínač vypnutí pluginu:** Přidána možnost *Vypnout plugin* (`Ano`/`Ne`) jako první položka v **Menu/Časovače/Nastavení vzdálených časovačů**. Po zapnutí okamžitě vypne značky v EPG, zásahy tlačítka REC a dotazování na pozadí bez mazání naplánovaných časovačů, přičemž nastavení zůstane přístupné pro kdykoli opětovné zapnutí.
+
+- **Aktualizace pluginu v nastavení (MODRÉ tlačítko):** Přidáno **MODRÉ** tlačítko (*Aktualizovat plugin*) přímo do nativní obrazovky *Nastavení vzdálených časovačů*.
+
+- **Detekce a seskupování dublovaných časovačů:** V přehledu *Všechny časovače* se časovače stejného pořadu a stanice naplánované na dvou a více přijímačích (i s rozdílným posunem začátku/konce) automaticky seskupí pod sebe, označí symbolem **`D`** za značkou přijímače (např. `[L] D`) a každých 0,8 s střídají zelený nápis **`[Čeká]`** ↔ **`[Double]`**.
+
+- **Indikátor nekonečného nahrávání:** Probíhající nekonečné nahrávky ve *Všech časovačích* nyní střídají červený nápis **`[Nahrává]`** ↔ **`[∞]`** místo prázdného blikání. Obě závorky drží pevnou šířku odpovídající aktivnímu fontu skinu se symbolem **`∞`** vycentrovaným uprostřed, takže při střídání neposkakují.
+
+- **Živý stavový řádek ve výběru přijímačů:** Okno výběru přijímačů (*Čím nahrát*) bylo pod legendou tlačítek rozšířeno o živý stavový řádek pro aktuálně označený přijímač (i řádek zrušení časovače): **`REC: Stanice - Pořad`** (červeně), **`Čeká: Stanice - Pořad`** (žlutě) nebo **`Play: Stanice - Pořad`** (bíle, načítáno asynchronně z EPG/OpenWebif; při nečinnosti zobrazuje `Standby` nebo `Offline`).
+
+- **Střídání času zahájení nahrávání:** U probíhajících nahrávek se ve stavovém řádku výběru přijímačů každé 2 sekundy střídá **`REC: Stanice - Pořad`** s údajem **`Zahájeno: DD.MM HH:MM`** odpovídajícím času začátku ve *Všech časovačích*.
+
+
+
 ### 26.–27.11.2026
 
 * **Volitelné tlačítko REC při okamžitém záznamu:** Přidán přepínač (*Výběr boxu tlačítkem REC (živé TV)*) pro otevření výběru přijímačů přímo ze živého vysílání (plná podpora OpenATV 8.0).
