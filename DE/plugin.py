@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.12 de
+# Remote Timer Select - ver.4.13 de
 import base64
 import calendar
 from datetime import datetime
@@ -54,7 +54,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.12"
+PLUGIN_VERSION = "4.13"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -827,18 +827,37 @@ def _build_play_triangle_xml(x0, y_top, tri_w, tri_h, color="#00ffffff"):
 
 
 class BoxSelectorScreen(Screen):
-    def __init__(self, session, title, items, cancel_timers=None, footer_info=""):
+    def __init__(
+        self,
+        session,
+        title,
+        items,
+        cancel_timers=None,
+        footer_info="",
+        live_refresh_cb=None,
+        live_refresh_ctx=None,
+        initial_idx=0,
+        initial_focus_cancel=False,
+    ):
         Screen.__init__(self, session)
         self.setTitle("")
         self.cancel_timers = list(cancel_timers) if cancel_timers else []
         self.cancel_idx = 0
         self.base_items = list(items)
         self.footer_info = str(footer_info or "")
+        self._has_cancel_widget = bool(self.cancel_timers)
+        self._has_footer_widget = bool(self.footer_info)
+        self._initial_idx = int(initial_idx or 0)
+        self._live_refresh_cb = live_refresh_cb
+        self._live_refresh_ctx = live_refresh_ctx
+        self._live_poll_timer = None
+        self._closing = False
         # Vychozi kurzor je vzdy na prvnim radku seznamu prijimacu (lokalni sat)
-        self.focus_cancel = False
+        self.focus_cancel = bool(initial_focus_cancel) and bool(self.cancel_timers)
         self._blink_hidden = False
         self._blink_timer = None
         self._remote_play_results = {}
+        self._play_requested = set()
         self._play_lock = threading.Lock()
         self._play_pending = 0
         self._play_poll_timer = None
@@ -1094,40 +1113,12 @@ class BoxSelectorScreen(Screen):
             -2,
         )
 
-        has_blink = any(len(it) >= 5 and it[4] for it in self.base_items)
-        if has_blink:
-            try:
-                self._blink_timer = eTimer()
-                self._blink_timer.callback.append(self._toggle_blink)
-                self._blink_timer.start(800, False)
-            except Exception:
-                self._blink_timer = None
-
-        has_rec_status = any(
-            isinstance(it[5] if len(it) >= 6 else None, dict)
-            and it[5].get("mode") == "REC"
-            for it in self.base_items
-        )
-        if not has_rec_status and self.cancel_timers:
-            now_init_ts = int(time.time())
-            has_rec_status = any(
-                (t.get("state") == "2")
-                or (int(t.get("begin") or 0) <= now_init_ts < int(t.get("end") or 0))
-                for t in self.cancel_timers
-            )
-        if has_rec_status:
-            try:
-                self._rec_status_timer = eTimer()
-                self._rec_status_timer.callback.append(self._toggle_rec_status)
-                self._rec_status_timer.start(2000, False)
-            except Exception:
-                self._rec_status_timer = None
-
+        self._sync_timers_for_current_items()
         self._start_remote_play_fetch()
-        self.onClose.append(self._stop_blink_timer)
-        self.onClose.append(self._stop_play_poll_timer)
-        self.onClose.append(self._stop_rec_status_timer)
+        self._start_live_timer_refresh()
+        self.onClose.append(self._on_screen_close)
         self.onLayoutFinish.append(self._hide_measure_lbl)
+        self.onLayoutFinish.append(self._apply_initial_selection)
         self.onLayoutFinish.append(self._update_focus)
 
     def _hide_measure_lbl(self):
@@ -1204,6 +1195,235 @@ class BoxSelectorScreen(Screen):
             except Exception:
                 pass
 
+    def _apply_initial_selection(self):
+        try:
+            if self.base_items and 0 <= self._initial_idx < len(self.base_items):
+                self["list"].moveToIndex(self._initial_idx)
+        except Exception:
+            pass
+
+    def _on_screen_close(self):
+        self._closing = True
+        self._stop_live_poll_timer()
+        self._stop_blink_timer()
+        self._stop_play_poll_timer()
+        self._stop_rec_status_timer()
+
+    def _stop_live_poll_timer(self):
+        if self._live_poll_timer is not None:
+            try:
+                self._live_poll_timer.stop()
+            except Exception:
+                pass
+            self._live_poll_timer = None
+
+    def _sync_timers_for_current_items(self):
+        has_blink = any(len(it) >= 5 and it[4] for it in self.base_items)
+        if has_blink:
+            if self._blink_timer is None:
+                try:
+                    self._blink_timer = eTimer()
+                    self._blink_timer.callback.append(self._toggle_blink)
+                    self._blink_timer.start(800, False)
+                except Exception:
+                    self._blink_timer = None
+        else:
+            self._stop_blink_timer()
+            self._blink_hidden = False
+
+        has_rec_status = any(
+            isinstance(it[5] if len(it) >= 6 else None, dict)
+            and it[5].get("mode") == "REC"
+            for it in self.base_items
+        )
+        if not has_rec_status and self.cancel_timers:
+            now_init_ts = int(time.time())
+            has_rec_status = any(
+                (t.get("state") == "2")
+                or (int(t.get("begin") or 0) <= now_init_ts < int(t.get("end") or 0))
+                for t in self.cancel_timers
+            )
+        if has_rec_status:
+            if self._rec_status_timer is None:
+                try:
+                    self._rec_status_timer = eTimer()
+                    self._rec_status_timer.callback.append(self._toggle_rec_status)
+                    self._rec_status_timer.start(2000, False)
+                except Exception:
+                    self._rec_status_timer = None
+        else:
+            self._stop_rec_status_timer()
+            self._rec_status_step = 0
+
+    def _start_live_timer_refresh(self):
+        ctx = self._live_refresh_ctx
+        if not isinstance(ctx, dict) or not callable(self._live_refresh_cb):
+            return
+        boxes = list(ctx.get("boxes") or [])
+        if not boxes:
+            return
+
+        need_poll = False
+        need_start_threads = False
+        with ctx["lock"]:
+            if not ctx.get("started"):
+                ctx["started"] = True
+                ctx["pending"] = len(boxes)
+                ctx["dirty"] = False
+                need_start_threads = True
+                need_poll = True
+            elif ctx.get("pending", 0) > 0 or ctx.get("dirty"):
+                need_poll = True
+
+        if not need_poll:
+            return
+
+        try:
+            self._live_poll_timer = eTimer()
+            self._live_poll_timer.callback.append(self._poll_live_timers)
+            self._live_poll_timer.start(150, False)
+        except Exception:
+            self._live_poll_timer = None
+
+        if need_start_threads:
+            def _worker(box_cfg):
+                updated = False
+                try:
+                    box_items = _fetch_remote_box_cache_items(box_cfg, timeout=2.0)
+                    _update_remote_timer_cache_for_box(box_cfg, box_items)
+                    updated = True
+                except Exception:
+                    updated = False
+                with ctx["lock"]:
+                    if updated:
+                        ctx["dirty"] = True
+                    ctx["pending"] = max(0, int(ctx.get("pending", 1)) - 1)
+
+            for b in boxes:
+                try:
+                    threading.Thread(target=_worker, args=(b,), daemon=True).start()
+                except Exception:
+                    with ctx["lock"]:
+                        ctx["pending"] = max(0, int(ctx.get("pending", 1)) - 1)
+
+    def _poll_live_timers(self):
+        if self._closing:
+            self._stop_live_poll_timer()
+            return
+        ctx = self._live_refresh_ctx
+        if not isinstance(ctx, dict):
+            self._stop_live_poll_timer()
+            return
+        dirty = False
+        done = False
+        with ctx["lock"]:
+            if ctx.get("dirty"):
+                dirty = True
+                ctx["dirty"] = False
+            if int(ctx.get("pending", 0)) <= 0:
+                done = True
+        if done:
+            self._stop_live_poll_timer()
+        if dirty:
+            self._apply_live_refresh()
+
+    def _apply_live_refresh(self):
+        if self._closing or not callable(self._live_refresh_cb):
+            return
+        try:
+            new_existing, new_cancel, new_items, new_footer = self._live_refresh_cb()
+        except Exception:
+            return
+
+        ctx = self._live_refresh_ctx
+        if isinstance(ctx, dict):
+            ex_ref = ctx.get("existing_timers_ref")
+            if isinstance(ex_ref, list):
+                ex_ref[:] = list(new_existing or [])
+
+        sel_idx = 0
+        try:
+            cur_idx = self["list"].getSelectedIndex()
+            if cur_idx is not None and cur_idx >= 0:
+                sel_idx = cur_idx
+        except Exception:
+            sel_idx = 0
+
+        # Pokud se zmenila pritomnost horniho radku zruseni nebo dolni poznamky,
+        # plynule znovu otevreme okno s aktualizovanym rozlozenim (kurzor zustane zachovan)
+        need_cancel_reopen = bool(new_cancel) != self._has_cancel_widget
+        need_footer_reopen = bool(new_footer) and not self._has_footer_widget
+        if (
+            (need_cancel_reopen or need_footer_reopen)
+            and isinstance(ctx, dict)
+            and int(ctx.get("reopens", 0)) < 2
+        ):
+            ctx["reopens"] = int(ctx.get("reopens", 0)) + 1
+            self._closing = True
+            self._stop_live_poll_timer()
+            self.close(("__REOPEN_REFRESH__", (sel_idx, bool(self.focus_cancel))))
+            return
+
+        # Zachovani vybraneho casovace v hornim radku zruseni
+        old_cancel_key = None
+        if self.cancel_timers and 0 <= self.cancel_idx < len(self.cancel_timers):
+            ot = self.cancel_timers[self.cancel_idx]
+            old_cancel_key = (
+                bool(ot.get("is_local")),
+                ot.get("tag", ""),
+                int(ot.get("begin", 0)),
+                int(ot.get("end", 0)),
+            )
+
+        self.base_items = list(new_items)
+        self.cancel_timers = list(new_cancel)
+        self.footer_info = str(new_footer or "")
+
+        if self.cancel_timers:
+            new_c_idx = 0
+            if old_cancel_key is not None:
+                for ci, nt in enumerate(self.cancel_timers):
+                    nk = (
+                        bool(nt.get("is_local")),
+                        nt.get("tag", ""),
+                        int(nt.get("begin", 0)),
+                        int(nt.get("end", 0)),
+                    )
+                    if nk == old_cancel_key:
+                        new_c_idx = ci
+                        break
+                else:
+                    new_c_idx = min(self.cancel_idx, len(self.cancel_timers) - 1)
+            self.cancel_idx = new_c_idx
+        else:
+            self.cancel_idx = 0
+            self.focus_cancel = False
+
+        try:
+            self["list"].setList(self._build_base_entries(blink_hide=self._blink_hidden))
+            if self.base_items:
+                self["list"].moveToIndex(min(sel_idx, len(self.base_items) - 1))
+        except Exception:
+            pass
+
+        if self._has_cancel_widget:
+            try:
+                self["cancel_list"].setList(self._build_cancel_entries())
+                if self.cancel_timers:
+                    self["cancel_list"].moveToIndex(0)
+            except Exception:
+                pass
+
+        if self._has_footer_widget:
+            try:
+                self["footer_text"].setText(self.footer_info)
+            except Exception:
+                pass
+
+        self._sync_timers_for_current_items()
+        self._start_remote_play_fetch()
+        self._update_focus()
+
     def _start_remote_play_fetch(self):
         remote_boxes = []
         seen_keys = set()
@@ -1213,12 +1433,14 @@ class BoxSelectorScreen(Screen):
                 b = spec.get("box")
                 if b:
                     rk = _box_rec_key(b)
-                    if rk not in seen_keys:
+                    if rk not in seen_keys and rk not in self._play_requested:
                         seen_keys.add(rk)
+                        self._play_requested.add(rk)
                         remote_boxes.append((rk, b))
         if not remote_boxes:
             return
-        self._play_pending = len(remote_boxes)
+        with self._play_lock:
+            self._play_pending += len(remote_boxes)
 
         def _worker(r_key, box_cfg):
             try:
@@ -1230,12 +1452,13 @@ class BoxSelectorScreen(Screen):
                 self._play_pending -= 1
                 self._play_dirty = True
 
-        try:
-            self._play_poll_timer = eTimer()
-            self._play_poll_timer.callback.append(self._poll_remote_play)
-            self._play_poll_timer.start(150, False)
-        except Exception:
-            self._play_poll_timer = None
+        if self._play_poll_timer is None:
+            try:
+                self._play_poll_timer = eTimer()
+                self._play_poll_timer.callback.append(self._poll_remote_play)
+                self._play_poll_timer.start(150, False)
+            except Exception:
+                self._play_poll_timer = None
 
         for rk, b in remote_boxes:
             try:
@@ -2773,6 +2996,98 @@ def clear_timer_cache():
     global REMOTE_TIMER_CACHE
     with _CACHE_LOCK:
         REMOTE_TIMER_CACHE = []
+
+
+def _cache_items_from_remote_timers(box, remote_timers):
+    tag = box.get("tag", box["name"][:2].upper())
+    out = []
+    for t in remote_timers or []:
+        if t.get("disabled") == "1" or t.get("state") == "3":
+            continue
+        raw_sref = str(t.get("sref", "") or "")
+        out.append(
+            {
+                "box": box,
+                "tag": t.get("tag", tag),
+                "state": str(t.get("state", "0")),
+                "sref": _normalize_sref(raw_sref),
+                "raw_sref": raw_sref,
+                "sname": t.get("sname", ""),
+                "eit": int(t.get("eit") or 0),
+                "begin": int(t.get("begin") or 0),
+                "end": int(t.get("end") or 0),
+                "name": t.get("name", "Ohne Titel"),
+                "tags": t.get("tags", ""),
+                "trunc_state": t.get("trunc_state"),
+            }
+        )
+    return out
+
+
+def _update_remote_timer_cache_for_box(box, box_cache_items):
+    if not box:
+        return
+    b_ip = box.get("ip")
+    b_port = box.get("port")
+    with _CACHE_LOCK:
+        kept = [
+            x
+            for x in REMOTE_TIMER_CACHE
+            if not (
+                x.get("box")
+                and x["box"].get("ip") == b_ip
+                and x["box"].get("port") == b_port
+            )
+        ]
+        kept.extend(box_cache_items or [])
+        REMOTE_TIMER_CACHE[:] = kept
+
+
+def _fetch_remote_box_cache_items(box, timeout=2.5):
+    url = "http://%s:%d/web/timerlist" % (box["ip"], box["port"])
+    req = _build_request(box, url)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        xml_data = resp.read()
+    root = ET.fromstring(xml_data)
+    tag = box.get("tag", box["name"][:2].upper())
+    items = []
+    for item in root.findall("e2timer"):
+        state_str = _xml_text(item, "e2state", "0")
+        disabled_str = _xml_text(item, "e2disabled", "0")
+        if disabled_str == "1" or state_str == "3":
+            continue
+        raw_sref = _xml_text(item, "e2servicereference")
+        sname = _xml_text(item, "e2servicename", "")
+        sref = _normalize_sref(raw_sref)
+        name = _xml_text(item, "e2name", "Ohne Titel")
+        eit_str = _xml_text(item, "e2eit", "0")
+        begin_str = _xml_text(item, "e2timebegin", "0")
+        end_str = _xml_text(item, "e2timeend", "0")
+        tags_str = _xml_text(item, "e2tags", "")
+        trunc_state = _extract_trunc_state_from_tags(tags_str)
+        try:
+            b_ts = int(float(begin_str))
+            e_ts = int(float(end_str))
+            eit_val = int(float(eit_str)) if eit_str else 0
+            items.append(
+                {
+                    "box": box,
+                    "tag": tag,
+                    "state": state_str,
+                    "sref": sref,
+                    "raw_sref": raw_sref,
+                    "sname": sname,
+                    "eit": eit_val,
+                    "begin": b_ts,
+                    "end": e_ts,
+                    "name": name,
+                    "tags": tags_str,
+                    "trunc_state": trunc_state,
+                }
+            )
+        except Exception:
+            pass
+    return items
 
 
 def _sync_timer_cache_worker():
@@ -4610,139 +4925,181 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
         "eit": int(event.getEventId() or 0),
     }
 
-    # Slouceni casovacu pro vybrany porad + vsech prave bezicich nahravek (lokalni + az 4 vzdalene boxy)
-    existing_timers = find_matching_timers_for_event(session, service, event)
-    active_recs = find_all_active_recording_timers(session)
-    cancel_timers = []
-    seen_keys = set()
-    for t in existing_timers + active_recs:
-        key = (
-            bool(t.get("is_local")),
-            t.get("tag", ""),
-            _normalize_sref(t.get("sref", "")),
-            int(t.get("begin", 0)),
-            int(t.get("end", 0)),
-        )
-        if key not in seen_keys:
-            seen_keys.add(key)
-            cancel_timers.append(t)
+    def _build_selector_state():
+        # Slouceni casovacu pro vybrany porad + vsech prave bezicich nahravek (lokalni + az 4 vzdalene boxy)
+        existing_timers = find_matching_timers_for_event(session, service, event)
+        active_recs = find_all_active_recording_timers(session)
+        cancel_timers = []
+        seen_keys = set()
+        for t in existing_timers + active_recs:
+            key = (
+                bool(t.get("is_local")),
+                t.get("tag", ""),
+                _normalize_sref(t.get("sref", "")),
+                int(t.get("begin", 0)),
+                int(t.get("end", 0)),
+            )
+            if key not in seen_keys:
+                seen_keys.add(key)
+                cancel_timers.append(t)
 
-    # Polozky: (levy_text, pravy_text, barva, payload, blikajici_dodatek, status_spec)
-    items = []
+        # Polozky: (levy_text, pravy_text, barva, payload, blikajici_dodatek, status_spec)
+        items = []
 
-    local_rec_end, local_rec_sname, local_rec_name, local_rec_begin, local_rec_trunc = get_local_recording_info(session)
-    local_blink = ""
-    if local_rec_end:
-        local_right = _format_until_time(local_rec_end)
-        local_color = 0x00FF5555
-        local_trunc_state = local_rec_trunc or get_truncated_instant_rec_state(None, local_rec_end)
-        if local_trunc_state == "INFINITE":
-            local_blink = ("INF", "unvollständig!")
-        elif local_trunc_state == "NORMAL":
-            local_blink = " (unvollständig!)"
-        local_status = {
-            "mode": "REC",
-            "sname": local_rec_sname,
-            "ename": local_rec_name,
-            "begin": local_rec_begin,
-            "truncated_infinite": (local_trunc_state == "INFINITE"),
-        }
-    else:
-        local_next, local_next_sname, local_next_name = get_local_next_timer_info(session)
-        local_right = _format_plan_in_minutes(local_next) if local_next else ""
-        local_color = 0x00FFDD33 if local_right else None
-        if local_right:
-            local_status = {"mode": "WAIT", "sname": local_next_sname, "ename": local_next_name}
-        else:
-            p_kind, p_sname, p_ename = get_local_current_play(session)
-            local_status = {"mode": "PLAY_LOCAL", "kind": p_kind, "sname": p_sname, "ename": p_ename}
-    items.append(
-        (
-            "(%s) Dieser Receiver" % get_local_tag(),
-            local_right,
-            local_color,
-            ("LOCAL", None),
-            local_blink,
-            local_status,
-        )
-    )
-
-    active_boxes = get_active_boxes()
-    for b in active_boxes:
-        rem_rec_end, rem_rec_sname, rem_rec_name, rem_rec_begin, rem_rec_sref, rem_rec_trunc = get_remote_recording_info(b)
-        rem_blink = ""
-        if rem_rec_end:
-            rem_right = _format_until_time(rem_rec_end)
-            rem_color = 0x00FF5555
-            rem_trunc_state = rem_rec_trunc or get_truncated_instant_rec_state(b, rem_rec_end)
-            if rem_trunc_state == "INFINITE":
-                rem_blink = ("INF", "unvollständig!")
-            elif rem_trunc_state == "NORMAL":
-                rem_blink = " (unvollständig!)"
-            rem_status = {
+        local_rec_end, local_rec_sname, local_rec_name, local_rec_begin, local_rec_trunc = get_local_recording_info(session)
+        local_blink = ""
+        if local_rec_end:
+            local_right = _format_until_time(local_rec_end)
+            local_color = 0x00FF5555
+            local_trunc_state = local_rec_trunc or get_truncated_instant_rec_state(None, local_rec_end)
+            if local_trunc_state == "INFINITE":
+                local_blink = ("INF", "unvollständig!")
+            elif local_trunc_state == "NORMAL":
+                local_blink = " (unvollständig!)"
+            local_status = {
                 "mode": "REC",
-                "sname": rem_rec_sname,
-                "ename": rem_rec_name,
-                "begin": rem_rec_begin,
-                "raw_sref": rem_rec_sref,
-                "truncated_infinite": (rem_trunc_state == "INFINITE"),
+                "sname": local_rec_sname,
+                "ename": local_rec_name,
+                "begin": local_rec_begin,
+                "truncated_infinite": (local_trunc_state == "INFINITE"),
             }
         else:
-            rem_next, rem_next_sname, rem_next_name = get_remote_next_timer_info(b)
-            rem_right = _format_plan_in_minutes(rem_next) if rem_next else ""
-            rem_color = 0x00FFDD33 if rem_right else None
-            if rem_right:
-                rem_status = {"mode": "WAIT", "sname": rem_next_sname, "ename": rem_next_name}
+            local_next, local_next_sname, local_next_name = get_local_next_timer_info(session)
+            local_right = _format_plan_in_minutes(local_next) if local_next else ""
+            local_color = 0x00FFDD33 if local_right else None
+            if local_right:
+                local_status = {"mode": "WAIT", "sname": local_next_sname, "ename": local_next_name}
             else:
-                rem_status = {"mode": "PLAY_REMOTE", "box": b}
+                p_kind, p_sname, p_ename = get_local_current_play(session)
+                local_status = {"mode": "PLAY_LOCAL", "kind": p_kind, "sname": p_sname, "ename": p_ename}
         items.append(
             (
-                "%s [%s] (%s)" % (b["name"], b["tag"], b["ip"]),
-                rem_right,
-                rem_color,
-                ("BOX", b),
-                rem_blink,
-                rem_status,
+                "(%s) Dieser Receiver" % get_local_tag(),
+                local_right,
+                local_color,
+                ("LOCAL", None),
+                local_blink,
+                local_status,
             )
         )
 
-    if not active_boxes:
-        items.append(
-            (
-                ">>> Entfernte Receiver einrichten... <<<",
-                "",
-                0x00FFCC33,
-                ("SETUP", None),
-                "",
-                {"mode": "NONE"},
+        active_boxes = get_active_boxes()
+        for b in active_boxes:
+            rem_rec_end, rem_rec_sname, rem_rec_name, rem_rec_begin, rem_rec_sref, rem_rec_trunc = get_remote_recording_info(b)
+            rem_blink = ""
+            if rem_rec_end:
+                rem_right = _format_until_time(rem_rec_end)
+                rem_color = 0x00FF5555
+                rem_trunc_state = rem_rec_trunc or get_truncated_instant_rec_state(b, rem_rec_end)
+                if rem_trunc_state == "INFINITE":
+                    rem_blink = ("INF", "unvollständig!")
+                elif rem_trunc_state == "NORMAL":
+                    rem_blink = " (unvollständig!)"
+                rem_status = {
+                    "mode": "REC",
+                    "sname": rem_rec_sname,
+                    "ename": rem_rec_name,
+                    "begin": rem_rec_begin,
+                    "raw_sref": rem_rec_sref,
+                    "truncated_infinite": (rem_trunc_state == "INFINITE"),
+                }
+            else:
+                rem_next, rem_next_sname, rem_next_name = get_remote_next_timer_info(b)
+                rem_right = _format_plan_in_minutes(rem_next) if rem_next else ""
+                rem_color = 0x00FFDD33 if rem_right else None
+                if rem_right:
+                    rem_status = {"mode": "WAIT", "sname": rem_next_sname, "ename": rem_next_name}
+                else:
+                    rem_status = {"mode": "PLAY_REMOTE", "box": b}
+            items.append(
+                (
+                    "%s [%s] (%s)" % (b["name"], b["tag"], b["ip"]),
+                    rem_right,
+                    rem_color,
+                    ("BOX", b),
+                    rem_blink,
+                    rem_status,
+                )
             )
-        )
 
-    footer_info = ""
-    if has_threatened_future_timer(session, raw_begin, raw_end, active_boxes, target_sref=sref):
-        now_ts = int(time.time())
-        if raw_begin <= now_ts < raw_end:
-            dur_mins = max(1, (raw_end - now_ts + 59) // 60)
-        else:
-            dur_mins = max(1, (raw_end - raw_begin + 59) // 60)
-        footer_info = "Geplante Aufnahmedauer: %d Min." % dur_mins
+        if not active_boxes:
+            items.append(
+                (
+                    ">>> Entfernte Receiver einrichten... <<<",
+                    "",
+                    0x00FFCC33,
+                    ("SETUP", None),
+                    "",
+                    {"mode": "NONE"},
+                )
+            )
+
+        footer_info = ""
+        if has_threatened_future_timer(session, raw_begin, raw_end, active_boxes, target_sref=sref):
+            now_ts = int(time.time())
+            if raw_begin <= now_ts < raw_end:
+                dur_mins = max(1, (raw_end - now_ts + 59) // 60)
+            else:
+                dur_mins = max(1, (raw_end - raw_begin + 59) // 60)
+            footer_info = "Geplante Aufnahmedauer: %d Min." % dur_mins
+        return existing_timers, cancel_timers, items, footer_info
 
     title = "Aufnehmen mit: %s" % timer_data["name"]
-    session.openWithCallback(
-        lambda choice: on_box_selected(
-            session,
-            choice,
-            timer_data,
-            local_callback=local_callback,
-            on_changed_callback=on_changed_callback,
-            existing_timers=existing_timers,
-        ),
-        BoxSelectorScreen,
-        title,
-        items,
-        cancel_timers=cancel_timers,
-        footer_info=footer_info,
+    active_remote_boxes = get_active_boxes()
+    existing_timers_ref = []
+    live_refresh_ctx = (
+        {
+            "lock": threading.Lock(),
+            "boxes": list(active_remote_boxes),
+            "pending": 0,
+            "dirty": False,
+            "started": False,
+            "reopens": 0,
+            "existing_timers_ref": existing_timers_ref,
+        }
+        if active_remote_boxes
+        else None
     )
+
+    def _open_selector_screen(initial_idx=0, initial_focus_cancel=False):
+        ex_t, c_timers, b_items, f_info = _build_selector_state()
+        existing_timers_ref[:] = ex_t
+
+        def _on_selector_closed(choice):
+            if (
+                isinstance(choice, tuple)
+                and len(choice) == 2
+                and choice[0] == "__REOPEN_REFRESH__"
+            ):
+                re_idx, re_focus = choice[1]
+                _open_selector_screen(
+                    initial_idx=re_idx,
+                    initial_focus_cancel=re_focus,
+                )
+                return
+            on_box_selected(
+                session,
+                choice,
+                timer_data,
+                local_callback=local_callback,
+                on_changed_callback=on_changed_callback,
+                existing_timers=list(existing_timers_ref),
+            )
+
+        session.openWithCallback(
+            _on_selector_closed,
+            BoxSelectorScreen,
+            title,
+            b_items,
+            cancel_timers=c_timers,
+            footer_info=f_info,
+            live_refresh_cb=_build_selector_state,
+            live_refresh_ctx=live_refresh_ctx,
+            initial_idx=initial_idx,
+            initial_focus_cancel=initial_focus_cancel,
+        )
+
+    _open_selector_screen()
 
 
 # --- Souhrnny prehled, zastaveni, zmena konce a mazani casovacu i nahravek ---
@@ -5653,6 +6010,10 @@ def open_combined_timers(session, **kwargs):
         def _fetch_one_box(b):
             try:
                 b_timers = fetch_remote_timers(b, timeout=2)
+                # Okamzita aktualizace cache pro EPG a okno Cim nahrat
+                _update_remote_timer_cache_for_box(
+                    b, _cache_items_from_remote_timers(b, b_timers)
+                )
                 keep = []
                 expired = []
                 for t in b_timers:
