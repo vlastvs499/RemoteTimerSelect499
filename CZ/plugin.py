@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.3.10 cz
+# Remote Timer Select - ver.4.0 cz
 import base64
 import calendar
 from datetime import datetime
@@ -28,6 +28,7 @@ from enigma import (
 )
 from Components.ActionMap import ActionMap
 from Components.ConfigList import ConfigListScreen
+from Components.Label import Label
 from Components.MenuList import MenuList
 from Components.MultiContent import MultiContentEntryText
 from Components.Sources.StaticText import StaticText
@@ -50,7 +51,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "3.10"
+PLUGIN_VERSION = "4.0"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -79,7 +80,6 @@ _ACTIVE_POLL_TIMERS = []
 REMOTE_TIMER_CACHE = []
 REMOTE_LOCATIONS_CACHE = {}
 _TRUNCATED_INSTANT_RECS = {}
-_TEXT_WIDTH_CACHE = {}
 
 
 def init_plugin_config():
@@ -565,6 +565,7 @@ class BoxSelectorScreen(Screen):
         self._play_dirty = False
         self._rec_status_alt = False
         self._rec_status_timer = None
+        self._width_cache = {}
 
         desktop_w = 1920
         desktop_h = 1080
@@ -732,6 +733,10 @@ class BoxSelectorScreen(Screen):
                 pad_x + 10, status_y, self.list_w - 20, status_h, status_font,
                 pad_x + 10, status_y, self.list_w - 20, status_h, status_font,
                 pad_x + 10, status_y, self.list_w - 20, status_h, status_font,
+            )
+            + (
+                '<widget name="measure_lbl" position="0,0" size="1100,%d" font="Regular;%d" transparent="1" noWrap="1" />'
+                % (item_h, font_sz)
             ),
         )
 
@@ -744,6 +749,7 @@ class BoxSelectorScreen(Screen):
         self["status_yellow"] = StaticText("")
         self["status_white"] = StaticText("")
         self["status_gray"] = StaticText("")
+        self["measure_lbl"] = Label("")
         if self.footer_info:
             self["footer_text"] = StaticText(self.footer_info)
 
@@ -813,7 +819,35 @@ class BoxSelectorScreen(Screen):
         self.onClose.append(self._stop_blink_timer)
         self.onClose.append(self._stop_play_poll_timer)
         self.onClose.append(self._stop_rec_status_timer)
+        self.onLayoutFinish.append(self._hide_measure_lbl)
         self.onLayoutFinish.append(self._update_focus)
+
+    def _hide_measure_lbl(self):
+        try:
+            self["measure_lbl"].hide()
+        except Exception:
+            pass
+
+    def _measure_text(self, text, fallback_w):
+        key = str(text)
+        cached = self._width_cache.get(key)
+        if cached is not None:
+            return cached
+        width = int(fallback_w)
+        try:
+            lbl = self["measure_lbl"]
+            if lbl is not None and lbl.instance is not None:
+                lbl.instance.setNoWrap(1)
+                lbl.setText(key)
+                sz = lbl.instance.calculateSize()
+                lbl.setText("")
+                w = int(sz.width())
+                if w > 0:
+                    width = w
+        except Exception:
+            pass
+        self._width_cache[key] = width
+        return width
 
     def _toggle_blink(self):
         try:
@@ -1025,57 +1059,75 @@ class BoxSelectorScreen(Screen):
         disp_right = col_prefix + right_txt if (col_prefix and right_txt) else right_txt
         left_w = (self.list_w - self.right_w - 20) if right_txt else (self.list_w - 20)
 
-        # Pevna sirka zavorek pro zkracene nekonecne nahravani se symbolem nekonecna uprostred
+        # Zkracene nekonecne nahravani: v zakladni fazi bez mezer, v druhe fazi pevne zavorky s nekonecnem
         if alt_badge:
-            space_w = 12 if self.is_fhd else 8
-            pad_w = 6 if self.is_fhd else 4
-            fb_base = int(len(left_txt) * (self.font_sz * 0.56))
-            fb_badge = 188 if self.is_fhd else 130
-            base_w = _measure_text_width(left_txt, self.font_sz, self.item_h, fb_base)
-            badge_w = _measure_text_width("(%s)" % alt_badge, self.font_sz, self.item_h, fb_badge) + pad_w
-            if base_w + space_w + badge_w > left_w:
-                base_w = max(40, left_w - badge_w - space_w)
-            badge_x = 10 + base_w + space_w
-            inner_txt = "\u221e" if blink_hide else alt_badge
-            res = [
-                (left_txt, payload),
-                MultiContentEntryText(
-                    pos=(10, 0),
-                    size=(base_w, self.item_h),
-                    font=0,
-                    flags=flags_l,
-                    text=disp_left,
-                    color=color,
-                    color_sel=color,
-                ),
-                MultiContentEntryText(
-                    pos=(badge_x, 0),
-                    size=(badge_w, self.item_h),
-                    font=0,
-                    flags=flags_l,
-                    text=col_prefix + "(" if col_prefix else "(",
-                    color=color,
-                    color_sel=color,
-                ),
-                MultiContentEntryText(
-                    pos=(badge_x, 0),
-                    size=(badge_w, self.item_h),
-                    font=0,
-                    flags=flags_c,
-                    text=col_prefix + inner_txt if col_prefix else inner_txt,
-                    color=color,
-                    color_sel=color,
-                ),
-                MultiContentEntryText(
-                    pos=(badge_x, 0),
-                    size=(badge_w, self.item_h),
-                    font=0,
-                    flags=flags_r,
-                    text=col_prefix + ")" if col_prefix else ")",
-                    color=color,
-                    color_sel=color,
-                ),
-            ]
+            if not blink_hide:
+                full_txt = "%s (%s)" % (left_txt, alt_badge)
+                disp_full = col_prefix + full_txt if col_prefix else full_txt
+                res = [
+                    (left_txt, payload),
+                    MultiContentEntryText(
+                        pos=(10, 0),
+                        size=(left_w, self.item_h),
+                        font=0,
+                        flags=flags_l,
+                        text=disp_full,
+                        color=color,
+                        color_sel=color,
+                    ),
+                ]
+            else:
+                fb_open = 10 if self.is_fhd else 7
+                fb_base = int(len(left_txt) * (self.font_sz * 0.43))
+                fb_space = int(self.font_sz * 0.25)
+                fb_badge = 150 if self.is_fhd else 105
+                w_open = self._measure_text("(", fb_open)
+                w_pre_open = self._measure_text("%s (" % left_txt, fb_base + fb_space + w_open)
+                w_full = self._measure_text("%s (%s)" % (left_txt, alt_badge), fb_base + fb_space + fb_badge)
+                offset_open = max(20, w_pre_open - w_open)
+                badge_w = max(w_open * 3, (w_full - offset_open) + (2 if self.is_fhd else 1))
+                if offset_open + badge_w > left_w:
+                    offset_open = max(40, left_w - badge_w)
+                badge_x = 10 + offset_open
+                res = [
+                    (left_txt, payload),
+                    MultiContentEntryText(
+                        pos=(10, 0),
+                        size=(max(40, offset_open), self.item_h),
+                        font=0,
+                        flags=flags_l,
+                        text=disp_left,
+                        color=color,
+                        color_sel=color,
+                    ),
+                    MultiContentEntryText(
+                        pos=(badge_x, 0),
+                        size=(badge_w, self.item_h),
+                        font=0,
+                        flags=flags_l,
+                        text=col_prefix + "(" if col_prefix else "(",
+                        color=color,
+                        color_sel=color,
+                    ),
+                    MultiContentEntryText(
+                        pos=(badge_x, 0),
+                        size=(badge_w, self.item_h),
+                        font=0,
+                        flags=flags_c,
+                        text=col_prefix + "\u221e" if col_prefix else "\u221e",
+                        color=color,
+                        color_sel=color,
+                    ),
+                    MultiContentEntryText(
+                        pos=(badge_x, 0),
+                        size=(badge_w, self.item_h),
+                        font=0,
+                        flags=flags_r,
+                        text=col_prefix + ")" if col_prefix else ")",
+                        color=color,
+                        color_sel=color,
+                    ),
+                ]
             if right_txt:
                 res.append(
                     MultiContentEntryText(
@@ -1306,29 +1358,7 @@ def _build_banner_entry(payload, text, is_fhd, item_h, color=0x00FFCC33):
     ]
 
 
-def _measure_text_width(text, font_sz, item_h, fallback_w):
-    key = (str(text), int(font_sz))
-    cached = _TEXT_WIDTH_CACHE.get(key)
-    if cached is not None:
-        return cached
-    width = int(fallback_w)
-    try:
-        from enigma import eRect, eTextPara
-
-        para = eTextPara(eRect(0, 0, 1000, max(10, int(item_h))))
-        para.setFont(gFont("Regular", int(font_sz)))
-        para.renderString(str(text))
-        bbox = para.getBoundBox()
-        w = int(bbox.width()) + max(0, int(bbox.left()))
-        if w > 0:
-            width = w
-    except Exception:
-        pass
-    _TEXT_WIDTH_CACHE[key] = width
-    return width
-
-
-def _build_timer_entry(timer_item, is_fhd, item_h, blink_hide=False):
+def _build_timer_entry(timer_item, is_fhd, item_h, blink_hide=False, measure_fn=None):
     flags = RT_HALIGN_LEFT | RT_VALIGN_CENTER
     time_txt = timer_item["time_txt"]
     is_inf = _is_infinite_recording(timer_item)
@@ -1356,14 +1386,12 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_hide=False):
         col3_x, col3_w = 430, 110
         col4_x, col4_w = 545, 640
 
-    # Pro nekonecne nahravani drzi zavorky pevnou sirku podle slova stavu a znak se centruje
-    if is_inf and timer_item.get("state_txt"):
-        font_sz = int(TIMER_LIST_FONT_FHD if is_fhd else TIMER_LIST_FONT_HD)
-        fallback_w = 205 if is_fhd else 148
-        pad_w = 6 if is_fhd else 4
+    # Pro nekonecne nahravani: v zakladni fazi bez mezer, pri nekonecnu pevne zavorky podle slova stavu
+    if is_inf and blink_hide and timer_item.get("state_txt"):
+        fallback_w = 176 if is_fhd else 126
         full_label = "[%s]" % timer_item["state_txt"]
-        box_w = min(col2_w, _measure_text_width(full_label, font_sz, item_h, fallback_w) + pad_w)
-        inner_txt = "∞" if blink_hide else timer_item["state_txt"]
+        measured_w = measure_fn(full_label, fallback_w) if callable(measure_fn) else fallback_w
+        box_w = min(col2_w, measured_w + (2 if is_fhd else 1))
         state_entries = [
             MultiContentEntryText(
                 pos=(col2_x, 0),
@@ -1378,7 +1406,7 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_hide=False):
                 size=(box_w, item_h),
                 font=0,
                 flags=RT_HALIGN_CENTER | RT_VALIGN_CENTER,
-                text=inner_txt,
+                text="∞",
                 color=st_color,
             ),
             MultiContentEntryText(
@@ -1440,6 +1468,7 @@ class CombinedTimersScreen(Screen):
         self.rows_spec = rows_spec
         self._blink_hidden = False
         self._blink_timer = None
+        self._width_cache = {}
 
         desktop_w = 1920
         try:
@@ -1465,8 +1494,9 @@ class CombinedTimersScreen(Screen):
                 '<widget source="hint_blue" render="Label" position="840,922" size="105,38" font="Regular;26" foregroundColor="#0055aaff" noWrap="1" />'
                 '<widget source="hint_rest" render="Label" position="945,922" size="725,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
                 '<widget source="ver_lbl" render="Label" position="1675,926" size="120,32" font="Regular;20" foregroundColor="#00666666" halign="right" noWrap="1" />'
+                '<widget name="measure_lbl" position="0,0" size="800,%d" font="Regular;%d" transparent="1" noWrap="1" />'
                 "</screen>"
-            ) % (rows_h, font_sz, item_h)
+            ) % (rows_h, font_sz, item_h, item_h, font_sz)
         else:
             font_sz = int(TIMER_LIST_FONT_HD)
             item_h = int(font_sz * 1.40)
@@ -1483,8 +1513,9 @@ class CombinedTimersScreen(Screen):
                 '<widget source="hint_blue" render="Label" position="592,606" size="76,32" font="Regular;18" foregroundColor="#0055aaff" noWrap="1" />'
                 '<widget source="hint_rest" render="Label" position="668,606" size="445,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
                 '<widget source="ver_lbl" render="Label" position="1115,609" size="90,26" font="Regular;15" foregroundColor="#00666666" halign="right" noWrap="1" />'
+                '<widget name="measure_lbl" position="0,0" size="600,%d" font="Regular;%d" transparent="1" noWrap="1" />'
                 "</screen>"
-            ) % (rows_h, font_sz, item_h)
+            ) % (rows_h, font_sz, item_h, item_h, font_sz)
 
         self.item_h = item_h
         mc_entries = self._build_entries(blink_hide=False)
@@ -1498,6 +1529,7 @@ class CombinedTimersScreen(Screen):
         self["hint_blue"] = StaticText("MODRÁ")
         self["hint_rest"] = StaticText("= Změna konce REC  |  EXIT = zavřít")
         self["ver_lbl"] = StaticText("ver.%s" % PLUGIN_VERSION)
+        self["measure_lbl"] = Label("")
         self["list"] = MenuList(
             mc_entries,
             enableWrapAround=True,
@@ -1533,6 +1565,34 @@ class CombinedTimersScreen(Screen):
                 self._blink_timer = None
 
         self.onClose.append(self._stop_blink_timer)
+        self.onLayoutFinish.append(self._hide_measure_lbl)
+
+    def _hide_measure_lbl(self):
+        try:
+            self["measure_lbl"].hide()
+        except Exception:
+            pass
+
+    def _measure_text(self, text, fallback_w):
+        key = str(text)
+        cached = self._width_cache.get(key)
+        if cached is not None:
+            return cached
+        width = int(fallback_w)
+        try:
+            lbl = self["measure_lbl"]
+            if lbl is not None and lbl.instance is not None:
+                lbl.instance.setNoWrap(1)
+                lbl.setText(key)
+                sz = lbl.instance.calculateSize()
+                lbl.setText("")
+                w = int(sz.width())
+                if w > 0:
+                    width = w
+        except Exception:
+            pass
+        self._width_cache[key] = width
+        return width
 
     def _build_entries(self, blink_hide=False):
         mc_entries = []
@@ -1540,7 +1600,11 @@ class CombinedTimersScreen(Screen):
             if row_type == "TIMER":
                 mc_entries.append(
                     _build_timer_entry(
-                        payload, self.is_fhd, self.item_h, blink_hide=blink_hide
+                        payload,
+                        self.is_fhd,
+                        self.item_h,
+                        blink_hide=blink_hide,
+                        measure_fn=self._measure_text,
                     )
                 )
             else:
