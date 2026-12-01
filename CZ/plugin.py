@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.0 cz
+# Remote Timer Select - ver.4.1 cz
 import base64
 import calendar
 from datetime import datetime
@@ -51,7 +51,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.0"
+PLUGIN_VERSION = "4.1"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -303,22 +303,27 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 "Dočasně vypne zásahy pluginu do EPG, tlačítka REC a hlavní nabídky (naplánované časovače zůstanou zachovány).",
             ),
             (
-                getConfigListEntry("Označení tohoto přijímače (max. 2 znaky)", cfg.local_tag),
-                "Krátká značka (max. 2 znaky) v EPG a přehledu časovačů pro tento lokální přijímač (výchozí: L).",
+                getConfigListEntry("Výběr boxu i tlačítkem REC (doporučeno Ano)", cfg.live_rec_selector),
+                "Při stisku REC při sledování TV otevře výběr přijímače (vypnuto = klasické chování OpenATV).",
             ),
             (
                 getConfigListEntry("Auto-mazání hotových/selhaných (dny)", cfg.auto_cleanup_days),
                 "Po kolika dnech automaticky mazat hotové a selhané časovače (0 = vypnuto).",
             ),
             (
-                getConfigListEntry("Výběr boxu i tlačítkem REC (doporučeno Ano)", cfg.live_rec_selector),
-                "Při stisku REC při sledování TV otevře výběr přijímače (vypnuto = klasické chování OpenATV).",
+                getConfigListEntry("\\c0055dd55" + "Označení tohoto přijímače (max. 2 znaky)", cfg.local_tag),
+                "Krátká značka (max. 2 znaky) v EPG a přehledu časovačů pro tento lokální přijímač (výchozí: L).",
             ),
         ]
 
         for idx in range(1, 5):
             b_cfg = getattr(cfg, "box%d" % idx)
-            b_col = "\\c00ffffff" if (idx % 2 == 1) else "\\c00ffdd33"
+            if idx == 4:
+                b_col = "\\c00ff9922"
+            elif idx % 2 == 1:
+                b_col = "\\c00ffffff"
+            else:
+                b_col = "\\c00ffdd33"
             self.list.append(
                 (
                     getConfigListEntry(b_col + "Box %d - Název přijímače" % idx, b_cfg.name),

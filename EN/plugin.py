@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.0 en
+# Remote Timer Select - ver.4.1 en
 import base64
 import calendar
 from datetime import datetime
@@ -51,7 +51,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.0"
+PLUGIN_VERSION = "4.1"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -303,22 +303,27 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 "Temporarily disables plugin hooks in EPG, REC button, and main menu (scheduled timers remain intact).",
             ),
             (
-                getConfigListEntry("Local receiver tag (max. 2 chars)", cfg.local_tag),
-                "Short tag (max. 2 characters) shown in EPG and timer overview for this local receiver (default: L).",
+                getConfigListEntry("Box selector on REC button (recommended: Yes)", cfg.live_rec_selector),
+                "Opens the receiver selector when pressing REC during Live TV (No = standard OpenATV behavior).",
             ),
             (
                 getConfigListEntry("Auto-delete finished/failed (days)", cfg.auto_cleanup_days),
                 "Number of days after which finished and failed timers are automatically deleted (0 = disabled).",
             ),
             (
-                getConfigListEntry("Box selector on REC button (recommended: Yes)", cfg.live_rec_selector),
-                "Opens the receiver selector when pressing REC during Live TV (No = standard OpenATV behavior).",
+                getConfigListEntry("\\c0055dd55" + "Local receiver tag (max. 2 chars)", cfg.local_tag),
+                "Short tag (max. 2 characters) shown in EPG and timer overview for this local receiver (default: L).",
             ),
         ]
 
         for idx in range(1, 5):
             b_cfg = getattr(cfg, "box%d" % idx)
-            b_col = "\\c00ffffff" if (idx % 2 == 1) else "\\c00ffdd33"
+            if idx == 4:
+                b_col = "\\c00ff9922"
+            elif idx % 2 == 1:
+                b_col = "\\c00ffffff"
+            else:
+                b_col = "\\c00ffdd33"
             self.list.append(
                 (
                     getConfigListEntry(b_col + "Box %d - Receiver name" % idx, b_cfg.name),
