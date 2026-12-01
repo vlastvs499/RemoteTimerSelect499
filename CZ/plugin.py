@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.4 cz
+# Remote Timer Select - ver.4.5 cz
 import base64
 import calendar
 from datetime import datetime
@@ -54,7 +54,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.4"
+PLUGIN_VERSION = "4.5"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -379,14 +379,13 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             )
         )
 
-        # 2 prazdne radky a bila poznamka pod Uninstall plugin
-        for _ in range(2):
-            self.list.append(
-                (
-                    getConfigListEntry(" ", self._spacer_item),
-                    "",
-                )
+        # 1 prazdny radek a bila poznamka pod Uninstall plugin
+        self.list.append(
+            (
+                getConfigListEntry(" ", self._spacer_item),
+                "",
             )
+        )
         self.list.append(
             (
                 getConfigListEntry("\\c00ffffff" + "* V položce označení (značka) použijte co nejkratší", self._spacer_item),
