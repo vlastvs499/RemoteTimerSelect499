@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.6 cz
+# Remote Timer Select - ver.4.7 cz
 import base64
 import calendar
 from datetime import datetime
@@ -54,7 +54,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.6"
+PLUGIN_VERSION = "4.7"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -690,7 +690,7 @@ class BoxSelectorScreen(Screen):
             legend_font = 28
             legend_h = 40
             legend_gap = 20
-            l1_w, l2_w, l3_w = 185, 100, 320
+            l1_w, l2_w, l3_w, l4_w, l5_w = 195, 112, 288, 32, 155
         else:
             font_sz = 25
             item_h = 40
@@ -706,7 +706,7 @@ class BoxSelectorScreen(Screen):
             legend_font = 20
             legend_h = 30
             legend_gap = 14
-            l1_w, l2_w, l3_w = 135, 72, 240
+            l1_w, l2_w, l3_w, l4_w, l5_w = 138, 80, 198, 24, 115
 
         list_h = visible_rows * item_h
         if self.cancel_timers:
@@ -769,6 +769,8 @@ class BoxSelectorScreen(Screen):
         lx1 = pad_x + 10
         lx2 = lx1 + l1_w
         lx3 = lx2 + l2_w
+        lx4 = lx3 + l3_w
+        lx5 = lx4 + l4_w
         blue_sq_sz = 22 if is_fhd else 16
         blue_lbl_w = 210 if is_fhd else 155
         blue_gap = 12 if is_fhd else 8
@@ -779,12 +781,16 @@ class BoxSelectorScreen(Screen):
             '<widget source="legend_ok" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
             '<widget source="legend_green" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#0055ff55" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
             '<widget source="legend_zap" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+            '<widget source="legend_play" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffffff" backgroundColor="#18000000" transparent="1" halign="center" valign="center" noWrap="1" />'
+            '<widget source="legend_stream" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
             '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#002277ff" />'
             '<widget source="legend_blue" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
         ) % (
             lx1, legend_y, l1_w, legend_h, legend_font,
             lx2, legend_y, l2_w, legend_h, legend_font,
             lx3, legend_y, l3_w, legend_h, legend_font,
+            lx4, legend_y, l4_w, legend_h, legend_font,
+            lx5, legend_y, l5_w, legend_h, legend_font,
             bx_sq, by_sq, blue_sq_sz, blue_sq_sz,
             bx_lbl, legend_y, blue_lbl_w, legend_h, legend_font,
         )
@@ -840,6 +846,8 @@ class BoxSelectorScreen(Screen):
         self["legend_ok"] = StaticText("OK = nahrát")
         self["legend_green"] = StaticText("ZELENÉ")
         self["legend_zap"] = StaticText("= pouze přepnout")
+        self["legend_play"] = StaticText("\u25ba")
+        self["legend_stream"] = StaticText("= stream")
         self["legend_blue"] = StaticText("Update plugin")
         self["status_red"] = StaticText("")
         self["status_yellow"] = StaticText("")
@@ -1536,6 +1544,7 @@ class RemoteStreamPlayerScreen(Screen):
                 "MediaPlayerActions",
                 "MoviePlayerActions",
                 "EPGSelectActions",
+                "InfobarInstantRecord",
             ],
             {
                 "ok": self.keyToggleBar,
@@ -1543,6 +1552,9 @@ class RemoteStreamPlayerScreen(Screen):
                 "cancel": self.keyExit,
                 "stop": self.keyExit,
                 "leavePlayer": self.keyExit,
+                "instantRecord": self.keyRecord,
+                "timerAdd": self.keyRecord,
+                "record": self.keyRecord,
             },
             -2,
         )
@@ -1623,6 +1635,14 @@ class RemoteStreamPlayerScreen(Screen):
                 self.session.nav.playService(self.old_service)
             except Exception:
                 pass
+
+    def keyRecord(self):
+        self.session.open(
+            MessageBox,
+            "Záznam při streamu není možný, zastavte stream (exit) a zadejte záznam.",
+            MessageBox.TYPE_INFO,
+            timeout=5,
+        )
 
     def keyExit(self):
         self._restore_old_service()
