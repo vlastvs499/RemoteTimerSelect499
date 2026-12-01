@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.11 cz
+# Remote Timer Select - ver.4.12 cz
 import base64
 import calendar
 from datetime import datetime
@@ -54,7 +54,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.11"
+PLUGIN_VERSION = "4.12"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -134,6 +134,44 @@ init_plugin_config()
 
 
 TRUNCATED_RECS_FILE = "/etc/enigma2/remotetimer499_trunc.json"
+TRUNC_TAG_INF = "RT499_INF"
+TRUNC_TAG_CUT = "RT499_CUT"
+
+
+def _tags_to_list(tags_val):
+    if not tags_val:
+        return []
+    if isinstance(tags_val, (list, tuple, set)):
+        out = []
+        for item in tags_val:
+            for part in str(item or "").replace(",", " ").split():
+                if part and part not in out:
+                    out.append(part)
+        return out
+    out = []
+    for part in str(tags_val).replace(",", " ").split():
+        if part and part not in out:
+            out.append(part)
+    return out
+
+
+def _extract_trunc_state_from_tags(tags_val):
+    tokens = _tags_to_list(tags_val)
+    if TRUNC_TAG_INF in tokens:
+        return "INFINITE"
+    if TRUNC_TAG_CUT in tokens:
+        return "NORMAL"
+    return None
+
+
+def _strip_trunc_tags(tags_val):
+    return [t for t in _tags_to_list(tags_val) if t not in (TRUNC_TAG_INF, TRUNC_TAG_CUT)]
+
+
+def _trunc_tag_for_timer(is_truncated_instant, was_infinite, justplay):
+    if not is_truncated_instant or justplay:
+        return ""
+    return TRUNC_TAG_INF if was_infinite else TRUNC_TAG_CUT
 
 
 def _box_rec_key(box):
@@ -1244,10 +1282,10 @@ class BoxSelectorScreen(Screen):
                 if is_rec:
                     start_txt = _format_start_time(t.get("begin", 0))
                     t_box = None if t.get("is_local") else t.get("box")
-                    is_trunc_inf = (
-                        get_truncated_instant_rec_state(t_box, t.get("end", 0))
-                        == "INFINITE"
+                    t_trunc = t.get("trunc_state") or get_truncated_instant_rec_state(
+                        t_box, t.get("end", 0)
                     )
+                    is_trunc_inf = t_trunc == "INFINITE"
                     phases = [("red", ("REC: %s" % detail) if detail else "REC")]
                     if start_txt:
                         phases.append(("red", "Zahájeno: %s" % start_txt))
@@ -1850,6 +1888,9 @@ def _get_truncated_recording_state(timer_item):
         return None
     if timer_item.get("state") != "2":
         return None
+    tag_state = timer_item.get("trunc_state")
+    if tag_state in ("INFINITE", "NORMAL"):
+        return tag_state
     t_box = None if timer_item.get("is_local") else timer_item.get("box")
     return get_truncated_instant_rec_state(t_box, timer_item.get("end", 0))
 
@@ -2761,6 +2802,8 @@ def _sync_timer_cache_worker():
                 eit_str = _xml_text(item, "e2eit", "0")
                 begin_str = _xml_text(item, "e2timebegin", "0")
                 end_str = _xml_text(item, "e2timeend", "0")
+                tags_str = _xml_text(item, "e2tags", "")
+                trunc_state = _extract_trunc_state_from_tags(tags_str)
                 try:
                     b_ts = int(float(begin_str))
                     e_ts = int(float(end_str))
@@ -2777,6 +2820,8 @@ def _sync_timer_cache_worker():
                             "begin": b_ts,
                             "end": e_ts,
                             "name": name,
+                            "tags": tags_str,
+                            "trunc_state": trunc_state,
                         }
                     )
                 except Exception:
@@ -2837,6 +2882,7 @@ def get_local_recording_info(session):
     best_sname = ""
     best_name = ""
     best_begin = 0
+    best_trunc = None
     try:
         rec_timer = getattr(session.nav, "RecordTimer", None)
         if rec_timer is not None:
@@ -2849,16 +2895,18 @@ def get_local_recording_info(session):
                     if t_end > now_ts:
                         t_sname = _get_service_name_safe(getattr(t, "service_ref", None))
                         t_name = str(getattr(t, "name", "") or "").strip()
+                        t_trunc = _extract_trunc_state_from_tags(getattr(t, "tags", None))
                         if t_begin > 0 and (t_end - t_begin) >= 82800:
-                            return -1, t_sname, t_name, t_begin
+                            return -1, t_sname, t_name, t_begin, None
                         if t_end > max_end:
                             max_end = t_end
                             best_sname = t_sname
                             best_name = t_name
                             best_begin = t_begin
+                            best_trunc = t_trunc
     except Exception:
         pass
-    return max_end, best_sname, best_name, best_begin
+    return max_end, best_sname, best_name, best_begin, best_trunc
 
 
 def get_local_recording_end_ts(session):
@@ -2900,6 +2948,7 @@ def get_remote_recording_info(box):
     best_name = ""
     best_begin = 0
     best_sref = ""
+    best_trunc = None
     with _CACHE_LOCK:
         snapshot = list(REMOTE_TIMER_CACHE)
 
@@ -2915,15 +2964,17 @@ def get_remote_recording_info(box):
             t_name = str(t.get("name", "") or "").strip()
             t_begin = int(t.get("begin", 0))
             t_sref = str(t.get("raw_sref", "") or "")
+            t_trunc = t.get("trunc_state")
             if t_begin > 0 and (t["end"] - t_begin) >= 82800:
-                return -1, t_sname, t_name, t_begin, t_sref
+                return -1, t_sname, t_name, t_begin, t_sref, None
             if t["end"] > max_end:
                 max_end = t["end"]
                 best_sname = t_sname
                 best_name = t_name
                 best_begin = t_begin
                 best_sref = t_sref
-    return max_end, best_sname, best_name, best_begin, best_sref
+                best_trunc = t_trunc
+    return max_end, best_sname, best_name, best_begin, best_sref, best_trunc
 
 
 def get_remote_recording_end_ts(box):
@@ -3237,6 +3288,7 @@ def find_matching_timers_for_event(session, service, event):
                             "begin": t_begin,
                             "end": t_end,
                             "name": str(getattr(t, "name", "Bez názvu") or "Bez názvu"),
+                            "trunc_state": _extract_trunc_state_from_tags(getattr(t, "tags", None)),
                         }
                     )
     except Exception:
@@ -3269,6 +3321,7 @@ def find_matching_timers_for_event(session, service, event):
                     "begin": t["begin"],
                     "end": t["end"],
                     "name": t.get("name", "Bez názvu"),
+                    "trunc_state": t.get("trunc_state"),
                 }
             )
 
@@ -3307,6 +3360,7 @@ def find_all_active_recording_timers(session):
                                 "begin": t_begin,
                                 "end": t_end,
                                 "name": str(getattr(t, "name", "Bez názvu") or "Bez názvu"),
+                                "trunc_state": _extract_trunc_state_from_tags(getattr(t, "tags", None)),
                             }
                         )
     except Exception:
@@ -3333,6 +3387,7 @@ def find_all_active_recording_timers(session):
                     "begin": t["begin"],
                     "end": t["end"],
                     "name": t.get("name", "Bez názvu"),
+                    "trunc_state": t.get("trunc_state"),
                 }
             )
 
@@ -3376,6 +3431,8 @@ def add_local_timer(
 
         after_ev = 0 if justplay else getattr(AFTEREVENT, "AUTO", 3)
         local_dir = None if justplay else (selected_dirname if selected_dirname else None)
+        trunc_tag = _trunc_tag_for_timer(is_truncated_instant, was_infinite, justplay)
+        local_tags = [trunc_tag] if trunc_tag else []
 
         entry = RecordTimerEntry(
             ServiceReference(timer_data["sref"]),
@@ -3388,6 +3445,7 @@ def add_local_timer(
             justplay=bool(justplay),
             afterEvent=after_ev,
             dirname=local_dir,
+            tags=local_tags,
         )
 
         rec_timer = getattr(session.nav, "RecordTimer", None)
@@ -3543,6 +3601,9 @@ def send_timer_http(
                 "afterevent": "0" if justplay else "3",
             }
 
+            trunc_tag = _trunc_tag_for_timer(is_truncated_instant, was_infinite, justplay)
+            if trunc_tag:
+                params["tags"] = trunc_tag
             if remote_dir:
                 params["dirname"] = remote_dir
 
@@ -3574,6 +3635,8 @@ def send_timer_http(
                             "begin": int(begin),
                             "end": int(end),
                             "name": timer_data["name"],
+                            "tags": trunc_tag,
+                            "trunc_state": _extract_trunc_state_from_tags(trunc_tag),
                         }
                     )
                 try:
@@ -4567,12 +4630,12 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
     # Polozky: (levy_text, pravy_text, barva, payload, blikajici_dodatek, status_spec)
     items = []
 
-    local_rec_end, local_rec_sname, local_rec_name, local_rec_begin = get_local_recording_info(session)
+    local_rec_end, local_rec_sname, local_rec_name, local_rec_begin, local_rec_trunc = get_local_recording_info(session)
     local_blink = ""
     if local_rec_end:
         local_right = _format_until_time(local_rec_end)
         local_color = 0x00FF5555
-        local_trunc_state = get_truncated_instant_rec_state(None, local_rec_end)
+        local_trunc_state = local_rec_trunc or get_truncated_instant_rec_state(None, local_rec_end)
         if local_trunc_state == "INFINITE":
             local_blink = ("INF", "neúplné!")
         elif local_trunc_state == "NORMAL":
@@ -4606,12 +4669,12 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
 
     active_boxes = get_active_boxes()
     for b in active_boxes:
-        rem_rec_end, rem_rec_sname, rem_rec_name, rem_rec_begin, rem_rec_sref = get_remote_recording_info(b)
+        rem_rec_end, rem_rec_sname, rem_rec_name, rem_rec_begin, rem_rec_sref, rem_rec_trunc = get_remote_recording_info(b)
         rem_blink = ""
         if rem_rec_end:
             rem_right = _format_until_time(rem_rec_end)
             rem_color = 0x00FF5555
-            rem_trunc_state = get_truncated_instant_rec_state(b, rem_rec_end)
+            rem_trunc_state = rem_rec_trunc or get_truncated_instant_rec_state(b, rem_rec_end)
             if rem_trunc_state == "INFINITE":
                 rem_blink = ("INF", "neúplné!")
             elif rem_trunc_state == "NORMAL":
@@ -4747,6 +4810,10 @@ def fetch_local_timers(session):
                 sname = "Neznámý kanál"
             sref_str = get_sref_string(sref_obj)
 
+            raw_tags = getattr(t, "tags", None)
+            tags_str = " ".join(_tags_to_list(raw_tags))
+            trunc_state = _extract_trunc_state_from_tags(raw_tags)
+
             time_txt = _format_time_range(begin_ts, end_ts)
             state_txt = _format_timer_state(state_str, disabled_str, end_ts, now_ts)
 
@@ -4768,6 +4835,8 @@ def fetch_local_timers(session):
                     "state_txt": state_txt,
                     "disabled": disabled_str,
                     "time_txt": time_txt,
+                    "tags": tags_str,
+                    "trunc_state": trunc_state,
                 }
             )
         except Exception:
@@ -4798,6 +4867,8 @@ def fetch_remote_timers(box, timeout=4):
         end_str = _xml_text(item, "e2timeend", "0")
         state_str = _xml_text(item, "e2state", "0")
         disabled_str = _xml_text(item, "e2disabled", "0")
+        tags_str = _xml_text(item, "e2tags", "")
+        trunc_state = _extract_trunc_state_from_tags(tags_str)
 
         try:
             begin_ts = int(float(begin_str))
@@ -4831,6 +4902,8 @@ def fetch_remote_timers(box, timeout=4):
                 "state_txt": state_txt,
                 "disabled": disabled_str,
                 "time_txt": time_txt,
+                "tags": tags_str,
+                "trunc_state": trunc_state,
             }
         )
 
@@ -4839,6 +4912,7 @@ def fetch_remote_timers(box, timeout=4):
 
 def _change_remote_timer_end_raw(box, timer_item, new_end_ts):
     url_base = "http://%s:%d/web/timerchange?" % (box["ip"], box["port"])
+    clean_tags = " ".join(_strip_trunc_tags(timer_item.get("tags", "")))
     params = {
         "sRef": timer_item["sref"],
         "begin": str(timer_item["begin"]),
@@ -4851,6 +4925,7 @@ def _change_remote_timer_end_raw(box, timer_item, new_end_ts):
         "disabled": "0",
         "justplay": "0",
         "afterevent": "3",
+        "tags": clean_tags,
         "deleteOldOnSave": "1",
     }
     url = url_base + urllib.parse.urlencode(params)
@@ -4872,6 +4947,8 @@ def _change_local_timer_end_raw(session, timer_item, new_end_ts):
         return False, "Lokální časovač nenalezen"
     try:
         t_obj.end = int(new_end_ts)
+        if hasattr(t_obj, "tags") and t_obj.tags:
+            t_obj.tags = _strip_trunc_tags(t_obj.tags)
         rec_timer.timeChanged(t_obj)
         clear_truncated_instant_rec(None, timer_item.get("end"))
         return True, "Konec upraven"
