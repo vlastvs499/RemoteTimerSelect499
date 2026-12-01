@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.5 cz
+# Remote Timer Select - ver.4.6 cz
 import base64
 import calendar
 from datetime import datetime
@@ -54,7 +54,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.5"
+PLUGIN_VERSION = "4.6"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -868,7 +868,13 @@ class BoxSelectorScreen(Screen):
 
         # Vyssi priorita (-2) pro smerove sipky, aby ridily oba seznamy bez preskakovani
         self["actions"] = ActionMap(
-            ["OkCancelActions", "DirectionActions", "ColorActions"],
+            [
+                "OkCancelActions",
+                "DirectionActions",
+                "ColorActions",
+                "MediaPlayerActions",
+                "InfobarSeekActions",
+            ],
             {
                 "ok": self.keyOk,
                 "green": self.keyGreen,
@@ -878,6 +884,9 @@ class BoxSelectorScreen(Screen):
                 "right": self.keyRight,
                 "up": self.keyUp,
                 "down": self.keyDown,
+                "play": self.keyPlay,
+                "playpauseService": self.keyPlay,
+                "unPauseService": self.keyPlay,
             },
             -2,
         )
@@ -1410,11 +1419,214 @@ class BoxSelectorScreen(Screen):
         elif action == "BOX":
             self.close((left_txt, ("ZAP_BOX", payload)))
 
+    def keyPlay(self):
+        if self.focus_cancel and self.cancel_timers:
+            t = self.cancel_timers[self.cancel_idx]
+            if not t.get("is_local") and t.get("box"):
+                now_ts = int(time.time())
+                is_rec = (t.get("state") == "2") or (
+                    int(t.get("begin") or 0) <= now_ts < int(t.get("end") or 0)
+                )
+                if is_rec and t.get("sref"):
+                    spec = {
+                        "mode": "REC",
+                        "sname": t.get("sname", ""),
+                        "ename": t.get("name", ""),
+                        "raw_sref": t.get("sref", ""),
+                    }
+                    self.close(("Stream", ("STREAM_BOX", (t["box"], spec))))
+            return
+        cur = self["list"].getCurrent()
+        if not cur:
+            return
+        left_txt, (action, payload) = cur[0]
+        if action == "BOX" and payload:
+            idx = self["list"].getSelectedIndex()
+            spec = (
+                self.base_items[idx][5]
+                if (
+                    idx is not None
+                    and 0 <= idx < len(self.base_items)
+                    and len(self.base_items[idx]) >= 6
+                )
+                else None
+            )
+            self.close((left_txt, ("STREAM_BOX", (payload, spec))))
+        elif action == "LOCAL":
+            self.session.open(
+                MessageBox,
+                "Stream lze spustit jen ze vzdáleného přijímače.",
+                MessageBox.TYPE_INFO,
+                timeout=3,
+            )
+
     def keyBlue(self):
         self.close(("Update plugin", ("UPDATE_PLUGIN", None)))
 
     def keyCancel(self):
         self.close(None)
+
+
+class RemoteStreamPlayerScreen(Screen):
+    def __init__(self, session, stream_url, target_sref, title_txt, is_file_stream=False):
+        Screen.__init__(self, session)
+        self.setTitle("")
+        self.stream_url = str(stream_url or "")
+        self.target_sref = str(target_sref or "")
+        self.title_txt = str(title_txt or "STREAM")
+        self.is_file_stream = bool(is_file_stream)
+        self.old_service = None
+        self._restored = False
+        self._bar_visible = True
+        self._hide_timer = None
+
+        desktop_w = 1920
+        desktop_h = 1080
+        try:
+            sz = getDesktop(0).size()
+            desktop_w = sz.width()
+            desktop_h = sz.height()
+        except Exception:
+            pass
+
+        is_fhd = desktop_w >= 1920
+        if is_fhd:
+            bar_x, bar_y, bar_w, bar_h = 120, max(20, desktop_h - 170), max(600, desktop_w - 240), 120
+            pad_x = 30
+            title_y, title_h, title_font = bar_y + 12, 48, 34
+            hint_y, hint_h, hint_font = bar_y + 68, 38, 26
+        else:
+            bar_x, bar_y, bar_w, bar_h = 70, max(20, desktop_h - 125), max(400, desktop_w - 140), 92
+            pad_x = 20
+            title_y, title_h, title_font = bar_y + 10, 36, 24
+            hint_y, hint_h, hint_font = bar_y + 50, 30, 18
+
+        self.skin = (
+            '<screen name="RemoteStreamPlayerScreen" position="0,0" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#ff000000">'
+            '<widget name="bar_bg" position="%d,%d" size="%d,%d" backgroundColor="#18000000" zPosition="1" />'
+            '<widget name="stream_title" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" zPosition="2" />'
+            '<widget name="stream_hint" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00cccccc" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" zPosition="2" />'
+            "</screen>"
+        ) % (
+            desktop_w,
+            desktop_h,
+            bar_x,
+            bar_y,
+            bar_w,
+            bar_h,
+            bar_x + pad_x,
+            title_y,
+            bar_w - (2 * pad_x),
+            title_h,
+            title_font,
+            bar_x + pad_x,
+            hint_y,
+            bar_w - (2 * pad_x),
+            hint_h,
+            hint_font,
+        )
+
+        self["bar_bg"] = Label("")
+        self["stream_title"] = Label(self.title_txt)
+        self["stream_hint"] = Label("OK / INFO = lišta   |   EXIT / STOP = návrat na TV")
+
+        self["actions"] = ActionMap(
+            [
+                "OkCancelActions",
+                "MediaPlayerActions",
+                "MoviePlayerActions",
+                "EPGSelectActions",
+            ],
+            {
+                "ok": self.keyToggleBar,
+                "info": self.keyToggleBar,
+                "cancel": self.keyExit,
+                "stop": self.keyExit,
+                "leavePlayer": self.keyExit,
+            },
+            -2,
+        )
+
+        self.onFirstExecBegin.append(self._start_stream)
+        self.onClose.append(self._restore_old_service)
+
+    def _stop_hide_timer(self):
+        if self._hide_timer is not None:
+            try:
+                self._hide_timer.stop()
+            except Exception:
+                pass
+            self._hide_timer = None
+
+    def _restart_hide_timer(self):
+        self._stop_hide_timer()
+        try:
+            self._hide_timer = eTimer()
+            self._hide_timer.callback.append(self._hide_bar)
+            self._hide_timer.start(5000, True)
+        except Exception:
+            self._hide_timer = None
+
+    def _show_bar(self):
+        self._bar_visible = True
+        for wname in ("bar_bg", "stream_title", "stream_hint"):
+            try:
+                self[wname].show()
+            except Exception:
+                pass
+        self._restart_hide_timer()
+
+    def _hide_bar(self):
+        self._bar_visible = False
+        self._stop_hide_timer()
+        for wname in ("bar_bg", "stream_title", "stream_hint"):
+            try:
+                self[wname].hide()
+            except Exception:
+                pass
+
+    def keyToggleBar(self):
+        if self._bar_visible:
+            self._hide_bar()
+        else:
+            self._show_bar()
+
+    def _start_stream(self):
+        try:
+            self.old_service = self.session.nav.getCurrentlyPlayingServiceReference()
+        except Exception:
+            self.old_service = None
+        try:
+            self.session.nav.stopService()
+        except Exception:
+            pass
+        try:
+            play_ref = _build_stream_sref(
+                self.stream_url, self.target_sref, is_file_stream=self.is_file_stream
+            )
+            self.session.nav.playService(play_ref)
+        except Exception:
+            pass
+        self._restart_hide_timer()
+
+    def _restore_old_service(self):
+        if self._restored:
+            return
+        self._restored = True
+        self._stop_hide_timer()
+        try:
+            self.session.nav.stopService()
+        except Exception:
+            pass
+        if self.old_service is not None:
+            try:
+                self.session.nav.playService(self.old_service)
+            except Exception:
+                pass
+
+    def keyExit(self):
+        self._restore_old_service()
+        self.close()
 
 
 def _state_color(state_txt):
@@ -2449,6 +2661,7 @@ def get_remote_recording_info(box):
     best_sname = ""
     best_name = ""
     best_begin = 0
+    best_sref = ""
     with _CACHE_LOCK:
         snapshot = list(REMOTE_TIMER_CACHE)
 
@@ -2463,14 +2676,16 @@ def get_remote_recording_info(box):
             t_sname = t.get("sname", "") or _get_service_name_safe(t.get("raw_sref", ""))
             t_name = str(t.get("name", "") or "").strip()
             t_begin = int(t.get("begin", 0))
+            t_sref = str(t.get("raw_sref", "") or "")
             if t_begin > 0 and (t["end"] - t_begin) >= 82800:
-                return -1, t_sname, t_name, t_begin
+                return -1, t_sname, t_name, t_begin, t_sref
             if t["end"] > max_end:
                 max_end = t["end"]
                 best_sname = t_sname
                 best_name = t_name
                 best_begin = t_begin
-    return max_end, best_sname, best_name, best_begin
+                best_sref = t_sref
+    return max_end, best_sname, best_name, best_begin, best_sref
 
 
 def get_remote_recording_end_ts(box):
@@ -3569,6 +3784,246 @@ def uninstall_plugin(session):
     poll_timer.start(150, False)
     threading.Thread(target=_uninstall_worker, daemon=True).start()
 
+
+def _inject_stream_auth(box, url):
+    if not url or not box or not box.get("user"):
+        return url
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if "@" in parsed.netloc:
+            return url
+        u_enc = urllib.parse.quote(box["user"], safe="")
+        p_enc = urllib.parse.quote(box.get("password", ""), safe="")
+        new_netloc = "%s:%s@%s" % (u_enc, p_enc, parsed.netloc)
+        return urllib.parse.urlunsplit(
+            (parsed.scheme, new_netloc, parsed.path, parsed.query, parsed.fragment)
+        )
+    except Exception:
+        return url
+
+
+def _build_stream_sref(stream_url, target_sref, is_file_stream=False):
+    if is_file_stream or ":8002/" in stream_url:
+        try:
+            return eServiceReference(4097, 0, stream_url)
+        except Exception:
+            return eServiceReference(
+                "4097:0:1:0:0:0:0:0:0:0:" + stream_url.replace(":", "%3a")
+            )
+    parts = str(target_sref or "").strip().split(":")
+    if (
+        len(parts) >= 10
+        and parts[0] == "1"
+        and not (len(parts) > 10 and parts[10].startswith("/"))
+    ):
+        prefix = ":".join(parts[:10])
+        escaped_url = stream_url.replace(":", "%3a")
+        return eServiceReference("%s:%s" % (prefix, escaped_url))
+    try:
+        return eServiceReference(4097, 0, stream_url)
+    except Exception:
+        return eServiceReference(
+            "4097:0:1:0:0:0:0:0:0:0:" + stream_url.replace(":", "%3a")
+        )
+
+
+def _resolve_remote_stream_url(box, sref, timeout=5):
+    m3u_url = "http://%s:%d/web/stream.m3u?%s" % (
+        box["ip"],
+        box["port"],
+        urllib.parse.urlencode({"ref": sref}),
+    )
+    req = _build_request(box, m3u_url)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw_txt = resp.read().decode("utf-8", errors="ignore")
+    stream_url = ""
+    for line in raw_txt.splitlines():
+        ln = line.strip()
+        if ln.startswith("http://") or ln.startswith("https://"):
+            stream_url = ln
+            break
+    if not stream_url:
+        stream_url = "http://%s:8001/%s" % (box["ip"], sref)
+    else:
+        try:
+            parsed = urllib.parse.urlsplit(stream_url)
+            if parsed.hostname in ("127.0.0.1", "localhost"):
+                port_part = (":%d" % parsed.port) if parsed.port else ""
+                stream_url = urllib.parse.urlunsplit(
+                    (
+                        parsed.scheme,
+                        "%s%s" % (box["ip"], port_part),
+                        parsed.path,
+                        parsed.query,
+                        parsed.fragment,
+                    )
+                )
+        except Exception:
+            pass
+    return _inject_stream_auth(box, stream_url)
+
+
+def start_remote_box_stream(session, box, spec=None):
+    state = {
+        "done": False,
+        "ok": False,
+        "url": "",
+        "sref": "",
+        "title": "",
+        "is_file": False,
+        "msg": "",
+        "is_info": False,
+    }
+
+    def _on_wait_closed(_res=None):
+        if state["ok"] and state["url"]:
+            session.open(
+                RemoteStreamPlayerScreen,
+                state["url"],
+                state["sref"],
+                state["title"],
+                is_file_stream=state["is_file"],
+            )
+        else:
+            mtype = MessageBox.TYPE_INFO if state["is_info"] else MessageBox.TYPE_ERROR
+            session.open(
+                MessageBox,
+                state["msg"] or ("Přijímač %s aktuálně nic nepřehrává." % box["name"]),
+                mtype,
+                timeout=5,
+            )
+
+    wait_dlg = None
+    try:
+        wait_dlg = session.openWithCallback(
+            _on_wait_closed,
+            MessageBox,
+            "Spouštím stream...\n(%s)" % box["name"],
+            MessageBox.TYPE_INFO,
+            enable_input=False,
+        )
+    except Exception:
+        wait_dlg = None
+
+    def _worker():
+        try:
+            tag = box.get("tag", box["name"][:2].upper())
+            # 1. Pokud vzdaleny box prave nahrava, streamujeme nahravany kanal
+            if isinstance(spec, dict) and spec.get("mode") == "REC" and spec.get("raw_sref"):
+                rec_sref = str(spec["raw_sref"]).strip()
+                stream_url = _resolve_remote_stream_url(box, rec_sref, timeout=5)
+                detail = _format_station_event(spec.get("sname", ""), spec.get("ename", ""))
+                state["url"] = stream_url
+                state["sref"] = rec_sref
+                state["title"] = (
+                    "STREAM [%s] REC: %s" % (tag, detail)
+                    if detail
+                    else "STREAM [%s] REC" % tag
+                )
+                state["is_file"] = False
+                state["ok"] = True
+                return
+
+            # 2. Jinak zkontrolujeme powerstate a aktualne prehravany kanal
+            url_ps = "http://%s:%d/web/powerstate" % (box["ip"], box["port"])
+            req_ps = _build_request(box, url_ps)
+            with urllib.request.urlopen(req_ps, timeout=4) as resp:
+                ps_root = ET.fromstring(resp.read())
+            if _xml_text(ps_root, "e2instandby", "").lower() == "true":
+                state["ok"] = False
+                state["is_info"] = True
+                state["msg"] = "Přijímač %s je ve Standby\n(nic nepřehrává ani nenahrává)." % box["name"]
+                return
+
+            url_cur = "http://%s:%d/web/getcurrent" % (box["ip"], box["port"])
+            req_cur = _build_request(box, url_cur)
+            with urllib.request.urlopen(req_cur, timeout=4) as resp:
+                cur_root = ET.fromstring(resp.read())
+            svc = cur_root.find("e2service")
+            cur_sref = (
+                _xml_text(svc, "e2servicereference", "")
+                if svc is not None
+                else _xml_text(cur_root, "e2servicereference", "")
+            )
+            sname = (
+                _xml_text(svc, "e2servicename", "")
+                if svc is not None
+                else _xml_text(cur_root, "e2servicename", "")
+            )
+            ev = None
+            ev_list = cur_root.find("e2eventlist")
+            if ev_list is not None:
+                ev = ev_list.find("e2event")
+            if ev is None:
+                ev = cur_root.find("e2event")
+            ename = _xml_text(ev, "e2eventname", "") if ev is not None else ""
+
+            if not cur_sref or cur_sref.lower() in ("n/a", "none"):
+                state["ok"] = False
+                state["is_info"] = True
+                state["msg"] = "Přijímač %s aktuálně nic nepřehrává." % box["name"]
+                return
+
+            # Kontrola, zda vzdaleny box zrovna neprehrava nahravku ze souboru
+            parts = cur_sref.split(":", 10)
+            if len(parts) > 10 and parts[10].startswith("/"):
+                file_path = parts[10]
+                file_url = "http://%s:%d/file?%s" % (
+                    box["ip"],
+                    box["port"],
+                    urllib.parse.urlencode({"file": file_path}),
+                )
+                state["url"] = _inject_stream_auth(box, file_url)
+                state["sref"] = cur_sref
+                state["is_file"] = True
+            else:
+                state["url"] = _resolve_remote_stream_url(box, cur_sref, timeout=5)
+                state["sref"] = cur_sref
+                state["is_file"] = False
+
+            detail = _format_station_event(sname, ename)
+            state["title"] = (
+                "STREAM [%s]: %s" % (tag, detail)
+                if detail
+                else "STREAM [%s]" % tag
+            )
+            state["ok"] = True
+        except urllib.error.URLError as e:
+            state["ok"] = False
+            state["msg"] = "Nelze spustit stream z %s (%s):\n%s" % (box["name"], box["ip"], e.reason)
+        except Exception as e:
+            state["ok"] = False
+            state["msg"] = "Nelze spustit stream z %s (%s):\n%s" % (box["name"], box["ip"], str(e))
+        finally:
+            state["done"] = True
+
+    poll_timer = eTimer()
+    _ACTIVE_POLL_TIMERS.append(poll_timer)
+
+    def _check_done():
+        if not state["done"]:
+            return
+        try:
+            poll_timer.stop()
+        except Exception:
+            pass
+        try:
+            _ACTIVE_POLL_TIMERS.remove(poll_timer)
+        except Exception:
+            pass
+        if wait_dlg is not None:
+            try:
+                wait_dlg.close()
+                return
+            except Exception:
+                pass
+        _on_wait_closed()
+
+    poll_timer.callback.append(_check_done)
+    poll_timer.start(150, False)
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 def on_box_selected(
     session,
     choice,
@@ -3589,6 +4044,11 @@ def on_box_selected(
 
     if action == "UPDATE_PLUGIN":
         check_and_update_plugin(session)
+        return
+
+    if action == "STREAM_BOX":
+        stream_box, stream_spec = payload
+        start_remote_box_stream(session, stream_box, spec=stream_spec)
         return
 
     if action == "DELETE":
@@ -3903,7 +4363,7 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
 
     active_boxes = get_active_boxes()
     for b in active_boxes:
-        rem_rec_end, rem_rec_sname, rem_rec_name, rem_rec_begin = get_remote_recording_info(b)
+        rem_rec_end, rem_rec_sname, rem_rec_name, rem_rec_begin, rem_rec_sref = get_remote_recording_info(b)
         rem_blink = ""
         if rem_rec_end:
             rem_right = _format_until_time(rem_rec_end)
@@ -3918,6 +4378,7 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
                 "sname": rem_rec_sname,
                 "ename": rem_rec_name,
                 "begin": rem_rec_begin,
+                "raw_sref": rem_rec_sref,
                 "truncated_infinite": (rem_trunc_state == "INFINITE"),
             }
         else:
