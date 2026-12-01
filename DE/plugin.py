@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.3.9 de
+# Remote Timer Select - ver.3.10 de
 import base64
 import calendar
 from datetime import datetime
@@ -50,7 +50,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "3.9"
+PLUGIN_VERSION = "3.10"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -136,26 +136,34 @@ def _box_rec_key(box):
     return (str(box.get("ip", "")), int(box.get("port", 80)))
 
 
-def mark_truncated_instant_rec(box, end_ts):
+def mark_truncated_instant_rec(box, end_ts, is_infinite=False):
     key = _box_rec_key(box)
     with _CACHE_LOCK:
-        _TRUNCATED_INSTANT_RECS[key] = int(end_ts)
+        _TRUNCATED_INSTANT_RECS[key] = (int(end_ts), bool(is_infinite))
 
 
-def is_truncated_instant_rec_active(box, active_end_ts):
+def get_truncated_instant_rec_state(box, active_end_ts):
     key = _box_rec_key(box)
     now_ts = int(time.time())
     with _CACHE_LOCK:
-        saved_end = _TRUNCATED_INSTANT_RECS.get(key)
-        if saved_end is None:
-            return False
+        saved = _TRUNCATED_INSTANT_RECS.get(key)
+        if saved is None:
+            return None
+        if isinstance(saved, tuple):
+            saved_end, was_inf = saved
+        else:
+            saved_end, was_inf = int(saved), False
         if not active_end_ts or int(active_end_ts) <= 0 or now_ts >= saved_end:
             _TRUNCATED_INSTANT_RECS.pop(key, None)
-            return False
+            return None
         if abs(int(active_end_ts) - int(saved_end)) > 90:
             _TRUNCATED_INSTANT_RECS.pop(key, None)
-            return False
-        return True
+            return None
+        return "INFINITE" if was_inf else "NORMAL"
+
+
+def is_truncated_instant_rec_active(box, active_end_ts):
+    return get_truncated_instant_rec_state(box, active_end_ts) is not None
 
 
 def _ip_list_to_str(ip_val):
@@ -642,6 +650,8 @@ class BoxSelectorScreen(Screen):
 
         pos_x = max(20, (desktop_w - win_w) // 2)
         pos_y = max(20, (desktop_h - win_h) // 2)
+        self.is_fhd = is_fhd
+        self.font_sz = font_sz
         self.list_w = win_w - (2 * pad_x)
         self.right_w = right_w
         self.item_h = item_h
@@ -775,7 +785,7 @@ class BoxSelectorScreen(Screen):
             try:
                 self._blink_timer = eTimer()
                 self._blink_timer.callback.append(self._toggle_blink)
-                self._blink_timer.start(500, False)
+                self._blink_timer.start(800, False)
             except Exception:
                 self._blink_timer = None
 
@@ -1006,14 +1016,81 @@ class BoxSelectorScreen(Screen):
             )
         return ">>> Timer abbrechen: %s (%s) <<<" % (t["box_name"], t["tag"])
 
-    def _make_entry(self, left_txt, right_txt, color, payload):
+    def _make_entry(self, left_txt, right_txt, color, payload, alt_badge=None, blink_hide=False):
         flags_l = RT_HALIGN_LEFT | RT_VALIGN_CENTER
+        flags_c = RT_HALIGN_CENTER | RT_VALIGN_CENTER
         flags_r = RT_HALIGN_RIGHT | RT_VALIGN_CENTER
         col_prefix = ("\\c%08x" % int(color)) if color is not None else ""
         disp_left = col_prefix + left_txt if col_prefix else left_txt
         disp_right = col_prefix + right_txt if (col_prefix and right_txt) else right_txt
+        left_w = (self.list_w - self.right_w - 20) if right_txt else (self.list_w - 20)
+
+        # Pevna sirka zavorek pro zkracene nekonecne nahravani se symbolem nekonecna uprostred
+        if alt_badge:
+            space_w = 12 if self.is_fhd else 8
+            pad_w = 6 if self.is_fhd else 4
+            fb_base = int(len(left_txt) * (self.font_sz * 0.56))
+            fb_badge = 284 if self.is_fhd else 197
+            base_w = _measure_text_width(left_txt, self.font_sz, self.item_h, fb_base)
+            badge_w = _measure_text_width("(%s)" % alt_badge, self.font_sz, self.item_h, fb_badge) + pad_w
+            if base_w + space_w + badge_w > left_w:
+                base_w = max(40, left_w - badge_w - space_w)
+            badge_x = 10 + base_w + space_w
+            inner_txt = "\u221e" if blink_hide else alt_badge
+            res = [
+                (left_txt, payload),
+                MultiContentEntryText(
+                    pos=(10, 0),
+                    size=(base_w, self.item_h),
+                    font=0,
+                    flags=flags_l,
+                    text=disp_left,
+                    color=color,
+                    color_sel=color,
+                ),
+                MultiContentEntryText(
+                    pos=(badge_x, 0),
+                    size=(badge_w, self.item_h),
+                    font=0,
+                    flags=flags_l,
+                    text=col_prefix + "(" if col_prefix else "(",
+                    color=color,
+                    color_sel=color,
+                ),
+                MultiContentEntryText(
+                    pos=(badge_x, 0),
+                    size=(badge_w, self.item_h),
+                    font=0,
+                    flags=flags_c,
+                    text=col_prefix + inner_txt if col_prefix else inner_txt,
+                    color=color,
+                    color_sel=color,
+                ),
+                MultiContentEntryText(
+                    pos=(badge_x, 0),
+                    size=(badge_w, self.item_h),
+                    font=0,
+                    flags=flags_r,
+                    text=col_prefix + ")" if col_prefix else ")",
+                    color=color,
+                    color_sel=color,
+                ),
+            ]
+            if right_txt:
+                res.append(
+                    MultiContentEntryText(
+                        pos=(self.list_w - self.right_w - 10, 0),
+                        size=(self.right_w, self.item_h),
+                        font=0,
+                        flags=flags_r,
+                        text=disp_right,
+                        color=color,
+                        color_sel=color,
+                    )
+                )
+            return res
+
         if right_txt:
-            left_w = self.list_w - self.right_w - 20
             return [
                 (left_txt, payload),
                 MultiContentEntryText(
@@ -1039,7 +1116,7 @@ class BoxSelectorScreen(Screen):
             (left_txt, payload),
             MultiContentEntryText(
                 pos=(10, 0),
-                size=(self.list_w - 20, self.item_h),
+                size=(left_w, self.item_h),
                 font=0,
                 flags=flags_l,
                 text=disp_left,
@@ -1065,9 +1142,21 @@ class BoxSelectorScreen(Screen):
         entries = []
         for it in self.base_items:
             left_txt, right_txt, color, payload = it[0], it[1], it[2], it[3]
-            blink_suffix = it[4] if len(it) >= 5 else ""
-            disp_left = left_txt + (blink_suffix if (blink_suffix and not blink_hide) else "")
-            entries.append(self._make_entry(disp_left, right_txt, color, payload))
+            blink_spec = it[4] if len(it) >= 5 else ""
+            if isinstance(blink_spec, tuple) and len(blink_spec) == 2 and blink_spec[0] == "INF":
+                entries.append(
+                    self._make_entry(
+                        left_txt,
+                        right_txt,
+                        color,
+                        payload,
+                        alt_badge=blink_spec[1],
+                        blink_hide=blink_hide,
+                    )
+                )
+            else:
+                disp_left = left_txt + (blink_spec if (blink_spec and not blink_hide) else "")
+                entries.append(self._make_entry(disp_left, right_txt, color, payload))
         return entries
 
     def _update_focus(self):
@@ -2441,7 +2530,7 @@ def get_epg_marks(service, event_id, begin_time, duration):
                 t_end = int(getattr(t, "end", 0))
                 t_eit = int(getattr(t, "eit", 0) or 0)
                 matched = False
-                if eit_val > 0 and t_eit == eit_val and abs(t_begin - b_ts) < 7200:
+                if eit_val > 0 and t_eit == eit_val and abs(t_begin - b_ts) < max(7200, dur + 3600):
                     matched = True
                 elif t_begin <= mid_ts <= t_end:
                     matched = True
@@ -2460,7 +2549,7 @@ def get_epg_marks(service, event_id, begin_time, duration):
         if t["sref"] != sref:
             continue
         matched = False
-        if eit_val > 0 and t["eit"] == eit_val and abs(t["begin"] - b_ts) < 7200:
+        if eit_val > 0 and t["eit"] == eit_val and abs(t["begin"] - b_ts) < max(7200, dur + 3600):
             matched = True
         elif t["begin"] <= mid_ts <= t["end"]:
             matched = True
@@ -2506,7 +2595,7 @@ def find_matching_timers_for_event(session, service, event):
                 t_end = int(getattr(t, "end", 0))
                 t_eit = int(getattr(t, "eit", 0) or 0)
                 matched = False
-                if ev_id > 0 and t_eit == ev_id and abs(t_begin - b_ts) < 7200:
+                if ev_id > 0 and t_eit == ev_id and abs(t_begin - b_ts) < max(7200, dur + 3600):
                     matched = True
                 elif t_begin <= mid_ts <= t_end:
                     matched = True
@@ -2537,7 +2626,7 @@ def find_matching_timers_for_event(session, service, event):
         if t["sref"] != sref_norm:
             continue
         matched = False
-        if ev_id > 0 and t["eit"] == ev_id and abs(t["begin"] - b_ts) < 7200:
+        if ev_id > 0 and t["eit"] == ev_id and abs(t["begin"] - b_ts) < max(7200, dur + 3600):
             matched = True
         elif t["begin"] <= mid_ts <= t["end"]:
             matched = True
@@ -2637,6 +2726,7 @@ def add_local_timer(
     override_end_ts=None,
     is_truncated_instant=False,
     justplay=False,
+    was_infinite=False,
 ):
     now_ts = int(time.time())
     if justplay:
@@ -2645,11 +2735,14 @@ def add_local_timer(
         infinite = False
     else:
         begin = int(timer_data["raw_begin"]) - (int(margin_before_min) * 60)
+        # U jiz beziciho poradu musi byt cas zahajeni skutecny cas spusteni nahravani
+        if begin < now_ts:
+            begin = now_ts
         if override_end_ts is not None:
             end = int(override_end_ts)
             infinite = False
         elif infinite:
-            end = max(begin, now_ts) + 86400
+            end = begin + 86400
         else:
             end = int(timer_data["raw_end"]) + (int(margin_after_min) * 60)
 
@@ -2686,7 +2779,7 @@ def add_local_timer(
         conflicts = rec_timer.record(entry)
         if conflicts is None:
             if is_truncated_instant and not justplay:
-                mark_truncated_instant_rec(None, end)
+                mark_truncated_instant_rec(None, end, is_infinite=was_infinite)
             try:
                 auto_cleanup_old_local_timers(session)
             except Exception:
@@ -2746,6 +2839,7 @@ def send_timer_http(
     override_end_ts=None,
     is_truncated_instant=False,
     justplay=False,
+    was_infinite=False,
 ):
     now_ts = int(time.time())
     if justplay:
@@ -2754,11 +2848,14 @@ def send_timer_http(
         infinite = False
     else:
         begin = int(timer_data["raw_begin"]) - (int(margin_before_min) * 60)
+        # U jiz beziciho poradu musi byt cas zahajeni skutecny cas spusteni nahravani
+        if begin < now_ts:
+            begin = now_ts
         if override_end_ts is not None:
             end = int(override_end_ts)
             infinite = False
         elif infinite:
-            end = max(begin, now_ts) + 86400
+            end = begin + 86400
         else:
             end = int(timer_data["raw_end"]) + (int(margin_after_min) * 60)
 
@@ -2837,7 +2934,7 @@ def send_timer_http(
 
             if state_ok:
                 if is_truncated_instant and not justplay:
-                    mark_truncated_instant_rec(box, end)
+                    mark_truncated_instant_rec(box, end, is_infinite=was_infinite)
                 cur_ts = int(time.time())
                 init_state = "2" if (int(begin) <= cur_ts < int(end)) else "0"
                 with _CACHE_LOCK:
@@ -3247,8 +3344,10 @@ def on_box_selected(
             now_ts = int(time.time())
             is_instant = int(timer_data["raw_begin"]) <= now_ts < int(timer_data["raw_end"])
             rec_start = int(timer_data["raw_begin"]) - (int(m_before) * 60)
+            if rec_start < now_ts:
+                rec_start = now_ts
             if is_infinite:
-                rec_end = max(rec_start, now_ts) + 86400
+                rec_end = rec_start + 86400
             else:
                 rec_end = int(timer_data["raw_end"]) + (int(m_after) * 60)
 
@@ -3271,7 +3370,8 @@ def on_box_selected(
                         selected_dirname=selected_dirname,
                         on_changed_callback=on_changed_callback,
                         override_end_ts=override_ts,
-                        is_truncated_instant=bool(is_instant and override_ts is not None),
+                        is_truncated_instant=bool((is_instant or is_infinite) and override_ts is not None),
+                        was_infinite=bool(is_infinite),
                     )
 
                 session.openWithCallback(
@@ -3345,8 +3445,10 @@ def on_box_selected(
         now_ts = int(time.time())
         is_instant = int(timer_data["raw_begin"]) <= now_ts < int(timer_data["raw_end"])
         rec_start = int(timer_data["raw_begin"]) - (int(m_before) * 60)
+        if rec_start < now_ts:
+            rec_start = now_ts
         if is_infinite:
-            rec_end = max(rec_start, now_ts) + 86400
+            rec_end = rec_start + 86400
         else:
             rec_end = int(timer_data["raw_end"]) + (int(m_after) * 60)
 
@@ -3370,7 +3472,8 @@ def on_box_selected(
                     selected_dirname=selected_dirname,
                     on_changed_callback=on_changed_callback,
                     override_end_ts=override_ts,
-                    is_truncated_instant=bool(is_instant and override_ts is not None),
+                    is_truncated_instant=bool((is_instant or is_infinite) and override_ts is not None),
+                    was_infinite=bool(is_infinite),
                 )
 
             session.openWithCallback(
@@ -3461,7 +3564,10 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
     if local_rec_end:
         local_right = _format_until_time(local_rec_end)
         local_color = 0x00FF5555
-        if is_truncated_instant_rec_active(None, local_rec_end):
+        local_trunc_state = get_truncated_instant_rec_state(None, local_rec_end)
+        if local_trunc_state == "INFINITE":
+            local_blink = ("INF", "unvollständig!")
+        elif local_trunc_state == "NORMAL":
             local_blink = " (unvollständig!)"
         local_status = {"mode": "REC", "sname": local_rec_sname, "ename": local_rec_name, "begin": local_rec_begin}
     else:
@@ -3491,7 +3597,10 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
         if rem_rec_end:
             rem_right = _format_until_time(rem_rec_end)
             rem_color = 0x00FF5555
-            if is_truncated_instant_rec_active(b, rem_rec_end):
+            rem_trunc_state = get_truncated_instant_rec_state(b, rem_rec_end)
+            if rem_trunc_state == "INFINITE":
+                rem_blink = ("INF", "unvollständig!")
+            elif rem_trunc_state == "NORMAL":
                 rem_blink = " (unvollständig!)"
             rem_status = {"mode": "REC", "sname": rem_rec_sname, "ename": rem_rec_name, "begin": rem_rec_begin}
         else:
