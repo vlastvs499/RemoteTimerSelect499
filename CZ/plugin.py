@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.9 cz
+# Remote Timer Select - ver.4.10 cz
 import base64
 import calendar
 from datetime import datetime
@@ -54,7 +54,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.9"
+PLUGIN_VERSION = "4.10"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -1822,6 +1822,17 @@ def _is_infinite_recording(timer_item):
     return b_ts > 0 and (e_ts - b_ts) >= 82800
 
 
+def _get_truncated_recording_state(timer_item):
+    if not isinstance(timer_item, dict):
+        return None
+    if timer_item.get("disabled") == "1":
+        return None
+    if timer_item.get("state") != "2":
+        return None
+    t_box = None if timer_item.get("is_local") else timer_item.get("box")
+    return get_truncated_instant_rec_state(t_box, timer_item.get("end", 0))
+
+
 def _is_duplicate_waiting(timer_item):
     if not isinstance(timer_item, dict):
         return False
@@ -1848,11 +1859,13 @@ def _build_banner_entry(payload, text, is_fhd, item_h, color=0x00FFCC33):
     ]
 
 
-def _build_timer_entry(timer_item, is_fhd, item_h, blink_hide=False, measure_fn=None):
+def _build_timer_entry(timer_item, is_fhd, item_h, blink_step=0, measure_fn=None):
     flags = RT_HALIGN_LEFT | RT_VALIGN_CENTER
     time_txt = timer_item["time_txt"]
     is_inf = _is_infinite_recording(timer_item)
-    if blink_hide and _is_duplicate_waiting(timer_item):
+    trunc_state = _get_truncated_recording_state(timer_item)
+    blink_alt = (int(blink_step) % 2) == 1
+    if blink_alt and _is_duplicate_waiting(timer_item):
         state_txt = "[Double]"
     else:
         state_txt = "[%s]" % timer_item["state_txt"] if timer_item.get("state_txt") else ""
@@ -1876,8 +1889,25 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_hide=False, measure_fn=
         col3_x, col3_w = 430, 110
         col4_x, col4_w = 545, 640
 
-    # Pro nekonecne nahravani: v zakladni fazi bez mezer, pri nekonecnu pevne zavorky podle slova stavu
-    if is_inf and blink_hide and timer_item.get("state_txt"):
+    # Zkracene nekonecne nahravani: cervene [Nahrava] -> cervene [nekonecno] -> zlute [Neuplne]
+    # Zkracene bezne nahravani: cervene [Nahrava] -> zlute [Neuplne]
+    # Nezkracene nekonecne nahravani: cervene [Nahrava] -> cervene [nekonecno]
+    show_inf_symbol = False
+    show_incomplete = False
+    if timer_item.get("state_txt"):
+        if trunc_state == "INFINITE":
+            phase = int(blink_step) % 3
+            if phase == 1:
+                show_inf_symbol = True
+            elif phase == 2:
+                show_incomplete = True
+        elif trunc_state == "NORMAL":
+            if blink_alt:
+                show_incomplete = True
+        elif is_inf and blink_alt:
+            show_inf_symbol = True
+
+    if show_inf_symbol:
         fallback_w = 176 if is_fhd else 126
         full_label = "[%s]" % timer_item["state_txt"]
         measured_w = measure_fn(full_label, fallback_w) if callable(measure_fn) else fallback_w
@@ -1907,6 +1937,18 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_hide=False, measure_fn=
                 text="]",
                 color=st_color,
             ),
+        ]
+    elif show_incomplete:
+        state_entries = [
+            MultiContentEntryText(
+                pos=(col2_x, 0),
+                size=(col2_w, item_h),
+                font=0,
+                flags=flags,
+                text="[Neúplné]",
+                color=0x00FFDD33,
+                color_sel=0x00FFDD33,
+            )
         ]
     else:
         state_entries = [
@@ -1956,7 +1998,7 @@ class CombinedTimersScreen(Screen):
         Screen.__init__(self, session)
         self.setTitle("Všechny časovače")
         self.rows_spec = rows_spec
-        self._blink_hidden = False
+        self._blink_step = 0
         self._blink_timer = None
         self._width_cache = {}
 
@@ -2008,7 +2050,7 @@ class CombinedTimersScreen(Screen):
             ) % (rows_h, font_sz, item_h, item_h, font_sz)
 
         self.item_h = item_h
-        mc_entries = self._build_entries(blink_hide=False)
+        mc_entries = self._build_entries(blink_step=0)
 
         self["title_text"] = StaticText(title)
         self["hint_ok"] = StaticText("OK = smazat  |")
@@ -2043,7 +2085,11 @@ class CombinedTimersScreen(Screen):
 
         has_blink_row = any(
             row_type == "TIMER"
-            and (_is_infinite_recording(payload) or _is_duplicate_waiting(payload))
+            and (
+                _is_infinite_recording(payload)
+                or _is_duplicate_waiting(payload)
+                or _get_truncated_recording_state(payload) is not None
+            )
             for row_type, payload, _text in rows_spec
         )
         if has_blink_row:
@@ -2084,7 +2130,7 @@ class CombinedTimersScreen(Screen):
         self._width_cache[key] = width
         return width
 
-    def _build_entries(self, blink_hide=False):
+    def _build_entries(self, blink_step=0):
         mc_entries = []
         for row_type, payload, text in self.rows_spec:
             if row_type == "TIMER":
@@ -2093,7 +2139,7 @@ class CombinedTimersScreen(Screen):
                         payload,
                         self.is_fhd,
                         self.item_h,
-                        blink_hide=blink_hide,
+                        blink_step=blink_step,
                         measure_fn=self._measure_text,
                     )
                 )
@@ -2108,9 +2154,9 @@ class CombinedTimersScreen(Screen):
 
     def _toggle_blink(self):
         try:
-            self._blink_hidden = not self._blink_hidden
+            self._blink_step = (self._blink_step + 1) % 6
             idx = self["list"].getSelectedIndex()
-            self["list"].setList(self._build_entries(blink_hide=self._blink_hidden))
+            self["list"].setList(self._build_entries(blink_step=self._blink_step))
             if idx is not None and idx >= 0:
                 self["list"].moveToIndex(idx)
         except Exception:
