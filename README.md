@@ -109,6 +109,20 @@ killall -9 enigma2
 ## Changelog
 
 
+### 2026-12-01
+
+- **Accurate recording start time:** Fixed instant recordings of already-running programs to store the actual recording start time instead of the past EPG start time (fixes *Started:* in *Box Selector* and start times in *All Timers*), with an expanded EIT matching window for EPG marks.
+
+- **Truncated infinite recording indicator:** In *Box Selector*, truncated infinite recordings now alternate **`(incomplete!)`** ↔ **`(∞)`** with stationary parentheses.
+
+- **Fixed bracket spacing:** Removed extra inner spaces around **`[Recording]`** ↔ **`[∞]`** in *All Timers* and **`(incomplete!)`** ↔ **`(∞)`** in *Box Selector* by rendering text natively in the normal phase and measuring the active skin font width via `eLabel.calculateSize()` for the **`∞`** phase.
+
+- **Settings layout & colors:** Reordered the top rows in **Menu/Timers/Remote Timer Settings** (*Disable plugin*, *Box selector on REC button*, *Auto-delete finished/failed*, *Local receiver tag*), highlighted *Local receiver tag* in green, and colored *Box 4* entries in orange.
+
+- **Uninstall plugin option:** Added a red **`Uninstall plugin`** entry below *Box 4* in *Remote Timer Settings* with an `OK` Yes/No confirmation dialog that removes the plugin (`opkg` package and plugin directory) and automatically restarts Enigma2 GUI.
+
+
+
 ### 2026-11-30
 
 - **Disable plugin toggle:** Added a *Disable plugin* (`Yes`/`No`) option as the first item in **Menu/Timers/Remote Timer Settings**. Turning it on immediately disables EPG marks, REC hooks, and background polling without deleting scheduled timers, while keeping settings accessible to re-enable it anytime.
