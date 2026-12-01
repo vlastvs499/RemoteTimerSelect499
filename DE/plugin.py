@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.10 de
+# Remote Timer Select - ver.4.11 de
 import base64
 import calendar
 from datetime import datetime
@@ -54,7 +54,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.10"
+PLUGIN_VERSION = "4.11"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -808,6 +808,8 @@ class BoxSelectorScreen(Screen):
         self._rec_status_step = 0
         self._rec_status_timer = None
         self._width_cache = {}
+        self._lr_locked = False
+        self._last_rotate_ts = 0.0
 
         desktop_w = 1920
         desktop_h = 1080
@@ -1025,15 +1027,9 @@ class BoxSelectorScreen(Screen):
         self["list"].l.setFont(0, gFont("Regular", font_sz))
         self["list"].l.setItemHeight(item_h)
 
-        # Vyssi priorita (-2) pro smerove sipky, aby ridily oba seznamy bez preskakovani
+        # Oddelene ActionMapy: smerove sipky (-3) bez kolize s MediaPlayerActions/InfobarSeekActions (-2)
         self["actions"] = ActionMap(
-            [
-                "OkCancelActions",
-                "DirectionActions",
-                "ColorActions",
-                "MediaPlayerActions",
-                "InfobarSeekActions",
-            ],
+            ["OkCancelActions", "DirectionActions", "ColorActions"],
             {
                 "ok": self.keyOk,
                 "green": self.keyGreen,
@@ -1041,8 +1037,18 @@ class BoxSelectorScreen(Screen):
                 "cancel": self.keyCancel,
                 "left": self.keyLeft,
                 "right": self.keyRight,
+                "leftUp": self._on_lr_up,
+                "rightUp": self._on_lr_up,
+                "leftRepeated": self._noop,
+                "rightRepeated": self._noop,
                 "up": self.keyUp,
                 "down": self.keyDown,
+            },
+            -3,
+        )
+        self["play_actions"] = ActionMap(
+            ["MediaPlayerActions", "InfobarSeekActions"],
+            {
                 "play": self.keyPlay,
                 "playpauseService": self.keyPlay,
                 "unPauseService": self.keyPlay,
@@ -1486,7 +1492,14 @@ class BoxSelectorScreen(Screen):
                 entries.append(self._make_entry(disp_left, right_txt, color, payload))
         return entries
 
+    def _noop(self):
+        pass
+
+    def _on_lr_up(self):
+        self._lr_locked = False
+
     def _update_focus(self):
+        self._lr_locked = False
         try:
             if self.cancel_timers:
                 self["cancel_list"].selectionEnabled(1 if self.focus_cancel else 0)
@@ -1501,6 +1514,14 @@ class BoxSelectorScreen(Screen):
     def _rotate_cancel(self, delta):
         if not self.focus_cancel or len(self.cancel_timers) <= 1:
             return
+        # Ochrana proti dvojitemu spusteni (repeat / uvolneni klavesy / zakmit ovladace)
+        now_m = time.monotonic()
+        if self._lr_locked and (now_m - self._last_rotate_ts) < 0.45:
+            return
+        if (now_m - self._last_rotate_ts) < 0.22:
+            return
+        self._lr_locked = True
+        self._last_rotate_ts = now_m
         try:
             self.cancel_idx = (self.cancel_idx + delta) % len(self.cancel_timers)
             self["cancel_list"].setList(self._build_cancel_entries())
