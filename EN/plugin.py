@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.3 en
+# Remote Timer Select - ver.4.5 en
 import base64
 import calendar
 from datetime import datetime
@@ -54,7 +54,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.3"
+PLUGIN_VERSION = "4.5"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -376,6 +376,32 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             (
                 getConfigListEntry("\\c00ff5555" + "Uninstall plugin", self._uninstall_item),
                 "Press OK to uninstall this plugin from the receiver and restart Enigma2.",
+            )
+        )
+
+        # 1 prazdny radek a bila poznamka pod Uninstall plugin
+        self.list.append(
+            (
+                getConfigListEntry(" ", self._spacer_item),
+                "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "* In the Tag field, use the shortest possible", self._spacer_item),
+                "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "  string, it will be shown in EPG for timer", self._spacer_item),
+                "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "  info - before the program name.", self._spacer_item),
+                "",
             )
         )
 
