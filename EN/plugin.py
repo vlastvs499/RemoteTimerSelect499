@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.2 en
+# Remote Timer Select - ver.4.3 en
 import base64
 import calendar
 from datetime import datetime
@@ -54,7 +54,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.2"
+PLUGIN_VERSION = "4.3"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -633,7 +633,7 @@ class BoxSelectorScreen(Screen):
         self._play_pending = 0
         self._play_poll_timer = None
         self._play_dirty = False
-        self._rec_status_alt = False
+        self._rec_status_step = 0
         self._rec_status_timer = None
         self._width_cache = {}
 
@@ -954,11 +954,11 @@ class BoxSelectorScreen(Screen):
             self._rec_status_timer = None
 
     def _toggle_rec_status(self):
-        self._rec_status_alt = not self._rec_status_alt
+        self._rec_status_step = (self._rec_status_step + 1) % 6
         self._update_status_bar()
 
     def _reset_rec_status_cycle(self):
-        self._rec_status_alt = False
+        self._rec_status_step = 0
         if self._rec_status_timer is not None:
             try:
                 self._rec_status_timer.stop()
@@ -1043,10 +1043,18 @@ class BoxSelectorScreen(Screen):
                 detail = _format_station_event(t.get("sname", ""), t.get("name", ""))
                 if is_rec:
                     start_txt = _format_start_time(t.get("begin", 0))
-                    if self._rec_status_alt and start_txt:
-                        self._set_status_bar("red", "Started: %s" % start_txt)
-                    else:
-                        self._set_status_bar("red", ("REC: %s" % detail) if detail else "REC")
+                    t_box = None if t.get("is_local") else t.get("box")
+                    is_trunc_inf = (
+                        get_truncated_instant_rec_state(t_box, t.get("end", 0))
+                        == "INFINITE"
+                    )
+                    phases = [("red", ("REC: %s" % detail) if detail else "REC")]
+                    if start_txt:
+                        phases.append(("red", "Started: %s" % start_txt))
+                    if is_trunc_inf:
+                        phases.append(("yellow", "Recording will be interrupted - next timer!"))
+                    col_k, disp_t = phases[self._rec_status_step % len(phases)]
+                    self._set_status_bar(col_k, disp_t)
                 else:
                     self._set_status_bar(
                         "yellow",
@@ -1068,11 +1076,14 @@ class BoxSelectorScreen(Screen):
             mode = spec.get("mode", "NONE")
             if mode == "REC":
                 start_txt = _format_start_time(spec.get("begin", 0))
-                if self._rec_status_alt and start_txt:
-                    self._set_status_bar("red", "Started: %s" % start_txt)
-                else:
-                    detail = _format_station_event(spec.get("sname", ""), spec.get("ename", ""))
-                    self._set_status_bar("red", ("REC: %s" % detail) if detail else "REC")
+                detail = _format_station_event(spec.get("sname", ""), spec.get("ename", ""))
+                phases = [("red", ("REC: %s" % detail) if detail else "REC")]
+                if start_txt:
+                    phases.append(("red", "Started: %s" % start_txt))
+                if spec.get("truncated_infinite"):
+                    phases.append(("yellow", "Recording will be interrupted - next timer!"))
+                col_k, disp_t = phases[self._rec_status_step % len(phases)]
+                self._set_status_bar(col_k, disp_t)
             elif mode == "WAIT":
                 detail = _format_station_event(spec.get("sname", ""), spec.get("ename", ""))
                 self._set_status_bar(
@@ -3837,7 +3848,13 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
             local_blink = ("INF", "incomplete!")
         elif local_trunc_state == "NORMAL":
             local_blink = " (incomplete!)"
-        local_status = {"mode": "REC", "sname": local_rec_sname, "ename": local_rec_name, "begin": local_rec_begin}
+        local_status = {
+            "mode": "REC",
+            "sname": local_rec_sname,
+            "ename": local_rec_name,
+            "begin": local_rec_begin,
+            "truncated_infinite": (local_trunc_state == "INFINITE"),
+        }
     else:
         local_next, local_next_sname, local_next_name = get_local_next_timer_info(session)
         local_right = _format_plan_in_minutes(local_next) if local_next else ""
@@ -3870,7 +3887,13 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
                 rem_blink = ("INF", "incomplete!")
             elif rem_trunc_state == "NORMAL":
                 rem_blink = " (incomplete!)"
-            rem_status = {"mode": "REC", "sname": rem_rec_sname, "ename": rem_rec_name, "begin": rem_rec_begin}
+            rem_status = {
+                "mode": "REC",
+                "sname": rem_rec_sname,
+                "ename": rem_rec_name,
+                "begin": rem_rec_begin,
+                "truncated_infinite": (rem_trunc_state == "INFINITE"),
+            }
         else:
             rem_next, rem_next_sname, rem_next_name = get_remote_next_timer_info(b)
             rem_right = _format_plan_in_minutes(rem_next) if rem_next else ""
