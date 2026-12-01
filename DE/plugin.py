@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.1 de
+# Remote Timer Select - ver.4.2 de
 import base64
 import calendar
 from datetime import datetime
 import json
 import inspect
 import os
+import shutil
+import subprocess
 import threading
 import time
 import urllib.error
@@ -35,6 +37,7 @@ from Components.Sources.StaticText import StaticText
 from Components.config import (
     ConfigIP,
     ConfigInteger,
+    ConfigNothing,
     ConfigPassword,
     ConfigSelection,
     ConfigSelectionNumber,
@@ -51,7 +54,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.1"
+PLUGIN_VERSION = "4.2"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -361,6 +364,21 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 )
             )
 
+        self._spacer_item = ConfigNothing()
+        self._uninstall_item = ConfigNothing()
+        self.list.append(
+            (
+                getConfigListEntry(" ", self._spacer_item),
+                "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ff5555" + "Uninstall plugin", self._uninstall_item),
+                "Drücken Sie OK, um dieses Plugin vom Receiver zu deinstallieren und Enigma2 neu zu starten.",
+            )
+        )
+
         self.cfg_entries = [item[0] for item in self.list]
         self.help_texts = [item[1] for item in self.list]
 
@@ -374,6 +392,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 "cancel": self.keyCancel,
                 "red": self.keyCancel,
                 "blue": self.keyBlue,
+                "ok": self.keyOk,
             },
             -2,
         )
@@ -391,6 +410,52 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 self["description"].setText(self.help_texts[idx])
         except Exception:
             pass
+
+    def _handle_special_ok(self):
+        try:
+            cur = self["config"].getCurrent()
+        except Exception:
+            cur = None
+        if cur and len(cur) >= 2:
+            if cur[1] is self._uninstall_item:
+                self._confirm_uninstall()
+                return True
+            if cur[1] is self._spacer_item:
+                return True
+        return False
+
+    def keyOk(self):
+        if self._handle_special_ok():
+            return
+        if hasattr(ConfigListScreen, "keySelect"):
+            ConfigListScreen.keySelect(self)
+        elif hasattr(ConfigListScreen, "keyOK"):
+            ConfigListScreen.keyOK(self)
+        else:
+            try:
+                from Components.config import KEY_OK
+                self["config"].handleKey(KEY_OK)
+            except Exception:
+                pass
+
+    def keySelect(self):
+        self.keyOk()
+
+    def keyOK(self):
+        self.keyOk()
+
+    def _confirm_uninstall(self):
+        def _on_confirm(answer):
+            if answer:
+                uninstall_plugin(self.session)
+
+        self.session.openWithCallback(
+            _on_confirm,
+            MessageBox,
+            "Möchten Sie das Plugin wirklich deinstallieren?",
+            MessageBox.TYPE_YESNO,
+            default=False,
+        )
 
     def keyBlue(self):
         check_and_update_plugin(self.session)
@@ -3332,6 +3397,140 @@ def check_and_update_plugin(session):
     poll_timer.start(150, False)
     threading.Thread(target=_check_worker, daemon=True).start()
 
+
+
+def uninstall_plugin(session):
+    state = {"done": False, "ok": False, "err": ""}
+
+    def _on_uninstall_closed(_res=None):
+        if state["ok"]:
+            try:
+                from Screens.Standby import TryQuitMainloop
+                session.open(TryQuitMainloop, 3)
+                return
+            except Exception:
+                pass
+            try:
+                from enigma import quitMainloop
+                quitMainloop(3)
+                return
+            except Exception as e:
+                session.open(
+                    MessageBox,
+                    "Fehler beim Deinstallieren des Plugins:\n%s" % str(e),
+                    MessageBox.TYPE_ERROR,
+                    timeout=7,
+                )
+        else:
+            session.open(
+                MessageBox,
+                "Fehler beim Deinstallieren des Plugins:\n%s" % state["err"],
+                MessageBox.TYPE_ERROR,
+                timeout=7,
+            )
+
+    wait_dlg = None
+    try:
+        wait_dlg = session.openWithCallback(
+            _on_uninstall_closed,
+            MessageBox,
+            "Deinstalliere Plugin...",
+            MessageBox.TYPE_INFO,
+            enable_input=False,
+        )
+    except Exception:
+        wait_dlg = None
+
+    def _uninstall_worker():
+        try:
+            stop_cache_timer()
+            clear_timer_cache()
+
+            # 1. Odinstalace pres opkg (pokud byl balicek instalovan pres IPK)
+            for pkg_name in (
+                "enigma2-plugin-extensions-remotetimer499",
+                "enigma2-plugin-extensions-remotetimerselect",
+            ):
+                try:
+                    subprocess.run(
+                        ["opkg", "remove", pkg_name],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=25,
+                    )
+                except Exception:
+                    pass
+
+            # 2. Prime odstraneni slozky pluginu (i pro rucni instalaci)
+            target_dirs = [
+                "/usr/lib/enigma2/python/Plugins/Extensions/RemoteTimer499",
+                "/usr/lib/enigma2/python/Plugins/Extensions/RemoteTimerSelect",
+            ]
+            try:
+                cur_file = os.path.abspath(__file__)
+                cur_dir = os.path.dirname(cur_file)
+                cur_base = os.path.basename(cur_dir)
+                if (
+                    "Plugins/Extensions" in cur_dir
+                    and cur_base in ("RemoteTimer499", "RemoteTimerSelect")
+                    and cur_dir not in target_dirs
+                ):
+                    target_dirs.append(cur_dir)
+            except Exception:
+                cur_file = ""
+
+            for dpath in target_dirs:
+                try:
+                    if os.path.isdir(dpath):
+                        shutil.rmtree(dpath, ignore_errors=True)
+                except Exception:
+                    pass
+
+            if cur_file and os.path.exists(cur_file):
+                try:
+                    os.remove(cur_file)
+                except Exception as e:
+                    state["ok"] = False
+                    state["err"] = str(e)
+                    return
+
+            if cur_file and os.path.exists(cur_file):
+                state["ok"] = False
+                state["err"] = "Plugin-Datei konnte nicht entfernt werden."
+                return
+
+            state["ok"] = True
+        except Exception as e:
+            state["ok"] = False
+            state["err"] = str(e)
+        finally:
+            state["done"] = True
+
+    poll_timer = eTimer()
+    _ACTIVE_POLL_TIMERS.append(poll_timer)
+
+    def _check_done():
+        if not state["done"]:
+            return
+        try:
+            poll_timer.stop()
+        except Exception:
+            pass
+        try:
+            _ACTIVE_POLL_TIMERS.remove(poll_timer)
+        except Exception:
+            pass
+        if wait_dlg is not None:
+            try:
+                wait_dlg.close()
+                return
+            except Exception:
+                pass
+        _on_uninstall_closed()
+
+    poll_timer.callback.append(_check_done)
+    poll_timer.start(150, False)
+    threading.Thread(target=_uninstall_worker, daemon=True).start()
 
 def on_box_selected(
     session,
