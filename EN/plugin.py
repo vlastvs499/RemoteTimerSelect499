@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.8 en
+# Remote Timer Select - ver.4.9 en
 import base64
 import calendar
 from datetime import datetime
@@ -54,7 +54,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.8"
+PLUGIN_VERSION = "4.9"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -133,16 +133,118 @@ def init_plugin_config():
 init_plugin_config()
 
 
+TRUNCATED_RECS_FILE = "/etc/enigma2/remotetimer499_trunc.json"
+
+
 def _box_rec_key(box):
     if box is None:
         return "LOCAL"
     return (str(box.get("ip", "")), int(box.get("port", 80)))
 
 
+def _box_key_to_str(key):
+    if key == "LOCAL":
+        return "LOCAL"
+    if isinstance(key, tuple) and len(key) == 2:
+        return "%s:%d" % (str(key[0]), int(key[1]))
+    return str(key)
+
+
+def _str_to_box_key(raw_key):
+    s = str(raw_key or "").strip()
+    if s == "LOCAL":
+        return "LOCAL"
+    if ":" in s:
+        ip_part, port_part = s.rsplit(":", 1)
+        try:
+            return (ip_part, int(port_part))
+        except Exception:
+            pass
+    return s
+
+
+def _save_truncated_instant_recs_locked():
+    # Ulozeni seznamu zkracenych casovacu na disk, aby prezil restart Enigma2
+    now_ts = int(time.time())
+    payload = {}
+    expired_keys = []
+    for k, val in list(_TRUNCATED_INSTANT_RECS.items()):
+        if isinstance(val, tuple) and len(val) == 2:
+            end_ts, was_inf = int(val[0]), bool(val[1])
+        else:
+            end_ts, was_inf = int(val), False
+        if end_ts <= now_ts:
+            expired_keys.append(k)
+        else:
+            payload[_box_key_to_str(k)] = {"end": end_ts, "inf": was_inf}
+    for k in expired_keys:
+        _TRUNCATED_INSTANT_RECS.pop(k, None)
+
+    try:
+        if not payload:
+            if os.path.exists(TRUNCATED_RECS_FILE):
+                os.remove(TRUNCATED_RECS_FILE)
+            return
+        tmp_path = TRUNCATED_RECS_FILE + ".tmp"
+        with open(tmp_path, "w") as f:
+            json.dump(payload, f)
+        os.replace(tmp_path, TRUNCATED_RECS_FILE)
+    except Exception:
+        pass
+
+
+def _load_truncated_instant_recs():
+    # Obnoveni zkracenych nekonecnych casovacu po restartu Enigma2
+    if not os.path.exists(TRUNCATED_RECS_FILE):
+        return
+    try:
+        with open(TRUNCATED_RECS_FILE, "r") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            return
+        now_ts = int(time.time())
+        pruned = False
+        with _CACHE_LOCK:
+            for k_str, info in raw.items():
+                try:
+                    if isinstance(info, dict):
+                        end_ts = int(info.get("end", 0))
+                        was_inf = bool(info.get("inf", False))
+                    elif isinstance(info, (list, tuple)) and len(info) >= 2:
+                        end_ts = int(info[0])
+                        was_inf = bool(info[1])
+                    else:
+                        end_ts = int(info)
+                        was_inf = False
+                    if end_ts > now_ts:
+                        _TRUNCATED_INSTANT_RECS[_str_to_box_key(k_str)] = (end_ts, was_inf)
+                    else:
+                        pruned = True
+                except Exception:
+                    pruned = True
+            if pruned:
+                _save_truncated_instant_recs_locked()
+    except Exception:
+        pass
+
+
 def mark_truncated_instant_rec(box, end_ts, is_infinite=False):
     key = _box_rec_key(box)
     with _CACHE_LOCK:
         _TRUNCATED_INSTANT_RECS[key] = (int(end_ts), bool(is_infinite))
+        _save_truncated_instant_recs_locked()
+
+
+def clear_truncated_instant_rec(box, end_ts=None):
+    key = _box_rec_key(box)
+    with _CACHE_LOCK:
+        saved = _TRUNCATED_INSTANT_RECS.get(key)
+        if saved is None:
+            return
+        saved_end = int(saved[0]) if isinstance(saved, tuple) else int(saved)
+        if end_ts is None or abs(int(end_ts) - saved_end) <= 90:
+            _TRUNCATED_INSTANT_RECS.pop(key, None)
+            _save_truncated_instant_recs_locked()
 
 
 def get_truncated_instant_rec_state(box, active_end_ts):
@@ -156,17 +258,22 @@ def get_truncated_instant_rec_state(box, active_end_ts):
             saved_end, was_inf = saved
         else:
             saved_end, was_inf = int(saved), False
-        if not active_end_ts or int(active_end_ts) <= 0 or now_ts >= saved_end:
+        if now_ts >= saved_end:
             _TRUNCATED_INSTANT_RECS.pop(key, None)
+            _save_truncated_instant_recs_locked()
+            return None
+        if not active_end_ts or int(active_end_ts) <= 0:
             return None
         if abs(int(active_end_ts) - int(saved_end)) > 90:
-            _TRUNCATED_INSTANT_RECS.pop(key, None)
             return None
         return "INFINITE" if was_inf else "NORMAL"
 
 
 def is_truncated_instant_rec_active(box, active_end_ts):
     return get_truncated_instant_rec_state(box, active_end_ts) is not None
+
+
+_load_truncated_instant_recs()
 
 
 def _ip_list_to_str(ip_val):
@@ -3761,6 +3868,11 @@ def uninstall_plugin(session):
         try:
             stop_cache_timer()
             clear_timer_cache()
+            try:
+                if os.path.exists(TRUNCATED_RECS_FILE):
+                    os.remove(TRUNCATED_RECS_FILE)
+            except Exception:
+                pass
 
             # 1. Odinstalace pres opkg (pokud byl balicek instalovan pres IPK)
             for pkg_name in (
@@ -4681,6 +4793,8 @@ def _change_remote_timer_end_raw(box, timer_item, new_end_ts):
     root = ET.fromstring(xml_data)
     state_ok = _xml_text(root, "e2state").lower() == "true"
     statetext = _xml_text(root, "e2statetext", "No response")
+    if state_ok:
+        clear_truncated_instant_rec(box, timer_item.get("end"))
     return state_ok, statetext
 
 
@@ -4692,6 +4806,7 @@ def _change_local_timer_end_raw(session, timer_item, new_end_ts):
     try:
         t_obj.end = int(new_end_ts)
         rec_timer.timeChanged(t_obj)
+        clear_truncated_instant_rec(None, timer_item.get("end"))
         return True, "End time updated"
     except Exception as e:
         return False, str(e)
@@ -4873,6 +4988,8 @@ def _delete_single_timer_raw(box, timer_item):
     root = ET.fromstring(xml_data)
     state_ok = _xml_text(root, "e2state").lower() == "true"
     statetext = _xml_text(root, "e2statetext", "No response")
+    if state_ok:
+        clear_truncated_instant_rec(box, timer_item.get("end"))
     return state_ok, statetext
 
 
@@ -4885,6 +5002,7 @@ def _delete_local_timer_raw(session, timer_item):
         if hasattr(t_obj, "afterEvent"):
             t_obj.afterEvent = 0
         rec_timer.removeEntry(t_obj)
+        clear_truncated_instant_rec(None, timer_item.get("end"))
         return True, "Deleted"
     except Exception as e:
         return False, str(e)
