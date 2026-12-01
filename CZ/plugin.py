@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.7 cz
+# Remote Timer Select - ver.4.8 cz
 import base64
 import calendar
 from datetime import datetime
@@ -54,7 +54,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.7"
+PLUGIN_VERSION = "4.8"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -642,6 +642,45 @@ class ConflictWarningScreen(Screen):
         self.close(False)
 
 
+def _build_play_triangle_xml(x0, y_top, tri_w, tri_h, color="#00ffffff"):
+    # Vykresli bily trojuhelnik Play z eLabel pruhu bez zavislosti na znacich fontu
+    cols = []
+    for i in range(tri_w):
+        if tri_w <= 1:
+            h = tri_h
+        else:
+            raw_h = tri_h - (tri_h - 1) * i / float(tri_w - 1)
+            h = max(1, int(round(raw_h)))
+            if (tri_h - h) % 2 != 0:
+                if h > 1 and abs((h - 1) - raw_h) <= abs((h + 1) - raw_h):
+                    h -= 1
+                elif h + 1 <= tri_h:
+                    h += 1
+        y = y_top + (tri_h - h) // 2
+        cols.append((y, h))
+
+    strips = []
+    cur_x = x0
+    cur_y, cur_h = cols[0]
+    cur_w = 1
+    for i in range(1, tri_w):
+        y, h = cols[i]
+        if y == cur_y and h == cur_h:
+            cur_w += 1
+        else:
+            strips.append((cur_x, cur_y, cur_w, cur_h))
+            cur_x = x0 + i
+            cur_y, cur_h = y, h
+            cur_w = 1
+    strips.append((cur_x, cur_y, cur_w, cur_h))
+
+    return "".join(
+        '<eLabel position="%d,%d" size="%d,%d" backgroundColor="%s" />'
+        % (sx, sy, sw, sh, color)
+        for sx, sy, sw, sh in strips
+    )
+
+
 class BoxSelectorScreen(Screen):
     def __init__(self, session, title, items, cancel_timers=None, footer_info=""):
         Screen.__init__(self, session)
@@ -771,6 +810,12 @@ class BoxSelectorScreen(Screen):
         lx3 = lx2 + l2_w
         lx4 = lx3 + l3_w
         lx5 = lx4 + l4_w
+        tri_w = 18 if is_fhd else 13
+        tri_h = 21 if is_fhd else 15
+        tri_gap = 10 if is_fhd else 7
+        tri_x = lx5 - tri_w - tri_gap
+        tri_y = legend_y + (legend_h - tri_h) // 2
+        play_tri_xml = _build_play_triangle_xml(tri_x, tri_y, tri_w, tri_h, color="#00ffffff")
         blue_sq_sz = 22 if is_fhd else 16
         blue_lbl_w = 210 if is_fhd else 155
         blue_gap = 12 if is_fhd else 8
@@ -781,7 +826,7 @@ class BoxSelectorScreen(Screen):
             '<widget source="legend_ok" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
             '<widget source="legend_green" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#0055ff55" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
             '<widget source="legend_zap" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
-            '<widget source="legend_play" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffffff" backgroundColor="#18000000" transparent="1" halign="center" valign="center" noWrap="1" />'
+            "%s"
             '<widget source="legend_stream" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
             '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#002277ff" />'
             '<widget source="legend_blue" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
@@ -789,7 +834,7 @@ class BoxSelectorScreen(Screen):
             lx1, legend_y, l1_w, legend_h, legend_font,
             lx2, legend_y, l2_w, legend_h, legend_font,
             lx3, legend_y, l3_w, legend_h, legend_font,
-            lx4, legend_y, l4_w, legend_h, legend_font,
+            play_tri_xml,
             lx5, legend_y, l5_w, legend_h, legend_font,
             bx_sq, by_sq, blue_sq_sz, blue_sq_sz,
             bx_lbl, legend_y, blue_lbl_w, legend_h, legend_font,
@@ -846,7 +891,6 @@ class BoxSelectorScreen(Screen):
         self["legend_ok"] = StaticText("OK = nahrát")
         self["legend_green"] = StaticText("ZELENÉ")
         self["legend_zap"] = StaticText("= pouze přepnout")
-        self["legend_play"] = StaticText("\u25ba")
         self["legend_stream"] = StaticText("= stream")
         self["legend_blue"] = StaticText("Update plugin")
         self["status_red"] = StaticText("")
