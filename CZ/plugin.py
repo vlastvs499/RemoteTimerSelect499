@@ -1,12 +1,17 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.16 cz
+# Remote Timer Select - ver.4.17 cz
 import base64
 import calendar
+import ctypes
 from datetime import datetime
-import json
+import http.server
 import inspect
+import json
 import os
+import select
 import shutil
+import socketserver
+import struct
 import subprocess
 import threading
 import time
@@ -54,7 +59,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.16"
+PLUGIN_VERSION = "4.17"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -98,6 +103,8 @@ def init_plugin_config():
         cfg.auto_cleanup_days = ConfigSelectionNumber(0, 30, 1, default=2)
     if not hasattr(cfg, "live_rec_selector"):
         cfg.live_rec_selector = ConfigYesNo(default=False)
+    if not hasattr(cfg, "hdd_folder_picker"):
+        cfg.hdd_folder_picker = ConfigYesNo(default=False)
     if not hasattr(cfg, "local_margin_before"):
         cfg.local_margin_before = ConfigInteger(default=1, limits=(0, 120))
     if not hasattr(cfg, "local_margin_after"):
@@ -314,6 +321,668 @@ def is_truncated_instant_rec_active(box, active_end_ts):
 _load_truncated_instant_recs()
 
 
+
+HDD_DIRS_CACHE_FILE = "/etc/enigma2/remotetimer499_dirs.json"
+HDD_DIRS_SYNC_PORT = 49980
+HDD_DIRS_MAX_DEPTH = 3
+HDD_DIRS_MAX_COUNT = 250
+_HDD_DIRS_IGNORE = set(
+    [
+        "lost+found",
+        "trashcan",
+        "timeshift",
+        "@eadir",
+        "#recycle",
+        "$recycle.bin",
+        "system volume information",
+    ]
+)
+_HDD_DIRS_LOCK = threading.Lock()
+HDD_DIRS_CACHE = {
+    "local_roots": [],
+    "local_dirs": [],
+    "local_is_network": False,
+    "remote": {},
+}
+_HDD_WATCH_STOP = threading.Event()
+_HDD_WATCH_THREAD = None
+_HDD_SYNC_SERVER = None
+_HDD_SYNC_THREAD = None
+
+
+def _normalize_dir_path(p):
+    if not p:
+        return ""
+    s = str(p).strip().replace("\\", "/")
+    if not s or not s.startswith("/"):
+        return ""
+    while "//" in s:
+        s = s.replace("//", "/")
+    if not s.endswith("/"):
+        s += "/"
+    return s
+
+
+def _sanitize_dir_list(paths, max_items=HDD_DIRS_MAX_COUNT):
+    out = []
+    seen = set()
+    if not isinstance(paths, (list, tuple)):
+        return out
+    for p in paths:
+        np = _normalize_dir_path(p)
+        if np and np not in seen:
+            seen.add(np)
+            out.append(np)
+            if len(out) >= max_items:
+                break
+    return out
+
+
+def _load_hdd_dirs_cache():
+    if not os.path.exists(HDD_DIRS_CACHE_FILE):
+        return
+    try:
+        with open(HDD_DIRS_CACHE_FILE, "r") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            return
+        local_roots = _sanitize_dir_list(raw.get("local_roots", []), max_items=20)
+        local_dirs = _sanitize_dir_list(raw.get("local_dirs", []))
+        local_is_net = bool(raw.get("local_is_network", False))
+        remote_clean = {}
+        raw_rem = raw.get("remote", {})
+        if isinstance(raw_rem, dict):
+            for ip_key, info in raw_rem.items():
+                ip_s = str(ip_key or "").strip()
+                if not ip_s or not isinstance(info, dict):
+                    continue
+                r_roots = _sanitize_dir_list(info.get("roots", []), max_items=20)
+                r_dirs = _sanitize_dir_list(info.get("dirs", []))
+                if r_dirs:
+                    remote_clean[ip_s] = {"roots": r_roots, "dirs": r_dirs}
+        with _HDD_DIRS_LOCK:
+            HDD_DIRS_CACHE["local_roots"] = local_roots
+            HDD_DIRS_CACHE["local_dirs"] = local_dirs
+            HDD_DIRS_CACHE["local_is_network"] = local_is_net
+            HDD_DIRS_CACHE["remote"] = remote_clean
+    except Exception:
+        pass
+
+
+def _save_hdd_dirs_cache_locked():
+    # Zapisuje JSON do flash pouze pri skutecne zmene seznamu slozek
+    payload = {
+        "local_roots": list(HDD_DIRS_CACHE.get("local_roots", [])),
+        "local_dirs": list(HDD_DIRS_CACHE.get("local_dirs", [])),
+        "local_is_network": bool(HDD_DIRS_CACHE.get("local_is_network", False)),
+        "remote": dict(HDD_DIRS_CACHE.get("remote", {})),
+    }
+    try:
+        tmp_path = HDD_DIRS_CACHE_FILE + ".tmp"
+        with open(tmp_path, "w") as f:
+            json.dump(payload, f)
+        os.replace(tmp_path, HDD_DIRS_CACHE_FILE)
+    except Exception:
+        pass
+
+
+def _get_local_hdd_roots():
+    roots = []
+
+    def _add(p):
+        np = _normalize_dir_path(p)
+        if np and np not in roots:
+            roots.append(np)
+
+    try:
+        if hasattr(config, "usage") and hasattr(config.usage, "default_path"):
+            _add(config.usage.default_path.value)
+    except Exception:
+        pass
+    try:
+        if hasattr(config, "usage") and hasattr(config.usage, "timer_path"):
+            _add(config.usage.timer_path.value)
+    except Exception:
+        pass
+    if not roots:
+        _add("/media/hdd/movie/")
+    return roots
+
+
+def _parse_mount_server_ip(source_str):
+    s = str(source_str or "").strip()
+    if s.startswith("//"):
+        host = s[2:].split("/", 1)[0]
+    elif ":" in s:
+        host = s.split(":", 1)[0]
+    else:
+        return ""
+    host = host.strip("[]")
+    if "@" in host:
+        host = host.rsplit("@", 1)[1]
+    return host
+
+
+def _detect_mount_info(path, mounts_file="/proc/mounts"):
+    norm = _normalize_dir_path(path)
+    if not norm:
+        return False, "", "", ""
+    best_mp = ""
+    best_src = ""
+    best_fs = ""
+    try:
+        with open(mounts_file, "r") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                m_src, m_mp, m_fs = parts[0], parts[1].replace("\040", " "), parts[2].lower()
+                mp_norm = _normalize_dir_path(m_mp)
+                if not mp_norm:
+                    continue
+                if norm == mp_norm or norm.startswith(mp_norm):
+                    if len(mp_norm) > len(best_mp):
+                        best_mp = mp_norm
+                        best_src = m_src
+                        best_fs = m_fs
+    except Exception:
+        return False, "", "", ""
+    net_types = ("cifs", "smb3", "nfs", "nfs4", "fuse.sshfs")
+    is_net = best_fs in net_types
+    srv_ip = _parse_mount_server_ip(best_src) if is_net else ""
+    return is_net, srv_ip, best_fs, best_mp
+
+
+def _map_remote_dirs_to_local_roots(local_roots, remote_roots, remote_dirs):
+    if not local_roots or not remote_dirs:
+        return []
+    r_roots = _sanitize_dir_list(remote_roots, max_items=20)
+    if not r_roots:
+        r_roots = [remote_dirs[0]]
+    # Nejdelsi remote root prvni pro spravne orezani prefixu
+    r_roots_sorted = sorted(r_roots, key=len, reverse=True)
+    mapped = []
+    seen = set()
+    for lr in local_roots:
+        lr_norm = _normalize_dir_path(lr)
+        if not lr_norm:
+            continue
+        if lr_norm not in seen:
+            seen.add(lr_norm)
+            mapped.append(lr_norm)
+        sub_list = []
+        for rd in remote_dirs:
+            rd_norm = _normalize_dir_path(rd)
+            if not rd_norm:
+                continue
+            rel = None
+            for rr in r_roots_sorted:
+                if rd_norm == rr:
+                    rel = ""
+                    break
+                if rd_norm.startswith(rr):
+                    rel = rd_norm[len(rr):]
+                    break
+            if rel:
+                cand = _normalize_dir_path(lr_norm + rel)
+                if cand and cand not in seen:
+                    seen.add(cand)
+                    sub_list.append(cand)
+        sub_list.sort(key=lambda x: x.lower())
+        mapped.extend(sub_list)
+        if len(mapped) >= HDD_DIRS_MAX_COUNT:
+            break
+    return mapped[:HDD_DIRS_MAX_COUNT]
+
+
+def _scan_hdd_dirs_for_roots(roots, max_depth=HDD_DIRS_MAX_DEPTH, max_count=HDD_DIRS_MAX_COUNT):
+    result = []
+    seen = set()
+    for root in roots:
+        r_norm = _normalize_dir_path(root)
+        if not r_norm or not os.path.isdir(r_norm):
+            continue
+        if r_norm not in seen:
+            seen.add(r_norm)
+            result.append(r_norm)
+        sub_dirs = []
+        stack = [(r_norm, 0)]
+        while stack and (len(result) + len(sub_dirs)) < max_count:
+            cur_dir, depth = stack.pop()
+            if depth >= max_depth:
+                continue
+            try:
+                children = []
+                with os.scandir(cur_dir) as it:
+                    for entry in it:
+                        try:
+                            name = entry.name
+                            if not name or name.startswith("."):
+                                continue
+                            if name.lower() in _HDD_DIRS_IGNORE:
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                child_p = _normalize_dir_path(entry.path)
+                                if child_p and child_p not in seen:
+                                    seen.add(child_p)
+                                    children.append(child_p)
+                        except Exception:
+                            pass
+                children.sort(key=lambda x: x.lower())
+                for cp in children:
+                    sub_dirs.append(cp)
+                    if (len(result) + len(sub_dirs)) >= max_count:
+                        break
+                    stack.append((cp, depth + 1))
+            except Exception:
+                pass
+        sub_dirs.sort(key=lambda x: x.lower())
+        result.extend(sub_dirs)
+        if len(result) >= max_count:
+            break
+    return result[:max_count]
+
+
+def _update_remote_hdd_dirs(sender_ip, remote_roots, remote_dirs):
+    ip_s = str(sender_ip or "").strip()
+    if not ip_s:
+        return False
+    clean_roots = _sanitize_dir_list(remote_roots, max_items=20)
+    clean_dirs = _sanitize_dir_list(remote_dirs)
+    if not clean_dirs:
+        return False
+
+    # Kontrola, zda nektery lokalni root tohoto boxu neni sitovy mount (CIFS/NFS) ze sender_ip
+    local_roots = _get_local_hdd_roots()
+    net_local_roots = []
+    for lr in local_roots:
+        is_net, srv_ip, _fs, _mp = _detect_mount_info(lr)
+        if is_net and srv_ip == ip_s:
+            net_local_roots.append(lr)
+
+    mapped_local = (
+        _map_remote_dirs_to_local_roots(net_local_roots, clean_roots, clean_dirs)
+        if net_local_roots
+        else []
+    )
+
+    changed = False
+    with _HDD_DIRS_LOCK:
+        old_entry = HDD_DIRS_CACHE["remote"].get(ip_s)
+        new_entry = {"roots": clean_roots, "dirs": clean_dirs}
+        if old_entry != new_entry:
+            HDD_DIRS_CACHE["remote"][ip_s] = new_entry
+            changed = True
+        if mapped_local:
+            if (
+                HDD_DIRS_CACHE.get("local_dirs") != mapped_local
+                or HDD_DIRS_CACHE.get("local_roots") != net_local_roots
+                or not HDD_DIRS_CACHE.get("local_is_network")
+            ):
+                HDD_DIRS_CACHE["local_roots"] = list(net_local_roots)
+                HDD_DIRS_CACHE["local_dirs"] = list(mapped_local)
+                HDD_DIRS_CACHE["local_is_network"] = True
+                changed = True
+        if changed:
+            _save_hdd_dirs_cache_locked()
+    return changed
+
+
+def get_cached_hdd_dirs(box):
+    with _HDD_DIRS_LOCK:
+        if box is None:
+            return list(HDD_DIRS_CACHE.get("local_dirs", []))
+        ip_s = str(box.get("ip", "") or "").strip()
+        entry = HDD_DIRS_CACHE.get("remote", {}).get(ip_s)
+        if isinstance(entry, dict):
+            return list(entry.get("dirs", []))
+    return []
+
+
+def _push_local_hdd_dirs_to_partners():
+    with _HDD_DIRS_LOCK:
+        if HDD_DIRS_CACHE.get("local_is_network"):
+            return
+        roots = list(HDD_DIRS_CACHE.get("local_roots", []))
+        dirs = list(HDD_DIRS_CACHE.get("local_dirs", []))
+    if not dirs:
+        return
+    body = json.dumps({"roots": roots, "dirs": dirs}).encode("utf-8")
+
+    def _send_one(b):
+        try:
+            url = "http://%s:%d/rt499_dirs" % (b["ip"], HDD_DIRS_SYNC_PORT)
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                resp.read()
+        except Exception:
+            pass
+
+    for b in get_active_boxes():
+        try:
+            threading.Thread(target=_send_one, args=(b,), daemon=True).start()
+        except Exception:
+            pass
+
+
+def _pull_remote_hdd_dirs_from_box(box, timeout=2.0):
+    if not box or not box.get("ip"):
+        return False
+    try:
+        url = "http://%s:%d/rt499_dirs" % (box["ip"], HDD_DIRS_SYNC_PORT)
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(65536)
+        data = json.loads(raw.decode("utf-8", errors="ignore"))
+        if isinstance(data, dict) and not data.get("local_is_network"):
+            r_roots = data.get("roots", [])
+            r_dirs = data.get("dirs", [])
+            if isinstance(r_dirs, list) and r_dirs:
+                _update_remote_hdd_dirs(box["ip"], r_roots, r_dirs)
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _pull_all_remote_hdd_dirs_async():
+    if is_plugin_disabled() or not is_hdd_folder_picker_enabled():
+        return
+
+    def _worker():
+        for b in get_active_boxes():
+            _pull_remote_hdd_dirs_from_box(b, timeout=2.0)
+
+    try:
+        threading.Thread(target=_worker, daemon=True).start()
+    except Exception:
+        pass
+
+
+def _rescan_local_hdd_dirs_and_push(force_push=False):
+    roots = _get_local_hdd_roots()
+    local_disk_roots = []
+    has_net_root = False
+    for r in roots:
+        is_net, _srv_ip, _fs, _mp = _detect_mount_info(r)
+        if is_net:
+            has_net_root = True
+        else:
+            local_disk_roots.append(r)
+
+    if not local_disk_roots:
+        if has_net_root:
+            with _HDD_DIRS_LOCK:
+                if not HDD_DIRS_CACHE.get("local_is_network"):
+                    HDD_DIRS_CACHE["local_is_network"] = True
+                    _save_hdd_dirs_cache_locked()
+        return [], False
+
+    scanned = _scan_hdd_dirs_for_roots(local_disk_roots)
+    changed = False
+    with _HDD_DIRS_LOCK:
+        if (
+            HDD_DIRS_CACHE.get("local_dirs") != scanned
+            or HDD_DIRS_CACHE.get("local_roots") != local_disk_roots
+            or HDD_DIRS_CACHE.get("local_is_network")
+        ):
+            HDD_DIRS_CACHE["local_roots"] = list(local_disk_roots)
+            HDD_DIRS_CACHE["local_dirs"] = list(scanned)
+            HDD_DIRS_CACHE["local_is_network"] = False
+            _save_hdd_dirs_cache_locked()
+            changed = True
+
+    if (changed or force_push) and scanned:
+        _push_local_hdd_dirs_to_partners()
+    return scanned, changed
+
+
+def _allowed_sync_sender_ips():
+    allowed = set(["127.0.0.1"])
+    for b in get_active_boxes():
+        ip_s = str(b.get("ip", "") or "").strip()
+        if ip_s:
+            allowed.add(ip_s)
+    for lr in _get_local_hdd_roots():
+        is_net, srv_ip, _fs, _mp = _detect_mount_info(lr)
+        if is_net and srv_ip:
+            allowed.add(srv_ip)
+    return allowed
+
+
+class _ReuseThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+    def do_GET(self):
+        if self.path.split("?", 1)[0] != "/rt499_dirs":
+            self.send_response(404)
+            self.end_headers()
+            return
+        with _HDD_DIRS_LOCK:
+            payload = {
+                "roots": list(HDD_DIRS_CACHE.get("local_roots", [])),
+                "dirs": list(HDD_DIRS_CACHE.get("local_dirs", [])),
+                "local_is_network": bool(HDD_DIRS_CACHE.get("local_is_network", False)),
+            }
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        if self.path.split("?", 1)[0] != "/rt499_dirs":
+            self.send_response(404)
+            self.end_headers()
+            return
+        sender_ip = self.client_address[0] if self.client_address else ""
+        if sender_ip not in _allowed_sync_sender_ips():
+            self.send_response(403)
+            self.end_headers()
+            return
+        try:
+            clen = int(self.headers.get("Content-Length", "0"))
+        except Exception:
+            clen = 0
+        if clen <= 0 or clen > 65536:
+            self.send_response(400)
+            self.end_headers()
+            return
+        try:
+            raw = self.rfile.read(clen)
+            data = json.loads(raw.decode("utf-8", errors="ignore"))
+            if isinstance(data, dict):
+                _update_remote_hdd_dirs(
+                    sender_ip,
+                    data.get("roots", []),
+                    data.get("dirs", []),
+                )
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"OK")
+        except Exception:
+            self.send_response(400)
+            self.end_headers()
+
+
+def _hdd_inotify_watch_loop():
+    # Sledovani zmen slozek na lokalnim HDD pres Linux inotify (nulove buzeni uspanych disku)
+    if _HDD_WATCH_STOP.wait(2.0):
+        return
+
+    scanned, _changed = _rescan_local_hdd_dirs_and_push(force_push=True)
+
+    # Spustime inotify pouze pokud ma tento box vlastni lokalni HDD
+    with _HDD_DIRS_LOCK:
+        is_net_only = bool(HDD_DIRS_CACHE.get("local_is_network"))
+    if is_net_only:
+        return
+
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        inotify_init = libc.inotify_init
+        inotify_init.restype = ctypes.c_int
+        inotify_add_watch = libc.inotify_add_watch
+        inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+        inotify_add_watch.restype = ctypes.c_int
+        inotify_rm_watch = libc.inotify_rm_watch
+        inotify_rm_watch.argtypes = [ctypes.c_int, ctypes.c_int]
+        inotify_rm_watch.restype = ctypes.c_int
+    except Exception:
+        return
+
+    IN_MOVED_FROM = 0x00000040
+    IN_MOVED_TO = 0x00000080
+    IN_CREATE = 0x00000100
+    IN_DELETE = 0x00000200
+    IN_DELETE_SELF = 0x00000400
+    IN_MOVE_SELF = 0x00000800
+    IN_ISDIR = 0x40000000
+    WATCH_MASK = (
+        IN_CREATE
+        | IN_DELETE
+        | IN_MOVED_FROM
+        | IN_MOVED_TO
+        | IN_DELETE_SELF
+        | IN_MOVE_SELF
+    )
+
+    fd = inotify_init()
+    if fd < 0:
+        return
+
+    path_to_wd = {}
+
+    def _sync_watches(dir_list):
+        target_set = set(dir_list or [])
+        for old_p in list(path_to_wd.keys()):
+            if old_p not in target_set:
+                old_wd = path_to_wd.pop(old_p, None)
+                if old_wd is not None and old_wd >= 0:
+                    try:
+                        inotify_rm_watch(fd, old_wd)
+                    except Exception:
+                        pass
+        for p in dir_list or []:
+            if p not in path_to_wd and os.path.isdir(p):
+                try:
+                    wd = inotify_add_watch(fd, p.encode("utf-8"), WATCH_MASK)
+                    if wd >= 0:
+                        path_to_wd[p] = wd
+                except Exception:
+                    pass
+
+    try:
+        _sync_watches(scanned)
+        pending_rescan_at = 0.0
+        while not _HDD_WATCH_STOP.is_set():
+            if not path_to_wd:
+                # Pokud disk nebyl pri startu pripojen, zkontrolujeme pripojeni po 30 s
+                if _HDD_WATCH_STOP.wait(30.0):
+                    break
+                scanned, _ch = _rescan_local_hdd_dirs_and_push(force_push=False)
+                _sync_watches(scanned)
+                continue
+
+            timeout_s = 0.4 if pending_rescan_at > 0 else 1.0
+            try:
+                rlist, _, _ = select.select([fd], [], [], timeout_s)
+            except Exception:
+                break
+
+            if rlist:
+                try:
+                    data = os.read(fd, 65536)
+                except Exception:
+                    break
+                off = 0
+                dir_changed = False
+                while off + 16 <= len(data):
+                    _ewd, mask, _cookie, nlen = struct.unpack_from("iIII", data, off)
+                    off += 16 + nlen
+                    if mask & (IN_ISDIR | IN_DELETE_SELF | IN_MOVE_SELF):
+                        dir_changed = True
+                if dir_changed:
+                    pending_rescan_at = time.monotonic() + 1.5
+
+            if pending_rescan_at > 0 and time.monotonic() >= pending_rescan_at:
+                pending_rescan_at = 0.0
+                new_dirs, _ch = _rescan_local_hdd_dirs_and_push(force_push=False)
+                _sync_watches(new_dirs)
+    finally:
+        try:
+            os.close(fd)
+        except Exception:
+            pass
+
+
+def start_hdd_dir_services():
+    global _HDD_SYNC_SERVER, _HDD_SYNC_THREAD, _HDD_WATCH_THREAD
+    if is_plugin_disabled() or not is_hdd_folder_picker_enabled():
+        stop_hdd_dir_services()
+        return
+
+    # 1. Spusteni lehkeho LAN HTTP serveru pro prijem a predavani seznamu slozek
+    if _HDD_SYNC_SERVER is None:
+        try:
+            srv = _ReuseThreadingHTTPServer(("0.0.0.0", HDD_DIRS_SYNC_PORT), _HddDirSyncHandler)
+            srv.timeout = 1.0
+            _HDD_SYNC_SERVER = srv
+            _HDD_SYNC_THREAD = threading.Thread(target=srv.serve_forever, daemon=True)
+            _HDD_SYNC_THREAD.start()
+        except Exception:
+            _HDD_SYNC_SERVER = None
+
+    # 2. Spusteni inotify watcher vlakna pro lokalni HDD
+    if _HDD_WATCH_THREAD is None or not _HDD_WATCH_THREAD.is_alive():
+        _HDD_WATCH_STOP.clear()
+        try:
+            _HDD_WATCH_THREAD = threading.Thread(target=_hdd_inotify_watch_loop, daemon=True)
+            _HDD_WATCH_THREAD.start()
+        except Exception:
+            _HDD_WATCH_THREAD = None
+
+    # 3. Nacteni aktualnich seznamu slozek z partnerskych boxu na pozadi
+    _pull_all_remote_hdd_dirs_async()
+
+
+def stop_hdd_dir_services():
+    global _HDD_SYNC_SERVER, _HDD_SYNC_THREAD, _HDD_WATCH_THREAD
+    _HDD_WATCH_STOP.set()
+    srv = _HDD_SYNC_SERVER
+    _HDD_SYNC_SERVER = None
+    _HDD_SYNC_THREAD = None
+    _HDD_WATCH_THREAD = None
+    if srv is not None:
+        def _close_srv(s):
+            try:
+                s.shutdown()
+            except Exception:
+                pass
+            try:
+                s.server_close()
+            except Exception:
+                pass
+        try:
+            threading.Thread(target=_close_srv, args=(srv,), daemon=True).start()
+        except Exception:
+            pass
+
+
+_load_hdd_dirs_cache()
+
 def _ip_list_to_str(ip_val):
     try:
         if not ip_val or len(ip_val) != 4:
@@ -350,6 +1019,13 @@ def get_auto_cleanup_days():
 def is_live_rec_selector_enabled():
     try:
         return bool(config.plugins.remotetimerselect.live_rec_selector.value)
+    except Exception:
+        return False
+
+
+def is_hdd_folder_picker_enabled():
+    try:
+        return bool(config.plugins.remotetimerselect.hdd_folder_picker.value)
     except Exception:
         return False
 
@@ -453,6 +1129,10 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             (
                 getConfigListEntry("Výběr boxu i tlačítkem REC (doporučeno Ano)", cfg.live_rec_selector),
                 "Při stisku REC při sledování TV otevře výběr přijímače (vypnuto = klasické chování OpenATV).",
+            ),
+            (
+                getConfigListEntry("Výběr cesty k záznamu", cfg.hdd_folder_picker),
+                "Zapne listování všemi složkami na HDD v okně Posun času. Hlavní box sleduje změny složek na pozadí (bez probouzení disku) a rozesílá je partnerským boxům.",
             ),
             (
                 getConfigListEntry("Auto-mazání hotových/selhaných (dny)", cfg.auto_cleanup_days),
@@ -2924,7 +3604,10 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
         self["key_green"] = StaticText("ZELENÁ/OK = Nahrát")
         self["key_blue"] = StaticText("MODRÁ = Pouze přepnout")
         self["footnote"] = StaticText("VLEVO/VPRAVO = změna")
-        self["description"] = StaticText(
+        if is_hdd_folder_picker_enabled():
+            self["description"] = StaticText("Na posledním řádku můžete šipkami doleva/doprava vybrat libovolnou složku na HDD pro uložení záznamu (seznam složek je v cache a automaticky se synchronizuje při založení či smazání složky). Zvolená složka zůstane uložena i pro další záznamy, dokud ji ručně nezměníte.")
+        else:
+            self["description"] = StaticText(
             "Pokud jste v seznamu záznamů v jiné složce, než je zadána jako výchozí pro záznam, "
             "na posledním řádku máte možnost okamžité změny složky pro záznam šipkami doleva/doprava. "
             "Vždy je k dispozici výchozí složka, nebo ta, ve které aktuálně jste v mediaplayeru - platí i pro vzdálené boxy. "
@@ -2938,23 +3621,56 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
         self.cfg_after = ConfigSelectionNumber(0, 180, 1, default=val_after)
         self.cfg_infinite = ConfigYesNo(default=False)
 
+        hdd_picker_active = is_hdd_folder_picker_enabled()
+        hdd_dirs_verified = False
         if box is None:
-            local_locs = get_local_locations_list()
-            if local_locs:
-                loc_choices = [(p, p) for p in local_locs]
+            if hdd_picker_active:
+                hdd_locs = get_cached_hdd_dirs(None)
+                if hdd_locs:
+                    loc_choices = [(p, p) for p in hdd_locs]
+                    hdd_dirs_verified = True
+                else:
+                    local_locs = get_local_locations_list()
+                    loc_choices = (
+                        [(p, p) for p in local_locs]
+                        if local_locs
+                        else [("", "Výchozí cesta přijímače")]
+                    )
             else:
-                loc_choices = [("", "Výchozí cesta přijímače")]
+                local_locs = get_local_locations_list()
+                if local_locs:
+                    loc_choices = [(p, p) for p in local_locs]
+                else:
+                    loc_choices = [("", "Výchozí cesta přijímače")]
         else:
-            cached_locs = get_cached_remote_locations(box)
-            if cached_locs:
-                loc_choices = [(p, p) for p in cached_locs]
+            if hdd_picker_active:
+                hdd_locs = get_cached_hdd_dirs(box)
+                if hdd_locs:
+                    loc_choices = [(p, p) for p in hdd_locs]
+                    hdd_dirs_verified = True
+                else:
+                    cached_locs = get_cached_remote_locations(box)
+                    if cached_locs:
+                        loc_choices = [(p, p) for p in cached_locs]
+                    else:
+                        loc_choices = [("", "Automaticky (aktuální na boxu)")]
+                        sync_timer_cache_async()
             else:
-                loc_choices = [("", "Automaticky (aktuální na boxu)")]
-                sync_timer_cache_async()
+                cached_locs = get_cached_remote_locations(box)
+                if cached_locs:
+                    loc_choices = [(p, p) for p in cached_locs]
+                else:
+                    loc_choices = [("", "Automaticky (aktuální na boxu)")]
+                    sync_timer_cache_async()
 
-        saved_dir = str(default_dirname or "").strip()
+        saved_dir = _normalize_dir_path(default_dirname) if default_dirname else ""
         choice_keys = [c[0] for c in loc_choices]
-        if saved_dir and saved_dir not in choice_keys and saved_dir.startswith("/"):
+        if (
+            saved_dir
+            and saved_dir not in choice_keys
+            and saved_dir.startswith("/")
+            and not hdd_dirs_verified
+        ):
             loc_choices.append((saved_dir, saved_dir))
             choice_keys.append(saved_dir)
 
@@ -3371,6 +4087,12 @@ def _sync_timer_cache_worker():
                 new_locations[(box["ip"], int(box["port"]))] = locs
         except Exception:
             pass
+
+        if is_hdd_folder_picker_enabled():
+            try:
+                _pull_remote_hdd_dirs_from_box(box, timeout=2.0)
+            except Exception:
+                pass
 
     with _CACHE_LOCK:
         REMOTE_TIMER_CACHE = new_items
@@ -4533,12 +5255,14 @@ def uninstall_plugin(session):
     def _uninstall_worker():
         try:
             stop_cache_timer()
+            stop_hdd_dir_services()
             clear_timer_cache()
-            try:
-                if os.path.exists(TRUNCATED_RECS_FILE):
-                    os.remove(TRUNCATED_RECS_FILE)
-            except Exception:
-                pass
+            for fpath in (TRUNCATED_RECS_FILE, HDD_DIRS_CACHE_FILE):
+                try:
+                    if os.path.exists(fpath):
+                        os.remove(fpath)
+                except Exception:
+                    pass
 
             # 1. Odinstalace pres opkg (pokud byl balicek instalovan pres IPK)
             for pkg_name in (
@@ -6869,10 +7593,15 @@ def start_cache_timer():
 def apply_plugin_enabled_state():
     if is_plugin_disabled():
         stop_cache_timer()
+        stop_hdd_dir_services()
         clear_timer_cache()
     else:
         sync_timer_cache_async()
         start_cache_timer()
+        if is_hdd_folder_picker_enabled():
+            start_hdd_dir_services()
+        else:
+            stop_hdd_dir_services()
 
 
 def on_session_start(reason, **kwargs):
@@ -6882,6 +7611,9 @@ def on_session_start(reason, **kwargs):
         install_epg_list_marks_hook()
         install_notification_timeout_hook()
         apply_plugin_enabled_state()
+    elif reason == 1:
+        stop_cache_timer()
+        stop_hdd_dir_services()
 
 
 def get_current_live_event(session):
