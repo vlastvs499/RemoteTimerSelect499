@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.17 cz
+# Remote Timer Select - ver.4.18 cz
 import base64
 import calendar
 import ctypes
@@ -59,7 +59,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.17"
+PLUGIN_VERSION = "4.18"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -2966,6 +2966,7 @@ class CombinedTimersScreen(Screen):
         self._blink_step = 0
         self._blink_timer = None
         self._width_cache = {}
+        self._last_path_text = None
 
         desktop_w = 1920
         try:
@@ -2981,7 +2982,8 @@ class CombinedTimersScreen(Screen):
             rows_h = (840 // item_h) * item_h
             self.skin = (
                 '<screen name="CombinedTimersScreen" position="50,55" size="1820,970" title="Všechny časovače">'
-                '<widget source="title_text" render="Label" position="25,15" size="1770,50" font="Regular;34" foregroundColor="#00ffcc33" noWrap="1" />'
+                '<widget source="title_text" render="Label" position="25,15" size="1010,50" font="Regular;34" foregroundColor="#00ffcc33" valign="center" noWrap="1" />'
+                '<widget source="path_text" render="Label" position="1045,15" size="750,50" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 '<widget name="list" position="25,75" size="1770,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />'
                 '<widget source="hint_ok" render="Label" position="25,922" size="190,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
                 '<widget source="hint_red" render="Label" position="215,922" size="130,38" font="Regular;26" foregroundColor="#00ff5555" noWrap="1" />'
@@ -3000,7 +3002,8 @@ class CombinedTimersScreen(Screen):
             rows_h = (546 // item_h) * item_h
             self.skin = (
                 '<screen name="CombinedTimersScreen" position="30,35" size="1220,650" title="Všechny časovače">'
-                '<widget source="title_text" render="Label" position="15,10" size="1190,36" font="Regular;24" foregroundColor="#00ffcc33" noWrap="1" />'
+                '<widget source="title_text" render="Label" position="15,10" size="670,36" font="Regular;24" foregroundColor="#00ffcc33" valign="center" noWrap="1" />'
+                '<widget source="path_text" render="Label" position="695,10" size="510,36" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 '<widget name="list" position="15,52" size="1190,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />'
                 '<widget source="hint_ok" render="Label" position="15,606" size="135,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
                 '<widget source="hint_red" render="Label" position="150,606" size="92,32" font="Regular;18" foregroundColor="#00ff5555" noWrap="1" />'
@@ -3018,6 +3021,7 @@ class CombinedTimersScreen(Screen):
         mc_entries = self._build_entries(blink_step=0)
 
         self["title_text"] = StaticText(title)
+        self["path_text"] = StaticText("")
         self["hint_ok"] = StaticText("OK = smazat  |")
         self["hint_red"] = StaticText("ČERVENÁ")
         self["hint_stop"] = StaticText("= stop REC  |")
@@ -3065,8 +3069,29 @@ class CombinedTimersScreen(Screen):
             except Exception:
                 self._blink_timer = None
 
+        try:
+            self["list"].onSelectionChanged.append(self._update_selected_path)
+        except Exception:
+            pass
+        self._update_selected_path()
         self.onClose.append(self._stop_blink_timer)
         self.onLayoutFinish.append(self._hide_measure_lbl)
+        self.onLayoutFinish.append(self._update_selected_path)
+
+    def _update_selected_path(self):
+        path_txt = ""
+        try:
+            cur = self["list"].getCurrent()
+            if cur and isinstance(cur[0], dict):
+                path_txt = str(cur[0].get("dirname") or "").strip()
+        except Exception:
+            path_txt = ""
+        if path_txt != self._last_path_text:
+            self._last_path_text = path_txt
+            try:
+                self["path_text"].setText(path_txt)
+            except Exception:
+                pass
 
     def _hide_measure_lbl(self):
         try:
@@ -6116,6 +6141,18 @@ def fetch_local_timers(session):
             tags_str = " ".join(_tags_to_list(raw_tags))
             trunc_state = _extract_trunc_state_from_tags(raw_tags)
 
+            justplay_flag = bool(getattr(t, "justplay", False))
+            raw_dirname = str(getattr(t, "dirname", "") or "").strip()
+            if justplay_flag:
+                dirname = ""
+            elif raw_dirname.startswith("/"):
+                dirname = _normalize_dir_path(raw_dirname)
+            elif filename.startswith("/"):
+                dirname = _normalize_dir_path(os.path.dirname(filename))
+            else:
+                local_roots = _get_local_hdd_roots()
+                dirname = local_roots[0] if local_roots else ""
+
             time_txt = _format_time_range(begin_ts, end_ts)
             state_txt = _format_timer_state(state_str, disabled_str, end_ts, now_ts)
 
@@ -6127,6 +6164,7 @@ def fetch_local_timers(session):
                     "tag": l_tag,
                     "local_obj": t,
                     "filename": filename,
+                    "dirname": dirname,
                     "sref": sref_str,
                     "sname": sname,
                     "name": name,
@@ -6171,6 +6209,17 @@ def fetch_remote_timers(box, timeout=4):
         disabled_str = _xml_text(item, "e2disabled", "0")
         tags_str = _xml_text(item, "e2tags", "")
         trunc_state = _extract_trunc_state_from_tags(tags_str)
+        justplay_str = _xml_text(item, "e2justplay", "0")
+        raw_loc = _xml_text(item, "e2location", "")
+        if justplay_str == "1":
+            dirname = ""
+        elif raw_loc and raw_loc.lower() != "none" and raw_loc.startswith("/"):
+            dirname = _normalize_dir_path(raw_loc)
+        elif filename.startswith("/"):
+            dirname = _normalize_dir_path(os.path.dirname(filename))
+        else:
+            rem_dirs = get_cached_hdd_dirs(box) or get_cached_remote_locations(box)
+            dirname = _normalize_dir_path(rem_dirs[0]) if rem_dirs else ""
 
         try:
             begin_ts = int(float(begin_str))
@@ -6194,6 +6243,7 @@ def fetch_remote_timers(box, timeout=4):
                 "tag": tag,
                 "local_obj": None,
                 "filename": filename,
+                "dirname": dirname,
                 "sref": sref,
                 "sname": sname,
                 "name": name,
@@ -6230,6 +6280,8 @@ def _change_remote_timer_end_raw(box, timer_item, new_end_ts):
         "tags": clean_tags,
         "deleteOldOnSave": "1",
     }
+    if timer_item.get("dirname"):
+        params["dirname"] = timer_item["dirname"]
     url = url_base + urllib.parse.urlencode(params)
     req = _build_request(box, url)
     with urllib.request.urlopen(req, timeout=6) as resp:
