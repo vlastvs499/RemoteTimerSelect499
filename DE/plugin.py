@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.15 de
+# Remote Timer Select - ver.4.16 de
 import base64
 import calendar
 from datetime import datetime
@@ -54,7 +54,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.15"
+PLUGIN_VERSION = "4.16"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -2638,7 +2638,7 @@ def _lookup_timer_epg_info(timer_item):
 class ChangeTimerEndScreen(Screen):
     def __init__(self, session, timer_item, max_end_ts=None, next_timer_info=""):
         Screen.__init__(self, session)
-        self.setTitle("REC-Ende ändern")
+        self.setTitle("")
         self.timer_item = timer_item
         self.orig_end = int(timer_item["end"])
         self.cur_end = self.orig_end
@@ -2663,17 +2663,19 @@ class ChangeTimerEndScreen(Screen):
         if is_fhd:
             win_w, win_h = 1280, 440
             pad_x = 40
+            bar_h, sep_h = 74, 2
             clock_w, clock_gap = 125, 18
             f_title, f_info, f_time, f_limit, f_hint = 34, 30, 52, 26, 26
-            y_title, y_info, y_time, y_limit, y_hint = 25, 95, 175, 285, 365
-            h_title, h_info, h_time, h_limit, h_hint = 50, 50, 75, 45, 45
+            y_info, y_time, y_limit, y_hint = 100, 178, 285, 365
+            h_info, h_time, h_limit, h_hint = 46, 75, 44, 44
         else:
             win_w, win_h = 900, 320
             pad_x = 28
+            bar_h, sep_h = 54, 1
             clock_w, clock_gap = 92, 14
             f_title, f_info, f_time, f_limit, f_hint = 24, 21, 36, 18, 18
-            y_title, y_info, y_time, y_limit, y_hint = 18, 68, 125, 205, 262
-            h_title, h_info, h_time, h_limit, h_hint = 36, 36, 55, 34, 34
+            y_info, y_time, y_limit, y_hint = 72, 128, 206, 264
+            h_info, h_time, h_limit, h_hint = 34, 54, 32, 32
 
         pos_x = max(20, (desktop_w - win_w) // 2)
         pos_y = max(20, (desktop_h - win_h) // 2)
@@ -2682,18 +2684,22 @@ class ChangeTimerEndScreen(Screen):
         clock_x = pad_x + inner_w - clock_w
 
         self.skin = (
-            '<screen name="ChangeTimerEndScreen" position="%d,%d" size="%d,%d" title="REC-Ende ändern">'
-            '<widget source="title_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" noWrap="1" />'
-            '<widget source="clock_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" halign="right" noWrap="1" />'
-            '<widget source="info_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00cccccc" noWrap="1" />'
-            '<widget source="time_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffffff" halign="center" noWrap="1" />'
-            '<widget source="limit_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffaa44" halign="center" noWrap="1" />'
-            '<widget source="hint_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" halign="center" noWrap="1" />'
+            '<screen name="ChangeTimerEndScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#18000000">'
+            '<eLabel position="0,0" size="%d,%d" backgroundColor="#0c181818" zPosition="0" />'
+            '<eLabel position="0,%d" size="%d,%d" backgroundColor="#003c3c3c" zPosition="1" />'
+            '<widget source="title_lbl" render="Label" position="%d,0" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" backgroundColor="#0c181818" transparent="1" valign="center" noWrap="1" zPosition="2" />'
+            '<widget source="clock_lbl" render="Label" position="%d,0" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" backgroundColor="#0c181818" transparent="1" halign="right" valign="center" noWrap="1" zPosition="2" />'
+            '<widget source="info_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00cccccc" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+            '<widget source="time_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffffff" backgroundColor="#18000000" transparent="1" halign="center" valign="center" noWrap="1" />'
+            '<widget source="limit_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffaa44" backgroundColor="#18000000" transparent="1" halign="center" valign="center" noWrap="1" />'
+            '<widget source="hint_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" halign="center" valign="center" noWrap="1" />'
             "</screen>"
         ) % (
             pos_x, pos_y, win_w, win_h,
-            pad_x, y_title, title_w, h_title, f_title,
-            clock_x, y_title, clock_w, h_title, f_title,
+            win_w, bar_h,
+            bar_h, win_w, sep_h,
+            pad_x, title_w, bar_h, f_title,
+            clock_x, clock_w, bar_h, f_title,
             pad_x, y_info, inner_w, h_info, f_info,
             pad_x, y_time, inner_w, h_time, f_time,
             pad_x, y_limit, inner_w, h_limit, f_limit,
