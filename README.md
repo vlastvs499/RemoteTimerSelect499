@@ -2,7 +2,7 @@
 
 > **Language / Jazyk / Sprache:** **English** | [Čeština (README_CZ.md)](README_CZ.md) | [Deutsch (README_DE.md)](README_DE.md)
 
-A lightweight replacement for the **Partnerbox** plugin for **OpenATV / Enigma2 (Python 3)**.
+Replacement for the **RemoteTimer** plugin for **OpenATV / Enigma2 (Python 3)**.
 Schedule, view, and manage timers across your local receiver and up to **4 remote Enigma2 receivers** directly from the EPG or live TV — fully configurable using the remote control.
 
 ## Features
