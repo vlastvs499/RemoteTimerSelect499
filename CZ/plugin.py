@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.14 cz
+# Remote Timer Select - ver.4.15 cz
 import base64
 import calendar
 from datetime import datetime
@@ -54,7 +54,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.14"
+PLUGIN_VERSION = "4.15"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -2647,6 +2647,8 @@ class ChangeTimerEndScreen(Screen):
         if self.min_end > self.orig_end:
             self.min_end = self.orig_end
         self.max_end = int(max_end_ts) if max_end_ts else None
+        self._clock_timer = None
+        self._last_clock_str = ""
 
         desktop_w = 1920
         desktop_h = 1080
@@ -2659,14 +2661,16 @@ class ChangeTimerEndScreen(Screen):
 
         is_fhd = desktop_w >= 1920
         if is_fhd:
-            win_w, win_h = 1220, 440
+            win_w, win_h = 1280, 440
             pad_x = 40
+            clock_w, clock_gap = 125, 18
             f_title, f_info, f_time, f_limit, f_hint = 34, 30, 52, 26, 26
             y_title, y_info, y_time, y_limit, y_hint = 25, 95, 175, 285, 365
             h_title, h_info, h_time, h_limit, h_hint = 50, 50, 75, 45, 45
         else:
-            win_w, win_h = 860, 320
+            win_w, win_h = 900, 320
             pad_x = 28
+            clock_w, clock_gap = 92, 14
             f_title, f_info, f_time, f_limit, f_hint = 24, 21, 36, 18, 18
             y_title, y_info, y_time, y_limit, y_hint = 18, 68, 125, 205, 262
             h_title, h_info, h_time, h_limit, h_hint = 36, 36, 55, 34, 34
@@ -2674,10 +2678,13 @@ class ChangeTimerEndScreen(Screen):
         pos_x = max(20, (desktop_w - win_w) // 2)
         pos_y = max(20, (desktop_h - win_h) // 2)
         inner_w = win_w - (2 * pad_x)
+        title_w = inner_w - clock_w - clock_gap
+        clock_x = pad_x + inner_w - clock_w
 
         self.skin = (
             '<screen name="ChangeTimerEndScreen" position="%d,%d" size="%d,%d" title="Změna konce REC">'
             '<widget source="title_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" noWrap="1" />'
+            '<widget source="clock_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" halign="right" noWrap="1" />'
             '<widget source="info_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00cccccc" noWrap="1" />'
             '<widget source="time_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffffff" halign="center" noWrap="1" />'
             '<widget source="limit_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffaa44" halign="center" noWrap="1" />'
@@ -2685,7 +2692,8 @@ class ChangeTimerEndScreen(Screen):
             "</screen>"
         ) % (
             pos_x, pos_y, win_w, win_h,
-            pad_x, y_title, inner_w, h_title, f_title,
+            pad_x, y_title, title_w, h_title, f_title,
+            clock_x, y_title, clock_w, h_title, f_title,
             pad_x, y_info, inner_w, h_info, f_info,
             pad_x, y_time, inner_w, h_time, f_time,
             pad_x, y_limit, inner_w, h_limit, f_limit,
@@ -2696,10 +2704,11 @@ class ChangeTimerEndScreen(Screen):
         title_prefix = "Změna konce REC [%s]: " % timer_item["tag"]
         disp_name = str(timer_item.get("name") or "")
         dur_suffix = (" (%d min)" % epg_dur_min) if epg_dur_min else ""
-        if dur_suffix and (len(title_prefix) + len(disp_name) + len(dur_suffix)) > 64:
-            max_n = max(12, 64 - len(title_prefix) - len(dur_suffix) - 1)
+        if dur_suffix and (len(title_prefix) + len(disp_name) + len(dur_suffix)) > 58:
+            max_n = max(12, 58 - len(title_prefix) - len(dur_suffix) - 1)
             disp_name = disp_name[:max_n].rstrip() + "\u2026"
         self["title_lbl"] = StaticText(title_prefix + disp_name + dur_suffix)
+        self["clock_lbl"] = StaticText("")
 
         dt_b = None
         try:
@@ -2744,7 +2753,35 @@ class ChangeTimerEndScreen(Screen):
             -1,
         )
 
+        self._refresh_clock()
         self._refresh_display()
+        try:
+            self._clock_timer = eTimer()
+            self._clock_timer.callback.append(self._refresh_clock)
+            self._clock_timer.start(1000, False)
+        except Exception:
+            self._clock_timer = None
+        self.onClose.append(self._stop_clock_timer)
+
+    def _stop_clock_timer(self):
+        if self._clock_timer is not None:
+            try:
+                self._clock_timer.stop()
+            except Exception:
+                pass
+            self._clock_timer = None
+
+    def _refresh_clock(self):
+        try:
+            now_str = datetime.now().strftime("%H:%M")
+        except Exception:
+            now_str = ""
+        if now_str != self._last_clock_str:
+            self._last_clock_str = now_str
+            try:
+                self["clock_lbl"].setText(now_str)
+            except Exception:
+                pass
 
     def _refresh_display(self):
         try:

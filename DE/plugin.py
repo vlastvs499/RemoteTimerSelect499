@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.13 de
+# Remote Timer Select - ver.4.15 de
 import base64
 import calendar
 from datetime import datetime
@@ -54,7 +54,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.13"
+PLUGIN_VERSION = "4.15"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -2477,6 +2477,164 @@ class CombinedTimersScreen(Screen):
         self.close(None)
 
 
+def _pick_best_epg_event(events, eit, t_begin, t_end, t_name):
+    if not events:
+        return None, None
+    norm_name = str(t_name or "").strip().lower()
+    is_inf = t_begin > 0 and t_end > t_begin and (t_end - t_begin) >= 82800
+    if t_begin > 0:
+        if is_inf or t_end <= t_begin:
+            probe_ts = t_begin + 120
+        else:
+            probe_ts = (t_begin + t_end) // 2
+    else:
+        probe_ts = 0
+
+    valid = []
+    for ev_id, ev_b, ev_d, ev_t in events:
+        try:
+            eb = int(ev_b or 0)
+            ed = int(ev_d or 0)
+            ei = int(ev_id or 0)
+        except Exception:
+            continue
+        if eb > 0 and ed > 0:
+            valid.append((ei, eb, ed, str(ev_t or "").strip()))
+
+    if not valid:
+        return None, None
+
+    # 1. Presna shoda podle EIT a casoveho okna
+    if eit > 0:
+        for ei, eb, ed, _et in valid:
+            if ei == eit and (t_begin <= 0 or (eb - 7200 <= t_begin <= eb + ed + 3600)):
+                return eb + ed, max(1, (ed + 30) // 60)
+
+    # 2. Shoda podle nazvu poradu nejblize zacatku casovace
+    if norm_name:
+        name_matches = []
+        for _ei, eb, ed, et in valid:
+            if et.lower() == norm_name and (
+                t_begin <= 0 or (eb - 7200 <= t_begin <= eb + ed + 3600)
+            ):
+                name_matches.append((abs(eb - t_begin), eb + ed, max(1, (ed + 30) // 60)))
+        if name_matches:
+            name_matches.sort(key=lambda x: x[0])
+            return name_matches[0][1], name_matches[0][2]
+
+    # 3. Udalost obsahujici stred casovace (u nekonecneho zacatek + 2 min)
+    if probe_ts > 0:
+        for _ei, eb, ed, _et in valid:
+            if eb <= probe_ts < (eb + ed):
+                return eb + ed, max(1, (ed + 30) // 60)
+
+    return None, None
+
+
+def _lookup_timer_epg_info(timer_item):
+    if not isinstance(timer_item, dict):
+        return None, None
+    raw_sref = str(timer_item.get("sref") or "").strip()
+    if not raw_sref:
+        return None, None
+
+    eit = int(timer_item.get("eit") or 0)
+    t_begin = int(timer_item.get("begin") or 0)
+    t_end = int(timer_item.get("end") or 0)
+    t_name = str(timer_item.get("name") or "").strip()
+    is_inf = t_begin > 0 and t_end > t_begin and (t_end - t_begin) >= 82800
+    probe_ts = (
+        (t_begin + 120)
+        if (is_inf or t_end <= t_begin)
+        else ((t_begin + t_end) // 2)
+    )
+
+    sref_candidates = [raw_sref]
+    norm_sref = _normalize_sref(raw_sref)
+    if norm_sref and norm_sref not in sref_candidates:
+        sref_candidates.append(norm_sref)
+
+    # 1. Lokalni eEPGCache (okamzite, funguje i pro vzdalene boxy se stejnymi kanaly)
+    try:
+        from enigma import eEPGCache
+
+        epgcache = eEPGCache.getInstance()
+        if epgcache is not None:
+            for cand_sref in sref_candidates:
+                if eit > 0:
+                    try:
+                        ev = epgcache.lookupEventId(eServiceReference(cand_sref), eit)
+                        if ev is not None:
+                            eb = int(ev.getBeginTime() or 0)
+                            ed = int(ev.getDuration() or 0)
+                            if eb > 0 and ed > 0 and (
+                                t_begin <= 0 or (eb - 7200 <= t_begin <= eb + ed + 3600)
+                            ):
+                                return eb + ed, max(1, (ed + 30) // 60)
+                    except Exception:
+                        pass
+
+                if t_begin > 0:
+                    try:
+                        search_start = max(0, t_begin - 7200)
+                        rows = epgcache.lookupEvent(
+                            ["IBDT", (cand_sref, 0, search_start, 240)]
+                        )
+                        if rows:
+                            epg_end, epg_dur = _pick_best_epg_event(
+                                rows, eit, t_begin, t_end, t_name
+                            )
+                            if epg_end and epg_dur:
+                                return epg_end, epg_dur
+                    except Exception:
+                        pass
+
+                if probe_ts > 0:
+                    try:
+                        ev = epgcache.lookupEventTime(
+                            eServiceReference(cand_sref), probe_ts
+                        )
+                        if ev is not None:
+                            eb = int(ev.getBeginTime() or 0)
+                            ed = int(ev.getDuration() or 0)
+                            if eb > 0 and ed > 0:
+                                return eb + ed, max(1, (ed + 30) // 60)
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+
+    # 2. Zaloha pres OpenWebif /web/epgservice u vzdaleneho boxu
+    if not timer_item.get("is_local") and timer_item.get("box"):
+        box = timer_item["box"]
+        try:
+            url = "http://%s:%d/web/epgservice?%s" % (
+                box["ip"],
+                box["port"],
+                urllib.parse.urlencode({"sRef": raw_sref}),
+            )
+            req = _build_request(box, url)
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                xml_data = resp.read()
+            root = ET.fromstring(xml_data)
+            rem_events = []
+            for item in root.findall("e2event"):
+                ev_id = _xml_text(item, "e2eventid", "0")
+                ev_b = _xml_text(item, "e2eventstart", "0")
+                ev_d = _xml_text(item, "e2eventduration", "0")
+                ev_t = _xml_text(item, "e2eventtitle", "")
+                rem_events.append((ev_id, ev_b, ev_d, ev_t))
+            epg_end, epg_dur = _pick_best_epg_event(
+                rem_events, eit, t_begin, t_end, t_name
+            )
+            if epg_end and epg_dur:
+                return epg_end, epg_dur
+        except Exception:
+            pass
+
+    return None, None
+
+
 class ChangeTimerEndScreen(Screen):
     def __init__(self, session, timer_item, max_end_ts=None, next_timer_info=""):
         Screen.__init__(self, session)
@@ -2489,6 +2647,8 @@ class ChangeTimerEndScreen(Screen):
         if self.min_end > self.orig_end:
             self.min_end = self.orig_end
         self.max_end = int(max_end_ts) if max_end_ts else None
+        self._clock_timer = None
+        self._last_clock_str = ""
 
         desktop_w = 1920
         desktop_h = 1080
@@ -2501,14 +2661,16 @@ class ChangeTimerEndScreen(Screen):
 
         is_fhd = desktop_w >= 1920
         if is_fhd:
-            win_w, win_h = 1100, 440
+            win_w, win_h = 1280, 440
             pad_x = 40
+            clock_w, clock_gap = 125, 18
             f_title, f_info, f_time, f_limit, f_hint = 34, 30, 52, 26, 26
             y_title, y_info, y_time, y_limit, y_hint = 25, 95, 175, 285, 365
             h_title, h_info, h_time, h_limit, h_hint = 50, 50, 75, 45, 45
         else:
-            win_w, win_h = 780, 320
+            win_w, win_h = 900, 320
             pad_x = 28
+            clock_w, clock_gap = 92, 14
             f_title, f_info, f_time, f_limit, f_hint = 24, 21, 36, 18, 18
             y_title, y_info, y_time, y_limit, y_hint = 18, 68, 125, 205, 262
             h_title, h_info, h_time, h_limit, h_hint = 36, 36, 55, 34, 34
@@ -2516,10 +2678,13 @@ class ChangeTimerEndScreen(Screen):
         pos_x = max(20, (desktop_w - win_w) // 2)
         pos_y = max(20, (desktop_h - win_h) // 2)
         inner_w = win_w - (2 * pad_x)
+        title_w = inner_w - clock_w - clock_gap
+        clock_x = pad_x + inner_w - clock_w
 
         self.skin = (
             '<screen name="ChangeTimerEndScreen" position="%d,%d" size="%d,%d" title="REC-Ende ändern">'
             '<widget source="title_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" noWrap="1" />'
+            '<widget source="clock_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" halign="right" noWrap="1" />'
             '<widget source="info_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00cccccc" noWrap="1" />'
             '<widget source="time_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffffff" halign="center" noWrap="1" />'
             '<widget source="limit_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffaa44" halign="center" noWrap="1" />'
@@ -2527,23 +2692,45 @@ class ChangeTimerEndScreen(Screen):
             "</screen>"
         ) % (
             pos_x, pos_y, win_w, win_h,
-            pad_x, y_title, inner_w, h_title, f_title,
+            pad_x, y_title, title_w, h_title, f_title,
+            clock_x, y_title, clock_w, h_title, f_title,
             pad_x, y_info, inner_w, h_info, f_info,
             pad_x, y_time, inner_w, h_time, f_time,
             pad_x, y_limit, inner_w, h_limit, f_limit,
             pad_x, y_hint, inner_w, h_hint, f_hint,
         )
 
-        self["title_lbl"] = StaticText(
-            "REC-Ende ändern [%s]: %s" % (timer_item["tag"], timer_item["name"])
-        )
+        epg_end_ts, epg_dur_min = _lookup_timer_epg_info(timer_item)
+        title_prefix = "REC-Ende ändern [%s]: " % timer_item["tag"]
+        disp_name = str(timer_item.get("name") or "")
+        dur_suffix = (" (%d Min.)" % epg_dur_min) if epg_dur_min else ""
+        if dur_suffix and (len(title_prefix) + len(disp_name) + len(dur_suffix)) > 58:
+            max_n = max(12, 58 - len(title_prefix) - len(dur_suffix) - 1)
+            disp_name = disp_name[:max_n].rstrip() + "\u2026"
+        self["title_lbl"] = StaticText(title_prefix + disp_name + dur_suffix)
+        self["clock_lbl"] = StaticText("")
+
+        dt_b = None
         try:
             dt_b = datetime.fromtimestamp(int(timer_item["begin"]))
             begin_str = dt_b.strftime("%d.%m %H:%M")
         except Exception:
             begin_str = "??:??"
+
+        epg_end_str = "--:--"
+        if epg_end_ts:
+            try:
+                dt_epg = datetime.fromtimestamp(int(epg_end_ts))
+                if dt_b is not None and dt_epg.strftime("%d.%m") == dt_b.strftime("%d.%m"):
+                    epg_end_str = dt_epg.strftime("%H:%M")
+                else:
+                    epg_end_str = dt_epg.strftime("%d.%m %H:%M")
+            except Exception:
+                epg_end_str = "--:--"
+
         self["info_lbl"] = StaticText(
-            "%s  |  Start: %s" % (timer_item["sname"], begin_str)
+            "%s  |  Start: %s  |  Ende lt. EPG: %s"
+            % (timer_item["sname"], begin_str, epg_end_str)
         )
         self["time_lbl"] = StaticText("")
         self["limit_lbl"] = StaticText(next_timer_info)
@@ -2566,7 +2753,35 @@ class ChangeTimerEndScreen(Screen):
             -1,
         )
 
+        self._refresh_clock()
         self._refresh_display()
+        try:
+            self._clock_timer = eTimer()
+            self._clock_timer.callback.append(self._refresh_clock)
+            self._clock_timer.start(1000, False)
+        except Exception:
+            self._clock_timer = None
+        self.onClose.append(self._stop_clock_timer)
+
+    def _stop_clock_timer(self):
+        if self._clock_timer is not None:
+            try:
+                self._clock_timer.stop()
+            except Exception:
+                pass
+            self._clock_timer = None
+
+    def _refresh_clock(self):
+        try:
+            now_str = datetime.now().strftime("%H:%M")
+        except Exception:
+            now_str = ""
+        if now_str != self._last_clock_str:
+            self._last_clock_str = now_str
+            try:
+                self["clock_lbl"].setText(now_str)
+            except Exception:
+                pass
 
     def _refresh_display(self):
         try:
