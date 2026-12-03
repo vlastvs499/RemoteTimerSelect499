@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.26 cz
+# Remote Timer Select - ver.4.27 cz
 import base64
 import calendar
 import ctypes
@@ -60,7 +60,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.26"
+PLUGIN_VERSION = "4.27"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -3101,6 +3101,9 @@ class RemoteStreamPlayerScreen(Screen):
         self._paused = False
         self._hide_timer = None
         self._pos_timer = None
+        self._seek_commit_timer = None
+        self._post_seek_timer = None
+        self._pending_seek_sec = 0
 
         desktop_w = 1920
         desktop_h = 1080
@@ -3115,13 +3118,13 @@ class RemoteStreamPlayerScreen(Screen):
         if is_fhd:
             bar_x, bar_y, bar_w, bar_h = 120, max(20, desktop_h - 170), max(600, desktop_w - 240), 120
             pad_x = 30
-            time_w = 340 if self.is_recording else 0
+            time_w = 500 if self.is_recording else 0
             title_y, title_h, title_font = bar_y + 12, 48, 34
             hint_y, hint_h, hint_font = bar_y + 68, 38, 24 if self.is_recording else 26
         else:
             bar_x, bar_y, bar_w, bar_h = 70, max(20, desktop_h - 125), max(400, desktop_w - 140), 92
             pad_x = 20
-            time_w = 240 if self.is_recording else 0
+            time_w = 360 if self.is_recording else 0
             title_y, title_h, title_font = bar_y + 10, 36, 24
             hint_y, hint_h, hint_font = bar_y + 50, 30, 17 if self.is_recording else 18
 
@@ -3166,7 +3169,7 @@ class RemoteStreamPlayerScreen(Screen):
         self["stream_title"] = Label(self.title_txt)
         if self.is_recording:
             self["stream_time"] = Label("")
-            self["stream_hint"] = Label("OK / INFO = lišta  |  PLAY/PAUZA  |  VLEVO/VPRAVO = ±15s  |  EXIT / STOP = zpět")
+            self["stream_hint"] = Label("OK / INFO = lišta  |  PLAY/PAUZA  |  VLEVO/VPRAVO = ±15s  |  1/3 4/6 7/9 = skok  |  EXIT / STOP = zpět")
         else:
             self["stream_hint"] = Label("OK / INFO = lišta   |   EXIT / STOP = návrat na TV")
 
@@ -3188,7 +3191,7 @@ class RemoteStreamPlayerScreen(Screen):
             "InfobarInstantRecord",
         ]
         if self.is_recording:
-            action_contexts.extend(["DirectionActions", "InfobarSeekActions"])
+            action_contexts.extend(["DirectionActions", "InfobarSeekActions", "NumberActions"])
             action_map_dict.update(
                 {
                     "play": self.keyTogglePause,
@@ -3201,6 +3204,12 @@ class RemoteStreamPlayerScreen(Screen):
                     "up": lambda: self._seek_relative(60),
                     "seekBack": lambda: self._seek_relative(-15),
                     "seekFwd": lambda: self._seek_relative(15),
+                    "1": lambda: self._queue_number_seek(-1, "selfdefined_13", 15),
+                    "3": lambda: self._queue_number_seek(1, "selfdefined_13", 15),
+                    "4": lambda: self._queue_number_seek(-1, "selfdefined_46", 60),
+                    "6": lambda: self._queue_number_seek(1, "selfdefined_46", 60),
+                    "7": lambda: self._queue_number_seek(-1, "selfdefined_79", 300),
+                    "9": lambda: self._queue_number_seek(1, "selfdefined_79", 300),
                 }
             )
 
@@ -3232,9 +3241,43 @@ class RemoteStreamPlayerScreen(Screen):
                 pass
             self._pos_timer = None
 
+    def _stop_seek_commit_timer(self):
+        if self._seek_commit_timer is not None:
+            try:
+                self._seek_commit_timer.stop()
+            except Exception:
+                pass
+            self._seek_commit_timer = None
+
+    def _stop_post_seek_timer(self):
+        if self._post_seek_timer is not None:
+            try:
+                self._post_seek_timer.stop()
+            except Exception:
+                pass
+            self._post_seek_timer = None
+
+    def _get_e2_seek_seconds(self, attr_name, fallback_sec):
+        try:
+            if hasattr(config, "seek") and hasattr(config.seek, attr_name):
+                val = int(getattr(config.seek, attr_name).value)
+                if val > 0:
+                    return val
+        except Exception:
+            pass
+        return int(fallback_sec)
+
+    def _format_jump_delta(self, delta_sec):
+        d = int(delta_sec or 0)
+        sign = "+" if d >= 0 else "-"
+        a = abs(d)
+        m = a // 60
+        sec = a % 60
+        return "%s%d:%02d" % (sign, m, sec)
+
     def _restart_hide_timer(self):
         self._stop_hide_timer()
-        if self._paused:
+        if self._paused or self._pending_seek_sec != 0:
             return
         try:
             self._hide_timer = eTimer()
@@ -3270,7 +3313,10 @@ class RemoteStreamPlayerScreen(Screen):
                     txt = self._format_pts_sec(pos_s)
         except Exception:
             txt = ""
-        if self._paused:
+        if self._pending_seek_sec != 0:
+            jump_badge = "[%s]  " % self._format_jump_delta(self._pending_seek_sec)
+            txt = jump_badge + txt
+        elif self._paused:
             txt = "[PAUZA] " + txt
         try:
             self["stream_time"].setText(txt)
@@ -3297,6 +3343,9 @@ class RemoteStreamPlayerScreen(Screen):
                 pass
 
     def keyToggleBar(self):
+        if self.is_recording and self._pending_seek_sec != 0:
+            self._commit_pending_seek()
+            return
         if self._bar_visible:
             self._hide_bar()
         else:
@@ -3305,6 +3354,8 @@ class RemoteStreamPlayerScreen(Screen):
     def keyTogglePause(self):
         if not self.is_recording:
             return
+        if self._pending_seek_sec != 0:
+            self._commit_pending_seek()
         try:
             cur_srv = self.session.nav.getCurrentService()
             pauseable = cur_srv.pause() if cur_srv else None
@@ -3319,17 +3370,61 @@ class RemoteStreamPlayerScreen(Screen):
             pass
         self._show_bar()
 
-    def _seek_relative(self, delta_sec):
-        if not self.is_recording:
+    def _schedule_post_seek_refresh(self):
+        self._stop_post_seek_timer()
+        try:
+            self._post_seek_timer = eTimer()
+            self._post_seek_timer.callback.append(self._update_play_time)
+            self._post_seek_timer.start(250, True)
+        except Exception:
+            self._post_seek_timer = None
+
+    def _do_seek_now(self, delta_sec):
+        d = int(delta_sec or 0)
+        if d == 0:
             return
         try:
             cur_srv = self.session.nav.getCurrentService()
             seek = cur_srv.seek() if cur_srv else None
             if seek is not None:
-                direction = 1 if delta_sec >= 0 else -1
-                seek.seekRelative(direction, abs(int(delta_sec)) * 90000)
+                direction = 1 if d >= 0 else -1
+                seek.seekRelative(direction, abs(d) * 90000)
         except Exception:
             pass
+        self._schedule_post_seek_refresh()
+
+    def _queue_number_seek(self, sign, cfg_attr, fallback_sec):
+        if not self.is_recording:
+            return
+        step = self._get_e2_seek_seconds(cfg_attr, fallback_sec)
+        self._pending_seek_sec += (int(sign) * int(step))
+        self._stop_seek_commit_timer()
+        if self._pending_seek_sec == 0:
+            self._show_bar()
+            return
+        self._show_bar()
+        try:
+            self._seek_commit_timer = eTimer()
+            self._seek_commit_timer.callback.append(self._commit_pending_seek)
+            self._seek_commit_timer.start(700, True)
+        except Exception:
+            self._seek_commit_timer = None
+            self._commit_pending_seek()
+
+    def _commit_pending_seek(self):
+        self._stop_seek_commit_timer()
+        total = int(self._pending_seek_sec or 0)
+        self._pending_seek_sec = 0
+        if total != 0:
+            self._do_seek_now(total)
+        self._show_bar()
+
+    def _seek_relative(self, delta_sec):
+        if not self.is_recording:
+            return
+        if self._pending_seek_sec != 0:
+            self._commit_pending_seek()
+        self._do_seek_now(delta_sec)
         self._show_bar()
 
     def _start_stream(self):
@@ -3362,6 +3457,9 @@ class RemoteStreamPlayerScreen(Screen):
         if self._restored:
             return
         self._restored = True
+        self._pending_seek_sec = 0
+        self._stop_seek_commit_timer()
+        self._stop_post_seek_timer()
         self._stop_hide_timer()
         self._stop_pos_timer()
         try:
