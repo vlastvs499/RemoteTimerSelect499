@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.23 cz
+# Remote Timer Select - ver.4.24 cz
 import base64
 import calendar
 import ctypes
@@ -59,7 +59,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.23"
+PLUGIN_VERSION = "4.24"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -3268,8 +3268,8 @@ class CombinedTimersScreen(Screen):
                 + '<widget source="hint_blue" render="Label" position="826,922" size="98,38" font="Regular;24" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
                 + '<widget source="hint_blue_txt" render="Label" position="929,922" size="264,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + play_tri_xml
-                + '<widget source="hint_rest" render="Label" position="1219,922" size="447,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_exit_only" render="Label" position="1196,922" size="470,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget name="hint_rest" position="1219,922" size="447,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" zPosition="2" />'
+                + '<widget name="hint_exit_only" position="1196,922" size="470,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" zPosition="2" />'
                 + '<widget source="ver_lbl" render="Label" position="1675,926" size="120,32" font="Regular;20" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="800,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -3294,8 +3294,8 @@ class CombinedTimersScreen(Screen):
                 + '<widget source="hint_blue" render="Label" position="556,607" size="66,30" font="Regular;16" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
                 + '<widget source="hint_blue_txt" render="Label" position="625,607" size="176,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + play_tri_xml
-                + '<widget source="hint_rest" render="Label" position="822,607" size="287,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_exit_only" render="Label" position="805,607" size="304,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget name="hint_rest" position="822,607" size="287,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" zPosition="2" />'
+                + '<widget name="hint_exit_only" position="805,607" size="304,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" zPosition="2" />'
                 + '<widget source="ver_lbl" render="Label" position="1115,609" size="90,26" font="Regular;15" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="600,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -3313,8 +3313,8 @@ class CombinedTimersScreen(Screen):
         self["hint_setup"] = StaticText("/ MENU = boxy  |")
         self["hint_blue"] = StaticText("MODRÁ")
         self["hint_blue_txt"] = StaticText("= Změna konce REC  |")
-        self["hint_rest"] = StaticText("")
-        self["hint_exit_only"] = StaticText("EXIT = zavřít")
+        self["hint_rest"] = Label("= přehrát  |  EXIT = zavřít")
+        self["hint_exit_only"] = Label("EXIT = zavřít")
         for _tw_name in self._play_tri_names:
             self[_tw_name] = Label("")
         self["ver_lbl"] = StaticText("ver.%s" % PLUGIN_VERSION)
@@ -3385,23 +3385,34 @@ class CombinedTimersScreen(Screen):
         if vis == self._last_play_visible:
             return
         self._last_play_visible = vis
-        for wname in self._play_tri_names:
+        if vis:
             try:
-                if vis:
-                    self[wname].show()
-                else:
-                    self[wname].hide()
+                self["hint_exit_only"].hide()
             except Exception:
                 pass
-        try:
-            if vis:
-                self["hint_rest"].setText("= přehrát  |  EXIT = zavřít")
-                self["hint_exit_only"].setText("")
-            else:
-                self["hint_rest"].setText("")
-                self["hint_exit_only"].setText("EXIT = zavřít")
-        except Exception:
-            pass
+            for wname in self._play_tri_names:
+                try:
+                    self[wname].show()
+                except Exception:
+                    pass
+            try:
+                self["hint_rest"].show()
+            except Exception:
+                pass
+        else:
+            for wname in self._play_tri_names:
+                try:
+                    self[wname].hide()
+                except Exception:
+                    pass
+            try:
+                self["hint_rest"].hide()
+            except Exception:
+                pass
+            try:
+                self["hint_exit_only"].show()
+            except Exception:
+                pass
 
     def _update_selected_path(self):
         path_txt = ""
