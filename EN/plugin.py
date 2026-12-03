@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.25 en
+# Remote Timer Select - ver.4.26 en
 import base64
 import calendar
 import ctypes
@@ -60,7 +60,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.25"
+PLUGIN_VERSION = "4.26"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -947,6 +947,109 @@ def _find_recording_on_local_fs(timer_item, physical_only=False):
     return "", False, net_srv_ip
 
 
+def _get_local_recording_stats(ts_path, timer_item=None):
+    size_bytes = 0
+    dur_sec = 0
+    if not ts_path or not os.path.isfile(ts_path):
+        return 0, 0
+
+    try:
+        size_bytes = int(os.path.getsize(ts_path))
+    except Exception:
+        size_bytes = 0
+
+    # 1. Delka z .ts.meta (radek 5 = delka v 90 kHz PTS ticich)
+    meta_path = ts_path + ".meta"
+    if os.path.isfile(meta_path):
+        try:
+            with open(meta_path, "r", encoding="utf-8", errors="ignore") as mf:
+                mlines = [mf.readline().strip() for _ in range(7)]
+            if len(mlines) > 5 and mlines[5]:
+                pts_len = int(float(mlines[5]))
+                if pts_len > 0:
+                    cand_s = int(pts_len // 90000)
+                    if 0 < cand_s < 172800:
+                        dur_sec = cand_s
+            if size_bytes <= 0 and len(mlines) > 6 and mlines[6]:
+                cand_sz = int(float(mlines[6]))
+                if cand_sz > 0:
+                    size_bytes = cand_sz
+        except Exception:
+            pass
+
+    # 2. Zaloha: delka z .ts.ap (prvni a posledni 16B zaznam: >QQ offset, pts)
+    if dur_sec <= 0:
+        ap_path = ts_path + ".ap"
+        if os.path.isfile(ap_path):
+            try:
+                with open(ap_path, "rb") as af:
+                    af.seek(0, 2)
+                    ap_sz = af.tell()
+                    if ap_sz >= 32:
+                        af.seek(0)
+                        _off0, pts0 = struct.unpack(">QQ", af.read(16))
+                        last_pos = ((ap_sz // 16) - 1) * 16
+                        af.seek(last_pos)
+                        _off1, pts1 = struct.unpack(">QQ", af.read(16))
+                        pts_diff = pts1 - pts0
+                        if pts_diff < 0:
+                            pts_diff += 1 << 33
+                        cand_s = int(pts_diff // 90000)
+                        if 0 < cand_s < 172800:
+                            dur_sec = cand_s
+            except Exception:
+                pass
+
+    # 3. Zaloha z casu casovace (end - begin)
+    if dur_sec <= 0 and isinstance(timer_item, dict):
+        try:
+            b_ts = int(timer_item.get("begin") or 0)
+            e_ts = int(timer_item.get("end") or 0)
+            if b_ts > 0 and e_ts > b_ts:
+                dur_sec = e_ts - b_ts
+        except Exception:
+            pass
+
+    return int(dur_sec), int(size_bytes)
+
+
+def _format_recording_duration_size(duration_sec, size_bytes):
+    dur_str = ""
+    try:
+        d_s = int(duration_sec or 0)
+        if d_s > 0:
+            dur_str = "%02d:%02d" % (d_s // 60, d_s % 60)
+    except Exception:
+        dur_str = ""
+
+    size_str = ""
+    try:
+        sz = int(size_bytes or 0)
+        if sz > 0:
+            gb_lim = 1024 * 1024 * 1024
+            mb_lim = 1024 * 1024
+            if sz >= gb_lim:
+                size_str = "%.2f GB" % (sz / float(gb_lim))
+            else:
+                mb_val = sz / float(mb_lim)
+                if mb_val >= 10.0:
+                    size_str = "%d MB" % int(round(mb_val))
+                elif mb_val >= 0.1:
+                    size_str = "%.1f MB" % mb_val
+                else:
+                    size_str = "< 1 MB"
+    except Exception:
+        size_str = ""
+
+    if dur_str and size_str:
+        return "%s / %s" % (dur_str, size_str)
+    if dur_str:
+        return dur_str
+    if size_str:
+        return size_str
+    return ""
+
+
 class _ReuseThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -990,14 +1093,25 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
                 q_begin = int((qs.get("begin") or ["0"])[0])
             except Exception:
                 q_begin = 0
+            try:
+                q_end = int((qs.get("end") or ["0"])[0])
+            except Exception:
+                q_end = 0
+            q_timer = {
+                "filename": q_fn,
+                "dirname": q_dir,
+                "name": q_name,
+                "begin": q_begin,
+                "end": q_end,
+            }
             found_path, is_net, hdd_host_ip = _find_recording_on_local_fs(
-                {
-                    "filename": q_fn,
-                    "dirname": q_dir,
-                    "name": q_name,
-                    "begin": q_begin,
-                },
+                q_timer,
                 physical_only=True,
+            )
+            f_dur, f_size = (
+                _get_local_recording_stats(found_path, q_timer)
+                if found_path
+                else (0, 0)
             )
             self._send_json(
                 200,
@@ -1006,6 +1120,8 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
                     "path": found_path,
                     "is_network": bool(is_net),
                     "hdd_host_ip": hdd_host_ip,
+                    "duration": int(f_dur),
+                    "size": int(f_size),
                 },
             )
             return
@@ -3480,8 +3596,18 @@ class CombinedTimersScreen(Screen):
         self._blink_timer = None
         self._width_cache = {}
         self._last_path_text = None
+        self._last_rec_info_text = None
         self._last_play_visible = None
         self._play_tri_names = []
+        self._closing = False
+        self._rec_info_cache = {}
+        self._rec_info_inflight = set()
+        self._rec_info_lock = threading.Lock()
+        self._rec_info_dirty = False
+        self._rec_info_active_key = None
+        self._rec_info_pending_timer_item = None
+        self._rec_info_debounce_timer = None
+        self._rec_info_poll_timer = None
 
         desktop_w = 1920
         try:
@@ -3500,9 +3626,10 @@ class CombinedTimersScreen(Screen):
             )
             self.skin = (
                 '<screen name="CombinedTimersScreen" position="50,55" size="1820,970" title="All Timers">'
-                '<widget source="title_text" render="Label" position="25,15" size="1010,50" font="Regular;34" foregroundColor="#00ffcc33" valign="center" noWrap="1" />'
-                '<widget source="path_text" render="Label" position="1045,15" size="750,50" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
-                + ('<widget name="list" position="25,75" size="1770,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
+                '<widget source="title_text" render="Label" position="25,16" size="1010,50" font="Regular;34" foregroundColor="#00ffcc33" valign="center" noWrap="1" />'
+                '<widget source="path_text" render="Label" position="1045,8" size="750,34" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
+                '<widget source="rec_info_text" render="Label" position="1045,42" size="750,34" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
+                + ('<widget name="list" position="25,82" size="1770,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
                 + '<widget source="hint_ok" render="Label" position="25,922" size="178,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + '<widget source="hint_red" render="Label" position="208,922" size="58,38" font="Regular;24" foregroundColor="#00ff5555" valign="center" noWrap="1" />'
                 + '<widget source="hint_stop" render="Label" position="271,922" size="168,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
@@ -3527,8 +3654,9 @@ class CombinedTimersScreen(Screen):
             self.skin = (
                 '<screen name="CombinedTimersScreen" position="30,35" size="1220,650" title="All Timers">'
                 '<widget source="title_text" render="Label" position="15,10" size="670,36" font="Regular;24" foregroundColor="#00ffcc33" valign="center" noWrap="1" />'
-                '<widget source="path_text" render="Label" position="695,10" size="510,36" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
-                + ('<widget name="list" position="15,52" size="1190,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
+                '<widget source="path_text" render="Label" position="695,4" size="510,24" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
+                '<widget source="rec_info_text" render="Label" position="695,28" size="510,24" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
+                + ('<widget name="list" position="15,56" size="1190,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
                 + '<widget source="hint_ok" render="Label" position="15,607" size="120,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + '<widget source="hint_red" render="Label" position="138,607" size="40,30" font="Regular;16" foregroundColor="#00ff5555" valign="center" noWrap="1" />'
                 + '<widget source="hint_stop" render="Label" position="181,607" size="114,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
@@ -3549,6 +3677,7 @@ class CombinedTimersScreen(Screen):
 
         self["title_text"] = StaticText(title)
         self["path_text"] = StaticText("")
+        self["rec_info_text"] = StaticText("")
         self["hint_ok"] = StaticText("OK = delete  |")
         self["hint_red"] = StaticText("RED")
         self["hint_stop"] = StaticText("= stop REC  |")
@@ -3614,7 +3743,7 @@ class CombinedTimersScreen(Screen):
         except Exception:
             pass
         self._update_selected_path()
-        self.onClose.append(self._stop_blink_timer)
+        self.onClose.append(self._on_screen_close)
         self.onLayoutFinish.append(self._hide_measure_lbl)
         self.onLayoutFinish.append(self._on_layout_ready)
 
@@ -3657,17 +3786,160 @@ class CombinedTimersScreen(Screen):
             except Exception:
                 pass
 
+    def _on_screen_close(self):
+        self._closing = True
+        self._stop_blink_timer()
+        self._stop_rec_info_timers()
+
+    def _stop_rec_info_debounce(self):
+        if self._rec_info_debounce_timer is not None:
+            try:
+                self._rec_info_debounce_timer.stop()
+            except Exception:
+                pass
+            self._rec_info_debounce_timer = None
+
+    def _stop_rec_info_poll(self):
+        if self._rec_info_poll_timer is not None:
+            try:
+                self._rec_info_poll_timer.stop()
+            except Exception:
+                pass
+            self._rec_info_poll_timer = None
+
+    def _stop_rec_info_timers(self):
+        self._stop_rec_info_debounce()
+        self._stop_rec_info_poll()
+
+    def _set_rec_info_text(self, txt):
+        val = str(txt or "")
+        if val != self._last_rec_info_text:
+            self._last_rec_info_text = val
+            try:
+                self["rec_info_text"].setText(val)
+            except Exception:
+                pass
+
+    def _timer_info_key(self, t_item):
+        return (
+            bool(t_item.get("is_local")),
+            str(t_item.get("tag") or ""),
+            int(t_item.get("begin") or 0),
+            int(t_item.get("end") or 0),
+            str(t_item.get("filename") or ""),
+            str(t_item.get("name") or ""),
+        )
+
+    def _update_rec_info_for_timer(self, t_item, is_finished):
+        if not is_finished or not isinstance(t_item, dict):
+            self._rec_info_active_key = None
+            self._rec_info_pending_timer_item = None
+            self._stop_rec_info_debounce()
+            self._set_rec_info_text("")
+            return
+
+        t_key = self._timer_info_key(t_item)
+        self._rec_info_active_key = t_key
+        with self._rec_info_lock:
+            cached_txt = self._rec_info_cache.get(t_key)
+            already_inflight = t_key in self._rec_info_inflight
+
+        if cached_txt is not None:
+            self._stop_rec_info_debounce()
+            self._set_rec_info_text(cached_txt)
+            return
+
+        self._set_rec_info_text("")
+        if already_inflight:
+            return
+
+        # Debounce 150 ms pri rychlem listovani pres vice Hotovo radku
+        self._rec_info_pending_timer_item = (t_key, t_item)
+        self._stop_rec_info_debounce()
+        try:
+            self._rec_info_debounce_timer = eTimer()
+            self._rec_info_debounce_timer.callback.append(self._kick_rec_info_fetch)
+            self._rec_info_debounce_timer.start(150, True)
+        except Exception:
+            self._rec_info_debounce_timer = None
+            self._kick_rec_info_fetch()
+
+    def _kick_rec_info_fetch(self):
+        self._stop_rec_info_debounce()
+        if self._closing or not self._rec_info_pending_timer_item:
+            return
+        t_key, t_item = self._rec_info_pending_timer_item
+        if t_key != self._rec_info_active_key:
+            return
+
+        with self._rec_info_lock:
+            if t_key in self._rec_info_cache:
+                cached_txt = self._rec_info_cache[t_key]
+                self._set_rec_info_text(cached_txt)
+                return
+            if t_key in self._rec_info_inflight:
+                return
+            self._rec_info_inflight.add(t_key)
+
+        if self._rec_info_poll_timer is None:
+            try:
+                self._rec_info_poll_timer = eTimer()
+                self._rec_info_poll_timer.callback.append(self._poll_rec_info_results)
+                self._rec_info_poll_timer.start(120, False)
+            except Exception:
+                self._rec_info_poll_timer = None
+
+        def _worker(key_arg, item_arg):
+            txt_res = ""
+            try:
+                txt_res = _resolve_recording_meta_text(item_arg)
+            except Exception:
+                txt_res = ""
+            with self._rec_info_lock:
+                self._rec_info_cache[key_arg] = txt_res
+                self._rec_info_inflight.discard(key_arg)
+                self._rec_info_dirty = True
+
+        try:
+            threading.Thread(target=_worker, args=(t_key, t_item), daemon=True).start()
+        except Exception:
+            with self._rec_info_lock:
+                self._rec_info_inflight.discard(t_key)
+
+    def _poll_rec_info_results(self):
+        if self._closing:
+            self._stop_rec_info_poll()
+            return
+        dirty = False
+        done = False
+        active_txt = None
+        with self._rec_info_lock:
+            if self._rec_info_dirty:
+                dirty = True
+                self._rec_info_dirty = False
+            if self._rec_info_active_key in self._rec_info_cache:
+                active_txt = self._rec_info_cache[self._rec_info_active_key]
+            if not self._rec_info_inflight:
+                done = True
+        if dirty and active_txt is not None:
+            self._set_rec_info_text(active_txt)
+        if done:
+            self._stop_rec_info_poll()
+
     def _update_selected_path(self):
         path_txt = ""
         show_play = False
+        cur_item = None
         try:
             cur = self["list"].getCurrent()
             if cur and isinstance(cur[0], dict):
-                path_txt = str(cur[0].get("dirname") or "").strip()
-                show_play = _is_timer_finished_recording(cur[0])
+                cur_item = cur[0]
+                path_txt = str(cur_item.get("dirname") or "").strip()
+                show_play = _is_timer_finished_recording(cur_item)
         except Exception:
             path_txt = ""
             show_play = False
+            cur_item = None
         if path_txt != self._last_path_text:
             self._last_path_text = path_txt
             try:
@@ -3675,6 +3947,7 @@ class CombinedTimersScreen(Screen):
             except Exception:
                 pass
         self._set_play_hint_visible(show_play)
+        self._update_rec_info_for_timer(cur_item, show_play)
 
     def _hide_measure_lbl(self):
         try:
@@ -6444,11 +6717,23 @@ def _resolve_local_recording_path(timer_item):
     return found_path
 
 
-def _remote_file_exists_safe(box, ts_path, timeout=2.5):
-    # Bezpecna kontrola existence souboru bez zablokovani OpenWebif:
+def _parse_content_range_total(header_val):
+    s = str(header_val or "").strip()
+    if "/" in s:
+        total_part = s.rsplit("/", 1)[1].strip()
+        if total_part.isdigit():
+            try:
+                return int(total_part)
+            except Exception:
+                return 0
+    return 0
+
+
+def _remote_file_stat_safe(box, ts_path, timeout=2.5):
+    # Bezpecna kontrola existence a velikosti souboru bez zablokovani OpenWebif:
     # nejprve HTTP HEAD (0 bajtu dat), jen pri 405/501 maly Range GET
     if not box or not ts_path or not ts_path.startswith("/"):
-        return False, False
+        return False, False, 0
     url = "http://%s:%d/file?%s" % (
         box["ip"],
         box["port"],
@@ -6462,25 +6747,26 @@ def _remote_file_exists_safe(box, ts_path, timeout=2.5):
             if status in (200, 206):
                 clen = resp.headers.get("Content-Length")
                 if clen is None:
-                    return True, False
+                    return True, False, 0
                 try:
-                    return int(clen) > 0, False
+                    sz = int(clen)
+                    return sz > 0, False, max(0, sz)
                 except Exception:
-                    return True, False
-            return False, False
+                    return True, False, 0
+            return False, False, 0
     except urllib.error.HTTPError as e:
         if e.code in (403, 404):
-            return False, False
+            return False, False, 0
         if e.code not in (405, 501):
-            return False, False
+            return False, False, 0
     except urllib.error.URLError as e:
         if isinstance(getattr(e, "reason", None), socket.timeout) or "timed out" in str(e.reason).lower():
-            return False, True
-        return False, False
+            return False, True, 0
+        return False, False, 0
     except socket.timeout:
-        return False, True
+        return False, True, 0
     except Exception:
-        return False, False
+        return False, False, 0
 
     # Zaloha jen pokud OpenWebif nepodporuje HEAD (405/501)
     try:
@@ -6489,27 +6775,40 @@ def _remote_file_exists_safe(box, ts_path, timeout=2.5):
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             status = getattr(resp, "status", 200)
             chunk = resp.read(16)
-            return status in (200, 206) and len(chunk) > 0, False
+            sz = _parse_content_range_total(resp.headers.get("Content-Range"))
+            if sz <= 0:
+                clen = resp.headers.get("Content-Length")
+                try:
+                    sz = int(clen) if (clen and status == 200) else 0
+                except Exception:
+                    sz = 0
+            return status in (200, 206) and len(chunk) > 0, False, max(0, sz)
     except urllib.error.URLError as e:
         if isinstance(getattr(e, "reason", None), socket.timeout) or "timed out" in str(e.reason).lower():
-            return False, True
-        return False, False
+            return False, True, 0
+        return False, False, 0
     except socket.timeout:
-        return False, True
+        return False, True, 0
     except Exception:
-        return False, False
+        return False, False, 0
+
+
+def _remote_file_exists_safe(box, ts_path, timeout=2.5):
+    exists, timed_out, _sz = _remote_file_stat_safe(box, ts_path, timeout=timeout)
+    return exists, timed_out
 
 
 def _query_remote_findrec(box, timer_item, timeout=2.5):
     # Rychly dotaz mimo OpenWebif pres port 49980 (/rt499_findrec)
     if not box or not box.get("ip"):
-        return False, "", False, ""
+        return False, "", False, "", 0, 0
     qs = urllib.parse.urlencode(
         {
             "filename": str(timer_item.get("filename") or ""),
             "dirname": str(timer_item.get("dirname") or ""),
             "name": str(timer_item.get("name") or ""),
             "begin": str(int(timer_item.get("begin") or 0)),
+            "end": str(int(timer_item.get("end") or 0)),
         }
     )
     url = "http://%s:%d/rt499_findrec?%s" % (box["ip"], HDD_DIRS_SYNC_PORT, qs)
@@ -6521,11 +6820,21 @@ def _query_remote_findrec(box, timer_item, timeout=2.5):
         if isinstance(data, dict):
             found = bool(data.get("found"))
             path = str(data.get("path") or "") if found else ""
+            try:
+                f_dur = int(data.get("duration") or 0)
+            except Exception:
+                f_dur = 0
+            try:
+                f_size = int(data.get("size") or 0)
+            except Exception:
+                f_size = 0
             return (
                 True,
                 path,
                 bool(data.get("is_network")),
                 str(data.get("hdd_host_ip") or "").strip(),
+                max(0, f_dur),
+                max(0, f_size),
             )
     except urllib.error.HTTPError as e:
         # Starsi plugin (4.17-4.24) ma port 49980 s /rt499_dirs, kde zjisti local_is_network
@@ -6536,13 +6845,13 @@ def _query_remote_findrec(box, timer_item, timeout=2.5):
                     d_raw = resp.read(32768)
                 d_data = json.loads(d_raw.decode("utf-8", errors="ignore"))
                 if isinstance(d_data, dict):
-                    return False, "", bool(d_data.get("local_is_network")), ""
+                    return False, "", bool(d_data.get("local_is_network")), "", 0, 0
             except Exception:
                 pass
-        return False, "", False, ""
+        return False, "", False, "", 0, 0
     except Exception:
-        return False, "", False, ""
-    return False, "", False, ""
+        return False, "", False, "", 0, 0
+    return False, "", False, "", 0, 0
 
 
 def _resolve_remote_via_openwebif_safe(box, timer_item, is_known_hdd_host=False, allow_movielist=False, timeout=2.5):
@@ -6577,15 +6886,15 @@ def _resolve_remote_via_openwebif_safe(box, timer_item, is_known_hdd_host=False,
             _add_p(ts_path)
 
         for cp in cand_paths:
-            exists, timed_out = _remote_file_exists_safe(box, cp, timeout=timeout)
+            exists, timed_out, sz = _remote_file_stat_safe(box, cp, timeout=timeout)
             if exists:
-                return cp
+                return cp, sz
             if timed_out:
-                return ""
+                return "", 0
 
     # /web/movielist jen kdyz chybi nazev souboru a box ma fyzicky HDD (nikdy na sitovem boxu)
     if not allow_movielist or (basename and not is_known_hdd_host):
-        return ""
+        return "", 0
 
     query_urls = []
     if rel_sub and box_roots:
@@ -6603,7 +6912,7 @@ def _resolve_remote_via_openwebif_safe(box, timer_item, is_known_hdd_host=False,
     target_name = str(timer_item.get("name") or "").strip().lower()
     target_begin = int(timer_item.get("begin") or 0)
     if not target_name:
-        return ""
+        return "", 0
 
     for url in query_urls:
         try:
@@ -6616,29 +6925,54 @@ def _resolve_remote_via_openwebif_safe(box, timer_item, is_known_hdd_host=False,
                 m_file = _xml_text(movie, "e2filename")
                 m_title = _xml_text(movie, "e2title").lower()
                 m_time_str = _xml_text(movie, "e2time", "0")
+                m_size_str = _xml_text(movie, "e2filesize", "0")
                 try:
                     m_time = int(float(m_time_str))
                 except Exception:
                     m_time = 0
+                try:
+                    m_size = int(float(m_size_str))
+                except Exception:
+                    m_size = 0
                 if m_title == target_name:
                     if target_begin == 0 or m_time == 0 or abs(m_time - target_begin) < 3600:
+                        found_p = ""
                         if m_file and m_file.startswith("/"):
-                            return m_file if m_file.endswith(".ts") else (m_file + ".ts")
-                        parts = m_sref.split(":", 10)
-                        if len(parts) > 10 and parts[10].startswith("/"):
-                            return parts[10]
+                            found_p = m_file if m_file.endswith(".ts") else (m_file + ".ts")
+                        else:
+                            parts = m_sref.split(":", 10)
+                            if len(parts) > 10 and parts[10].startswith("/"):
+                                found_p = parts[10]
+                        if found_p:
+                            return found_p, max(0, m_size)
         except Exception:
             break
-    return ""
+    return "", 0
 
 
-def _resolve_playback_source(timer_item):
+def _fallback_timer_duration_sec(timer_item):
+    try:
+        b_ts = int(timer_item.get("begin") or 0)
+        e_ts = int(timer_item.get("end") or 0)
+        if b_ts > 0 and e_ts > b_ts:
+            return e_ts - b_ts
+    except Exception:
+        pass
+    return 0
+
+
+def _resolve_recording_source_full(timer_item, need_stats=False):
     # 1. Nejprve zkusime lokalni soubor / pripojeny sitovy disk primo na tomto boxu
     local_ts, _is_net, local_net_srv = _find_recording_on_local_fs(
         timer_item, physical_only=False
     )
     if local_ts:
-        return "LOCAL", local_ts, None
+        dur_s, sz_b = (
+            _get_local_recording_stats(local_ts, timer_item)
+            if need_stats
+            else (0, 0)
+        )
+        return "LOCAL", local_ts, None, dur_s, sz_b
 
     # 2. Pripravime seznam vzdalenych boxu (boxy s fyzickym HDD maji prednost)
     active_boxes = get_active_boxes()
@@ -6700,11 +7034,16 @@ def _resolve_playback_source(timer_item):
             continue
         queried_ips.add(cand_ip)
 
-        supported, found_path, is_net, hdd_host_ip = _query_remote_findrec(
+        supported, found_path, is_net, hdd_host_ip, f_dur, f_size = _query_remote_findrec(
             cand_box, timer_item, timeout=2.5
         )
         if found_path:
-            return "REMOTE", found_path, cand_box
+            if need_stats:
+                if f_size <= 0:
+                    _ex, _to, f_size = _remote_file_stat_safe(cand_box, found_path, timeout=2.0)
+                if f_dur <= 0:
+                    f_dur = _fallback_timer_duration_sec(timer_item)
+            return "REMOTE", found_path, cand_box, f_dur, f_size
         if is_net:
             diskless_ips.add(cand_ip)
             if hdd_host_ip and hdd_host_ip not in queried_ips:
@@ -6737,7 +7076,7 @@ def _resolve_playback_source(timer_item):
                 continue
             is_known_hdd = cand_ip in hdd_host_ips
             allow_ml = is_known_hdd or (len(hdd_host_ips) == 0 and cand_box is timer_box)
-            found_path = _resolve_remote_via_openwebif_safe(
+            found_path, f_size = _resolve_remote_via_openwebif_safe(
                 cand_box,
                 timer_item,
                 is_known_hdd_host=is_known_hdd,
@@ -6745,9 +7084,26 @@ def _resolve_playback_source(timer_item):
                 timeout=2.5,
             )
             if found_path:
-                return "REMOTE", found_path, cand_box
+                f_dur = _fallback_timer_duration_sec(timer_item) if need_stats else 0
+                return "REMOTE", found_path, cand_box, f_dur, f_size
 
-    return "NONE", "", None
+    return "NONE", "", None, 0, 0
+
+
+def _resolve_playback_source(timer_item):
+    mode, ts_path, play_box, _dur, _sz = _resolve_recording_source_full(
+        timer_item, need_stats=False
+    )
+    return mode, ts_path, play_box
+
+
+def _resolve_recording_meta_text(timer_item):
+    mode, ts_path, _play_box, dur_s, sz_b = _resolve_recording_source_full(
+        timer_item, need_stats=True
+    )
+    if mode in ("LOCAL", "REMOTE") and ts_path:
+        return _format_recording_duration_size(dur_s, sz_b)
+    return ""
 
 
 def start_timer_recording_playback(session, timer_item, on_finished=None):
