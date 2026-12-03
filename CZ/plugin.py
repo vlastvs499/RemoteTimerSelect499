@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.28 cz
+# Remote Timer Select - ver.4.29 cz
 import base64
 import calendar
 import ctypes
@@ -60,7 +60,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.28"
+PLUGIN_VERSION = "4.29"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4058,8 +4058,6 @@ class CombinedTimersScreen(Screen):
         self._width_cache = {}
         self._last_path_text = None
         self._last_rec_info_text = None
-        self._last_play_visible = None
-        self._play_tri_names = []
         self._closing = False
         self._rec_info_cache = {}
         self._rec_info_inflight = set()
@@ -4082,25 +4080,19 @@ class CombinedTimersScreen(Screen):
             font_sz = int(TIMER_LIST_FONT_FHD)
             item_h = int(font_sz * 1.42)
             rows_h = (840 // item_h) * item_h
-            play_tri_xml, self._play_tri_names = _build_play_triangle_widgets(
-                "play_tri", 1196, 932, 15, 17, color="#00ffffff"
-            )
             self.skin = (
                 '<screen name="CombinedTimersScreen" position="50,55" size="1820,970" title="Všechny časovače">'
                 '<widget source="title_text" render="Label" position="25,16" size="1010,50" font="Regular;34" foregroundColor="#00ffcc33" valign="center" noWrap="1" />'
                 '<widget source="path_text" render="Label" position="1045,8" size="750,34" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 '<widget source="rec_info_text" render="Label" position="1045,42" size="750,34" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="list" position="25,82" size="1770,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
-                + '<widget source="hint_ok" render="Label" position="25,922" size="190,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_red" render="Label" position="220,922" size="122,38" font="Regular;24" foregroundColor="#00ff5555" valign="center" noWrap="1" />'
-                + '<widget source="hint_stop" render="Label" position="347,922" size="168,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_yellow" render="Label" position="520,922" size="84,38" font="Regular;24" foregroundColor="#00ffdd33" valign="center" noWrap="1" />'
-                + '<widget source="hint_setup" render="Label" position="609,922" size="212,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_blue" render="Label" position="826,922" size="98,38" font="Regular;24" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
-                + '<widget source="hint_blue_txt" render="Label" position="929,922" size="264,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + play_tri_xml
-                + '<widget name="hint_rest" position="1219,922" size="447,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" zPosition="2" />'
-                + '<widget name="hint_exit_only" position="1196,922" size="470,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" zPosition="2" />'
+                + '<widget source="hint_ok" render="Label" position="25,922" size="265,38" font="Regular;26" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_red" render="Label" position="290,922" size="130,38" font="Regular;26" foregroundColor="#00ff5555" valign="center" noWrap="1" />'
+                + '<widget source="hint_stop" render="Label" position="420,922" size="175,38" font="Regular;26" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_yellow" render="Label" position="595,922" size="95,38" font="Regular;26" foregroundColor="#00ffdd33" valign="center" noWrap="1" />'
+                + '<widget source="hint_setup" render="Label" position="690,922" size="225,38" font="Regular;26" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_blue" render="Label" position="915,922" size="105,38" font="Regular;26" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
+                + '<widget source="hint_rest" render="Label" position="1020,922" size="650,38" font="Regular;26" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + '<widget source="ver_lbl" render="Label" position="1675,926" size="120,32" font="Regular;20" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="800,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -4109,25 +4101,19 @@ class CombinedTimersScreen(Screen):
             font_sz = int(TIMER_LIST_FONT_HD)
             item_h = int(font_sz * 1.40)
             rows_h = (546 // item_h) * item_h
-            play_tri_xml, self._play_tri_names = _build_play_triangle_widgets(
-                "play_tri", 805, 615, 11, 13, color="#00ffffff"
-            )
             self.skin = (
                 '<screen name="CombinedTimersScreen" position="30,35" size="1220,650" title="Všechny časovače">'
                 '<widget source="title_text" render="Label" position="15,10" size="670,36" font="Regular;24" foregroundColor="#00ffcc33" valign="center" noWrap="1" />'
                 '<widget source="path_text" render="Label" position="695,4" size="510,24" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 '<widget source="rec_info_text" render="Label" position="695,28" size="510,24" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="list" position="15,56" size="1190,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
-                + '<widget source="hint_ok" render="Label" position="15,607" size="128,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_red" render="Label" position="146,607" size="82,30" font="Regular;16" foregroundColor="#00ff5555" valign="center" noWrap="1" />'
-                + '<widget source="hint_stop" render="Label" position="231,607" size="114,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_yellow" render="Label" position="348,607" size="58,30" font="Regular;16" foregroundColor="#00ffdd33" valign="center" noWrap="1" />'
-                + '<widget source="hint_setup" render="Label" position="409,607" size="144,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_blue" render="Label" position="556,607" size="66,30" font="Regular;16" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
-                + '<widget source="hint_blue_txt" render="Label" position="625,607" size="176,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + play_tri_xml
-                + '<widget name="hint_rest" position="822,607" size="287,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" zPosition="2" />'
-                + '<widget name="hint_exit_only" position="805,607" size="304,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" zPosition="2" />'
+                + '<widget source="hint_ok" render="Label" position="15,606" size="185,32" font="Regular;18" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_red" render="Label" position="200,606" size="92,32" font="Regular;18" foregroundColor="#00ff5555" valign="center" noWrap="1" />'
+                + '<widget source="hint_stop" render="Label" position="292,606" size="122,32" font="Regular;18" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_yellow" render="Label" position="414,606" size="68,32" font="Regular;18" foregroundColor="#00ffdd33" valign="center" noWrap="1" />'
+                + '<widget source="hint_setup" render="Label" position="482,606" size="160,32" font="Regular;18" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_blue" render="Label" position="642,606" size="76,32" font="Regular;18" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
+                + '<widget source="hint_rest" render="Label" position="718,606" size="392,32" font="Regular;18" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + '<widget source="ver_lbl" render="Label" position="1115,609" size="90,26" font="Regular;15" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="600,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -4139,17 +4125,13 @@ class CombinedTimersScreen(Screen):
         self["title_text"] = StaticText(title)
         self["path_text"] = StaticText("")
         self["rec_info_text"] = StaticText("")
-        self["hint_ok"] = StaticText("OK = smazat  |")
+        self["hint_ok"] = StaticText("OK/Play = přehrát  |")
         self["hint_red"] = StaticText("ČERVENÁ")
         self["hint_stop"] = StaticText("= stop REC  |")
         self["hint_yellow"] = StaticText("ŽLUTÁ")
         self["hint_setup"] = StaticText("/ MENU = boxy  |")
         self["hint_blue"] = StaticText("MODRÁ")
-        self["hint_blue_txt"] = StaticText("= Změna konce REC  |")
-        self["hint_rest"] = Label("= přehrát  |  EXIT = zavřít")
-        self["hint_exit_only"] = Label("EXIT = zavřít")
-        for _tw_name in self._play_tri_names:
-            self[_tw_name] = Label("")
+        self["hint_rest"] = StaticText("= Změna konce REC  |  EXIT = zavřít")
         self["ver_lbl"] = StaticText("ver.%s" % PLUGIN_VERSION)
         self["measure_lbl"] = Label("")
         self["list"] = MenuList(
@@ -4160,6 +4142,7 @@ class CombinedTimersScreen(Screen):
         self["list"].l.setFont(0, gFont("Regular", font_sz))
         self["list"].l.setItemHeight(item_h)
 
+        # Vyssi priorita (-3) pro OK/barevna tlacitka, aby InfobarSeekActions nesebral KEY_OK
         self["actions"] = ActionMap(
             ["OkCancelActions", "ColorActions", "MenuActions"],
             {
@@ -4170,7 +4153,7 @@ class CombinedTimersScreen(Screen):
                 "blue": self.keyBlue,
                 "menu": self.keySetup,
             },
-            -1,
+            -3,
         )
         self["play_actions"] = ActionMap(
             ["MediaPlayerActions", "InfobarSeekActions"],
@@ -4206,46 +4189,7 @@ class CombinedTimersScreen(Screen):
         self._update_selected_path()
         self.onClose.append(self._on_screen_close)
         self.onLayoutFinish.append(self._hide_measure_lbl)
-        self.onLayoutFinish.append(self._on_layout_ready)
-
-    def _on_layout_ready(self):
-        # Po vytvoreni C++ instanci widgetu vynutime spravnou viditelnost symbolu Play
-        self._last_play_visible = None
-        self._update_selected_path()
-
-    def _set_play_hint_visible(self, visible):
-        vis = bool(visible)
-        if vis == self._last_play_visible:
-            return
-        self._last_play_visible = vis
-        if vis:
-            try:
-                self["hint_exit_only"].hide()
-            except Exception:
-                pass
-            for wname in self._play_tri_names:
-                try:
-                    self[wname].show()
-                except Exception:
-                    pass
-            try:
-                self["hint_rest"].show()
-            except Exception:
-                pass
-        else:
-            for wname in self._play_tri_names:
-                try:
-                    self[wname].hide()
-                except Exception:
-                    pass
-            try:
-                self["hint_rest"].hide()
-            except Exception:
-                pass
-            try:
-                self["hint_exit_only"].show()
-            except Exception:
-                pass
+        self.onLayoutFinish.append(self._update_selected_path)
 
     def _on_screen_close(self):
         self._closing = True
@@ -4417,7 +4361,6 @@ class CombinedTimersScreen(Screen):
                 self["path_text"].setText(path_txt)
             except Exception:
                 pass
-        self._set_play_hint_visible(show_play)
         self._update_rec_info_for_timer(cur_item, show_play)
 
     def _hide_measure_lbl(self):
@@ -4489,8 +4432,12 @@ class CombinedTimersScreen(Screen):
 
     def keyOk(self):
         cur = self["list"].getCurrent()
-        if cur:
+        if not cur:
+            return
+        if not isinstance(cur[0], dict):
             self.close(("SELECT", cur[0]))
+            return
+        self.keyPlay()
 
     def keyRed(self):
         cur = self["list"].getCurrent()
@@ -9518,22 +9465,13 @@ def open_combined_timers(session, **kwargs):
             )
             return
 
-        t_item = selected
-        confirm_msg = "Smazat časovač z [%s] %s?\n\n%s\n%s (%s)" % (
-            t_item["tag"],
-            t_item["box_name"],
-            t_item["name"],
-            t_item["sname"],
-            t_item["time_txt"],
-        )
-
-        def on_confirm(answer):
-            if answer:
-                delete_any_timer(session, t_item)
-            else:
-                open_combined_timers(session)
-
-        session.openWithCallback(on_confirm, MessageBox, confirm_msg, MessageBox.TYPE_YESNO)
+        if isinstance(selected, dict):
+            start_timer_recording_playback(
+                session,
+                selected,
+                on_finished=lambda: open_combined_timers(session),
+            )
+            return
 
     legend_parts = ["[%s]=Tento" % get_local_tag()] + [
         "[%s]=%s" % (b.get("tag", b["name"][:2].upper()), b["name"]) for b in active_boxes

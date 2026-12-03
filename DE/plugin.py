@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.27 de
+# Remote Timer Select - ver.4.29 de
 import base64
 import calendar
 import ctypes
@@ -60,7 +60,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.27"
+PLUGIN_VERSION = "4.29"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -1050,6 +1050,343 @@ def _format_recording_duration_size(duration_sec, size_bytes):
     return ""
 
 
+REC_STATS_CACHE_FILE = "/etc/enigma2/remotetimer499_recstats.json"
+REC_STATS_MAX_KEYS = 400
+REC_STATS_MAX_AGE_SEC = 35 * 86400
+_REC_STATS_LOCK = threading.Lock()
+REC_STATS_CACHE = {}
+_REC_TIMER_HOOKED = False
+
+
+def _rec_stats_keys_for_timer(timer_item, resolved_ts_path=""):
+    keys = []
+    if not isinstance(timer_item, dict):
+        timer_item = {}
+
+    # 1. Klic podle nazvu .ts souboru (shodny napric vsemi boxy bez ohledu na mount cestu)
+    for raw_p in (resolved_ts_path, timer_item.get("filename")):
+        s = str(raw_p or "").strip()
+        if not s or s.lower() == "none":
+            continue
+        base = os.path.basename(s.replace("\\", "/")).strip()
+        if not base:
+            continue
+        if not base.lower().endswith(".ts"):
+            base += ".ts"
+        k_fn = "f:" + base.lower()
+        if k_fn not in keys:
+            keys.append(k_fn)
+
+    # 2. Klic podle casu a nazvu poradu (zaloha kdyz chybi Filename)
+    try:
+        b_ts = int(timer_item.get("begin") or 0)
+        e_ts = int(timer_item.get("end") or 0)
+    except Exception:
+        b_ts, e_ts = 0, 0
+    nm = str(timer_item.get("name") or "").strip().lower()
+    if b_ts > 0 and nm:
+        k_tm = "t:%d:%d:%s" % (b_ts, e_ts, nm)
+        if k_tm not in keys:
+            keys.append(k_tm)
+    return keys
+
+
+def _prune_rec_stats_locked(now_ts=None):
+    if now_ts is None:
+        now_ts = int(time.time())
+    cutoff = now_ts - REC_STATS_MAX_AGE_SEC
+    changed = False
+    for k in list(REC_STATS_CACHE.keys()):
+        v = REC_STATS_CACHE.get(k)
+        if not isinstance(v, dict):
+            del REC_STATS_CACHE[k]
+            changed = True
+            continue
+        ts_val = int(v.get("ts") or 0)
+        if ts_val > 0 and ts_val < cutoff:
+            del REC_STATS_CACHE[k]
+            changed = True
+    if len(REC_STATS_CACHE) > REC_STATS_MAX_KEYS:
+        ordered = sorted(
+            REC_STATS_CACHE.items(),
+            key=lambda kv: int(kv[1].get("ts") or 0),
+        )
+        drop_n = len(REC_STATS_CACHE) - REC_STATS_MAX_KEYS
+        for k, _v in ordered[:drop_n]:
+            REC_STATS_CACHE.pop(k, None)
+            changed = True
+    return changed
+
+
+def _save_rec_stats_cache_locked():
+    # Zapisuje JSON do flash pouze pri skutecne zmene (nulove opotrebeni flash)
+    try:
+        payload = {"stats": dict(REC_STATS_CACHE)}
+        tmp_path = REC_STATS_CACHE_FILE + ".tmp"
+        with open(tmp_path, "w") as f:
+            json.dump(payload, f)
+        os.replace(tmp_path, REC_STATS_CACHE_FILE)
+    except Exception:
+        pass
+
+
+def _load_rec_stats_cache():
+    if not os.path.exists(REC_STATS_CACHE_FILE):
+        return
+    try:
+        with open(REC_STATS_CACHE_FILE, "r") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            return
+        raw_stats = raw.get("stats", raw)
+        if not isinstance(raw_stats, dict):
+            return
+        now_ts = int(time.time())
+        clean = {}
+        for k, v in raw_stats.items():
+            ks = str(k or "").strip()
+            if not ks or not isinstance(v, dict):
+                continue
+            try:
+                dur = max(0, int(v.get("dur") or 0))
+                sz = max(0, int(v.get("size") or 0))
+                ts_v = int(v.get("ts") or now_ts)
+            except Exception:
+                continue
+            if dur > 0 or sz > 0:
+                clean[ks] = {"dur": dur, "size": sz, "ts": ts_v}
+        with _REC_STATS_LOCK:
+            REC_STATS_CACHE.clear()
+            REC_STATS_CACHE.update(clean)
+            if _prune_rec_stats_locked(now_ts):
+                _save_rec_stats_cache_locked()
+    except Exception:
+        pass
+
+
+def _merge_rec_stats_entries(entries_dict):
+    if not isinstance(entries_dict, dict) or not entries_dict:
+        return False
+    now_ts = int(time.time())
+    changed = False
+    with _REC_STATS_LOCK:
+        for k, v in entries_dict.items():
+            ks = str(k or "").strip()
+            if not ks or len(ks) > 300 or not isinstance(v, dict):
+                continue
+            try:
+                dur = max(0, int(v.get("dur") or 0))
+                sz = max(0, int(v.get("size") or 0))
+                ts_v = int(v.get("ts") or now_ts)
+            except Exception:
+                continue
+            if dur <= 0 and sz <= 0:
+                continue
+            old = REC_STATS_CACHE.get(ks)
+            if (
+                old is None
+                or old.get("dur") != dur
+                or old.get("size") != sz
+                or ts_v > int(old.get("ts") or 0)
+            ):
+                REC_STATS_CACHE[ks] = {"dur": dur, "size": sz, "ts": ts_v}
+                changed = True
+        if changed:
+            _prune_rec_stats_locked(now_ts)
+            _save_rec_stats_cache_locked()
+    return changed
+
+
+def _store_rec_stats_for_timer(timer_item, dur_sec, size_bytes, resolved_ts_path="", push=True):
+    try:
+        dur = max(0, int(dur_sec or 0))
+        sz = max(0, int(size_bytes or 0))
+    except Exception:
+        return False
+    if dur <= 0 and sz <= 0:
+        return False
+    keys = _rec_stats_keys_for_timer(timer_item, resolved_ts_path=resolved_ts_path)
+    if not keys:
+        return False
+    now_ts = int(time.time())
+    new_entries = {k: {"dur": dur, "size": sz, "ts": now_ts} for k in keys}
+    changed = _merge_rec_stats_entries(new_entries)
+    if push and changed:
+        _push_rec_stats_to_partners(new_entries)
+    return changed
+
+
+def _remove_rec_stats_for_timers(timer_items):
+    if not timer_items:
+        return
+    keys_to_drop = []
+    for t in timer_items:
+        if isinstance(t, dict):
+            keys_to_drop.extend(_rec_stats_keys_for_timer(t))
+    if not keys_to_drop:
+        return
+    changed = False
+    with _REC_STATS_LOCK:
+        for k in keys_to_drop:
+            if k in REC_STATS_CACHE:
+                del REC_STATS_CACHE[k]
+                changed = True
+        if changed:
+            _save_rec_stats_cache_locked()
+
+
+def _get_cached_rec_stats_text(timer_item):
+    keys = _rec_stats_keys_for_timer(timer_item)
+    if not keys:
+        return None
+    with _REC_STATS_LOCK:
+        for k in keys:
+            entry = REC_STATS_CACHE.get(k)
+            if isinstance(entry, dict):
+                txt = _format_recording_duration_size(
+                    entry.get("dur", 0), entry.get("size", 0)
+                )
+                if txt:
+                    return txt
+    return None
+
+
+def _push_rec_stats_to_partners(entries_dict):
+    if is_plugin_disabled() or not isinstance(entries_dict, dict) or not entries_dict:
+        return
+    body = json.dumps({"stats": entries_dict}).encode("utf-8")
+
+    def _send_one(b):
+        try:
+            url = "http://%s:%d/rt499_recstats" % (b["ip"], HDD_DIRS_SYNC_PORT)
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                resp.read()
+        except Exception:
+            pass
+
+    for b in get_active_boxes():
+        try:
+            threading.Thread(target=_send_one, args=(b,), daemon=True).start()
+        except Exception:
+            pass
+
+
+def _pull_remote_rec_stats_from_box(box, timeout=2.0):
+    if not box or not box.get("ip"):
+        return False
+    try:
+        url = "http://%s:%d/rt499_recstats" % (box["ip"], HDD_DIRS_SYNC_PORT)
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(262144)
+        data = json.loads(raw.decode("utf-8", errors="ignore"))
+        if isinstance(data, dict) and isinstance(data.get("stats"), dict):
+            return _merge_rec_stats_entries(data["stats"])
+    except Exception:
+        pass
+    return False
+
+
+def _pull_all_remote_rec_stats_async():
+    if is_plugin_disabled():
+        return
+
+    def _worker():
+        for b in get_active_boxes():
+            _pull_remote_rec_stats_from_box(b, timeout=2.0)
+
+    try:
+        threading.Thread(target=_worker, daemon=True).start()
+    except Exception:
+        pass
+
+
+def _on_local_timer_state_change(timer_obj):
+    # Pri dokonceni zaznamu (state == 3) je HDD jeste roztoceny -> ihned zmerime a rozesleme
+    try:
+        if is_plugin_disabled():
+            return
+        if int(getattr(timer_obj, "state", 0)) != 3:
+            return
+        if bool(getattr(timer_obj, "justplay", False)):
+            return
+        if bool(getattr(timer_obj, "disabled", False)):
+            return
+        t_snapshot = {
+            "is_local": True,
+            "filename": str(getattr(timer_obj, "Filename", "") or ""),
+            "dirname": str(getattr(timer_obj, "dirname", "") or ""),
+            "name": str(getattr(timer_obj, "name", "") or ""),
+            "begin": int(getattr(timer_obj, "begin", 0) or 0),
+            "end": int(getattr(timer_obj, "end", 0) or 0),
+        }
+
+        def _capture_worker(snap):
+            # Kratka pauza na dopsani .ts.meta a .ts.ap po ukonceni nahravky
+            time.sleep(3.0)
+            if is_plugin_disabled():
+                return
+            try:
+                found_path, _is_net, _srv_ip = _find_recording_on_local_fs(
+                    snap, physical_only=False
+                )
+                if found_path:
+                    dur_s, sz_b = _get_local_recording_stats(found_path, snap)
+                    if dur_s > 0 or sz_b > 0:
+                        _store_rec_stats_for_timer(
+                            snap, dur_s, sz_b, resolved_ts_path=found_path, push=True
+                        )
+                        return
+                # Zaloha: pokud zaznam skoncil na vzdalenem HDD bez lokalniho mountu
+                mode, ts_p, _pb, dur_s, sz_b = _resolve_recording_source_full(
+                    snap, need_stats=True
+                )
+                if mode in ("LOCAL", "REMOTE") and ts_p and (dur_s > 0 or sz_b > 0):
+                    _store_rec_stats_for_timer(
+                        snap, dur_s, sz_b, resolved_ts_path=ts_p, push=True
+                    )
+            except Exception:
+                pass
+
+        threading.Thread(target=_capture_worker, args=(t_snapshot,), daemon=True).start()
+    except Exception:
+        pass
+
+
+def install_rec_stats_timer_hook():
+    global _REC_TIMER_HOOKED
+    if _REC_TIMER_HOOKED:
+        return
+    try:
+        nav = getattr(NavigationInstance, "instance", None)
+        rec_timer = getattr(nav, "RecordTimer", None) if nav is not None else None
+        if rec_timer is not None and hasattr(rec_timer, "on_state_change"):
+            if _on_local_timer_state_change not in rec_timer.on_state_change:
+                rec_timer.on_state_change.append(_on_local_timer_state_change)
+            _REC_TIMER_HOOKED = True
+    except Exception:
+        pass
+
+
+def uninstall_rec_stats_timer_hook():
+    global _REC_TIMER_HOOKED
+    try:
+        nav = getattr(NavigationInstance, "instance", None)
+        rec_timer = getattr(nav, "RecordTimer", None) if nav is not None else None
+        if rec_timer is not None and hasattr(rec_timer, "on_state_change"):
+            if _on_local_timer_state_change in rec_timer.on_state_change:
+                rec_timer.on_state_change.remove(_on_local_timer_state_change)
+    except Exception:
+        pass
+    _REC_TIMER_HOOKED = False
+
+
 class _ReuseThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -1113,6 +1450,10 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
                 if found_path
                 else (0, 0)
             )
+            if found_path and (f_dur > 0 or f_size > 0):
+                _store_rec_stats_for_timer(
+                    q_timer, f_dur, f_size, resolved_ts_path=found_path, push=False
+                )
             self._send_json(
                 200,
                 {
@@ -1126,16 +1467,33 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
+        if parsed.path == "/rt499_recstats":
+            sender_ip = self.client_address[0] if self.client_address else ""
+            if not _is_private_lan_ip(sender_ip):
+                self.send_response(403)
+                self.end_headers()
+                return
+            with _REC_STATS_LOCK:
+                payload = {"stats": dict(REC_STATS_CACHE)}
+            self._send_json(200, payload)
+            return
+
         self.send_response(404)
         self.end_headers()
 
     def do_POST(self):
-        if self.path.split("?", 1)[0] != "/rt499_dirs":
+        req_path = self.path.split("?", 1)[0]
+        if req_path not in ("/rt499_dirs", "/rt499_recstats"):
             self.send_response(404)
             self.end_headers()
             return
         sender_ip = self.client_address[0] if self.client_address else ""
-        if sender_ip not in _allowed_sync_sender_ips():
+        if req_path == "/rt499_dirs":
+            if sender_ip not in _allowed_sync_sender_ips():
+                self.send_response(403)
+                self.end_headers()
+                return
+        elif not _is_private_lan_ip(sender_ip):
             self.send_response(403)
             self.end_headers()
             return
@@ -1143,7 +1501,8 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
             clen = int(self.headers.get("Content-Length", "0"))
         except Exception:
             clen = 0
-        if clen <= 0 or clen > 65536:
+        max_len = 262144 if req_path == "/rt499_recstats" else 65536
+        if clen <= 0 or clen > max_len:
             self.send_response(400)
             self.end_headers()
             return
@@ -1151,11 +1510,14 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
             raw = self.rfile.read(clen)
             data = json.loads(raw.decode("utf-8", errors="ignore"))
             if isinstance(data, dict):
-                _update_remote_hdd_dirs(
-                    sender_ip,
-                    data.get("roots", []),
-                    data.get("dirs", []),
-                )
+                if req_path == "/rt499_dirs":
+                    _update_remote_hdd_dirs(
+                        sender_ip,
+                        data.get("roots", []),
+                        data.get("dirs", []),
+                    )
+                else:
+                    _merge_rec_stats_entries(data.get("stats", {}))
             self.send_response(200)
             self.end_headers()
             self.wfile.write(b"OK")
@@ -1345,6 +1707,7 @@ def stop_hdd_dir_services():
 
 
 _load_hdd_dirs_cache()
+_load_rec_stats_cache()
 
 def _ip_list_to_str(ip_val):
     try:
@@ -3695,8 +4058,6 @@ class CombinedTimersScreen(Screen):
         self._width_cache = {}
         self._last_path_text = None
         self._last_rec_info_text = None
-        self._last_play_visible = None
-        self._play_tri_names = []
         self._closing = False
         self._rec_info_cache = {}
         self._rec_info_inflight = set()
@@ -3719,25 +4080,19 @@ class CombinedTimersScreen(Screen):
             font_sz = int(TIMER_LIST_FONT_FHD)
             item_h = int(font_sz * 1.42)
             rows_h = (840 // item_h) * item_h
-            play_tri_xml, self._play_tri_names = _build_play_triangle_widgets(
-                "play_tri", 1106, 932, 15, 17, color="#00ffffff"
-            )
             self.skin = (
                 '<screen name="CombinedTimersScreen" position="50,55" size="1820,970" title="Alle Timer">'
                 '<widget source="title_text" render="Label" position="25,16" size="1010,50" font="Regular;34" foregroundColor="#00ffcc33" valign="center" noWrap="1" />'
                 '<widget source="path_text" render="Label" position="1045,8" size="750,34" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 '<widget source="rec_info_text" render="Label" position="1045,42" size="750,34" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="list" position="25,82" size="1770,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
-                + '<widget source="hint_ok" render="Label" position="25,922" size="196,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_red" render="Label" position="226,922" size="58,38" font="Regular;24" foregroundColor="#00ff5555" valign="center" noWrap="1" />'
-                + '<widget source="hint_stop" render="Label" position="289,922" size="168,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_yellow" render="Label" position="462,922" size="72,38" font="Regular;24" foregroundColor="#00ffdd33" valign="center" noWrap="1" />'
-                + '<widget source="hint_setup" render="Label" position="539,922" size="228,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_blue" render="Label" position="772,922" size="72,38" font="Regular;24" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
-                + '<widget source="hint_blue_txt" render="Label" position="849,922" size="252,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + play_tri_xml
-                + '<widget name="hint_rest" position="1129,922" size="537,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" zPosition="2" />'
-                + '<widget name="hint_exit_only" position="1106,922" size="560,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" zPosition="2" />'
+                + '<widget source="hint_ok" render="Label" position="25,922" size="295,38" font="Regular;26" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_red" render="Label" position="320,922" size="65,38" font="Regular;26" foregroundColor="#00ff5555" valign="center" noWrap="1" />'
+                + '<widget source="hint_stop" render="Label" position="385,922" size="175,38" font="Regular;26" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_yellow" render="Label" position="560,922" size="80,38" font="Regular;26" foregroundColor="#00ffdd33" valign="center" noWrap="1" />'
+                + '<widget source="hint_setup" render="Label" position="640,922" size="240,38" font="Regular;26" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_blue" render="Label" position="880,922" size="80,38" font="Regular;26" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
+                + '<widget source="hint_rest" render="Label" position="960,922" size="710,38" font="Regular;26" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + '<widget source="ver_lbl" render="Label" position="1675,926" size="120,32" font="Regular;20" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="800,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -3746,25 +4101,19 @@ class CombinedTimersScreen(Screen):
             font_sz = int(TIMER_LIST_FONT_HD)
             item_h = int(font_sz * 1.40)
             rows_h = (546 // item_h) * item_h
-            play_tri_xml, self._play_tri_names = _build_play_triangle_widgets(
-                "play_tri", 747, 615, 11, 13, color="#00ffffff"
-            )
             self.skin = (
                 '<screen name="CombinedTimersScreen" position="30,35" size="1220,650" title="Alle Timer">'
                 '<widget source="title_text" render="Label" position="15,10" size="670,36" font="Regular;24" foregroundColor="#00ffcc33" valign="center" noWrap="1" />'
                 '<widget source="path_text" render="Label" position="695,4" size="510,24" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 '<widget source="rec_info_text" render="Label" position="695,28" size="510,24" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="list" position="15,56" size="1190,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
-                + '<widget source="hint_ok" render="Label" position="15,607" size="132,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_red" render="Label" position="150,607" size="40,30" font="Regular;16" foregroundColor="#00ff5555" valign="center" noWrap="1" />'
-                + '<widget source="hint_stop" render="Label" position="193,607" size="114,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_yellow" render="Label" position="310,607" size="50,30" font="Regular;16" foregroundColor="#00ffdd33" valign="center" noWrap="1" />'
-                + '<widget source="hint_setup" render="Label" position="363,607" size="154,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_blue" render="Label" position="520,607" size="50,30" font="Regular;16" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
-                + '<widget source="hint_blue_txt" render="Label" position="573,607" size="170,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + play_tri_xml
-                + '<widget name="hint_rest" position="764,607" size="345,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" zPosition="2" />'
-                + '<widget name="hint_exit_only" position="747,607" size="362,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" zPosition="2" />'
+                + '<widget source="hint_ok" render="Label" position="15,606" size="205,32" font="Regular;18" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_red" render="Label" position="220,606" size="48,32" font="Regular;18" foregroundColor="#00ff5555" valign="center" noWrap="1" />'
+                + '<widget source="hint_stop" render="Label" position="268,606" size="122,32" font="Regular;18" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_yellow" render="Label" position="390,606" size="56,32" font="Regular;18" foregroundColor="#00ffdd33" valign="center" noWrap="1" />'
+                + '<widget source="hint_setup" render="Label" position="446,606" size="170,32" font="Regular;18" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_blue" render="Label" position="616,606" size="58,32" font="Regular;18" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
+                + '<widget source="hint_rest" render="Label" position="674,606" size="436,32" font="Regular;18" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + '<widget source="ver_lbl" render="Label" position="1115,609" size="90,26" font="Regular;15" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="600,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -3776,17 +4125,13 @@ class CombinedTimersScreen(Screen):
         self["title_text"] = StaticText(title)
         self["path_text"] = StaticText("")
         self["rec_info_text"] = StaticText("")
-        self["hint_ok"] = StaticText("OK = löschen  |")
+        self["hint_ok"] = StaticText("OK/Play = abspielen  |")
         self["hint_red"] = StaticText("ROT")
         self["hint_stop"] = StaticText("= REC stop  |")
         self["hint_yellow"] = StaticText("GELB")
         self["hint_setup"] = StaticText("/ MENÜ = Boxen  |")
         self["hint_blue"] = StaticText("BLAU")
-        self["hint_blue_txt"] = StaticText("= REC-Ende ändern  |")
-        self["hint_rest"] = Label("= abspielen  |  EXIT = schließen")
-        self["hint_exit_only"] = Label("EXIT = schließen")
-        for _tw_name in self._play_tri_names:
-            self[_tw_name] = Label("")
+        self["hint_rest"] = StaticText("= REC-Ende ändern  |  EXIT = schließen")
         self["ver_lbl"] = StaticText("ver.%s" % PLUGIN_VERSION)
         self["measure_lbl"] = Label("")
         self["list"] = MenuList(
@@ -3797,6 +4142,7 @@ class CombinedTimersScreen(Screen):
         self["list"].l.setFont(0, gFont("Regular", font_sz))
         self["list"].l.setItemHeight(item_h)
 
+        # Vyssi priorita (-3) pro OK/barevna tlacitka, aby InfobarSeekActions nesebral KEY_OK
         self["actions"] = ActionMap(
             ["OkCancelActions", "ColorActions", "MenuActions"],
             {
@@ -3807,7 +4153,7 @@ class CombinedTimersScreen(Screen):
                 "blue": self.keyBlue,
                 "menu": self.keySetup,
             },
-            -1,
+            -3,
         )
         self["play_actions"] = ActionMap(
             ["MediaPlayerActions", "InfobarSeekActions"],
@@ -3843,46 +4189,7 @@ class CombinedTimersScreen(Screen):
         self._update_selected_path()
         self.onClose.append(self._on_screen_close)
         self.onLayoutFinish.append(self._hide_measure_lbl)
-        self.onLayoutFinish.append(self._on_layout_ready)
-
-    def _on_layout_ready(self):
-        # Po vytvoreni C++ instanci widgetu vynutime spravnou viditelnost symbolu Play
-        self._last_play_visible = None
-        self._update_selected_path()
-
-    def _set_play_hint_visible(self, visible):
-        vis = bool(visible)
-        if vis == self._last_play_visible:
-            return
-        self._last_play_visible = vis
-        if vis:
-            try:
-                self["hint_exit_only"].hide()
-            except Exception:
-                pass
-            for wname in self._play_tri_names:
-                try:
-                    self[wname].show()
-                except Exception:
-                    pass
-            try:
-                self["hint_rest"].show()
-            except Exception:
-                pass
-        else:
-            for wname in self._play_tri_names:
-                try:
-                    self[wname].hide()
-                except Exception:
-                    pass
-            try:
-                self["hint_rest"].hide()
-            except Exception:
-                pass
-            try:
-                self["hint_exit_only"].show()
-            except Exception:
-                pass
+        self.onLayoutFinish.append(self._update_selected_path)
 
     def _on_screen_close(self):
         self._closing = True
@@ -3938,6 +4245,16 @@ class CombinedTimersScreen(Screen):
 
         t_key = self._timer_info_key(t_item)
         self._rec_info_active_key = t_key
+
+        # Okamzite zobrazeni z globalni RAM/flash cache bez debouncu a bez buzeni HDD
+        global_txt = _get_cached_rec_stats_text(t_item)
+        if global_txt:
+            self._stop_rec_info_debounce()
+            with self._rec_info_lock:
+                self._rec_info_cache[t_key] = global_txt
+            self._set_rec_info_text(global_txt)
+            return
+
         with self._rec_info_lock:
             cached_txt = self._rec_info_cache.get(t_key)
             already_inflight = t_key in self._rec_info_inflight
@@ -4044,7 +4361,6 @@ class CombinedTimersScreen(Screen):
                 self["path_text"].setText(path_txt)
             except Exception:
                 pass
-        self._set_play_hint_visible(show_play)
         self._update_rec_info_for_timer(cur_item, show_play)
 
     def _hide_measure_lbl(self):
@@ -4116,8 +4432,12 @@ class CombinedTimersScreen(Screen):
 
     def keyOk(self):
         cur = self["list"].getCurrent()
-        if cur:
+        if not cur:
+            return
+        if not isinstance(cur[0], dict):
             self.close(("SELECT", cur[0]))
+            return
+        self.keyPlay()
 
     def keyRed(self):
         cur = self["list"].getCurrent()
@@ -5443,6 +5763,11 @@ def _sync_timer_cache_worker():
             except Exception:
                 pass
 
+        try:
+            _pull_remote_rec_stats_from_box(box, timeout=2.0)
+        except Exception:
+            pass
+
     with _CACHE_LOCK:
         REMOTE_TIMER_CACHE = new_items
         for k, v in new_locations.items():
@@ -6325,6 +6650,7 @@ def delete_timer_from_epg(session, timer_item, on_changed_callback=None):
     if timer_item["is_local"]:
         ok, statetext = _delete_local_timer_raw(session, timer_item)
         if ok:
+            _remove_rec_stats_for_timers([timer_item])
             if callable(on_changed_callback):
                 on_changed_callback()
             msg = "Timer abgebrochen (%s):\n%s" % (timer_item["box_name"], timer_item["name"])
@@ -6338,6 +6664,7 @@ def delete_timer_from_epg(session, timer_item, on_changed_callback=None):
     try:
         state_ok, statetext = _delete_single_timer_raw(box, timer_item)
         if state_ok:
+            _remove_rec_stats_for_timers([timer_item])
             with _CACHE_LOCK:
                 REMOTE_TIMER_CACHE[:] = [
                     x
@@ -6607,7 +6934,8 @@ def uninstall_plugin(session):
             stop_hdd_dir_services()
             stop_lan_sync_server()
             clear_timer_cache()
-            for fpath in (TRUNCATED_RECS_FILE, HDD_DIRS_CACHE_FILE):
+            uninstall_rec_stats_timer_hook()
+            for fpath in (TRUNCATED_RECS_FILE, HDD_DIRS_CACHE_FILE, REC_STATS_CACHE_FILE):
                 try:
                     if os.path.exists(fpath):
                         os.remove(fpath)
@@ -7196,10 +7524,17 @@ def _resolve_playback_source(timer_item):
 
 
 def _resolve_recording_meta_text(timer_item):
+    cached = _get_cached_rec_stats_text(timer_item)
+    if cached:
+        return cached
     mode, ts_path, _play_box, dur_s, sz_b = _resolve_recording_source_full(
         timer_item, need_stats=True
     )
     if mode in ("LOCAL", "REMOTE") and ts_path:
+        if dur_s > 0 or sz_b > 0:
+            _store_rec_stats_for_timer(
+                timer_item, dur_s, sz_b, resolved_ts_path=ts_path, push=True
+            )
         return _format_recording_duration_size(dur_s, sz_b)
     return ""
 
@@ -8725,6 +9060,7 @@ def cleanup_all_finished_and_failed(session, timers_to_delete):
         except Exception:
             pass
 
+    _remove_rec_stats_for_timers(timers_to_delete)
     sync_timer_cache_async()
     msg = "%d fertige/fehlgeschlagene Timer auf allen Receivern gelöscht." % deleted
     session.openWithCallback(
@@ -8740,6 +9076,7 @@ def delete_any_timer(session, timer_item):
     if timer_item["is_local"]:
         ok, statetext = _delete_local_timer_raw(session, timer_item)
         if ok:
+            _remove_rec_stats_for_timers([timer_item])
             msg = "Timer gelöscht von %s:\n%s" % (timer_item["box_name"], timer_item["name"])
             session.openWithCallback(
                 lambda _res: open_combined_timers(session),
@@ -8757,6 +9094,7 @@ def delete_any_timer(session, timer_item):
     try:
         state_ok, statetext = _delete_single_timer_raw(box, timer_item)
         if state_ok:
+            _remove_rec_stats_for_timers([timer_item])
             sync_timer_cache_async()
             msg = "Timer gelöscht von %s:\n%s" % (box["name"], timer_item["name"])
             session.openWithCallback(
@@ -9127,22 +9465,13 @@ def open_combined_timers(session, **kwargs):
             )
             return
 
-        t_item = selected
-        confirm_msg = "Timer von [%s] %s löschen?\n\n%s\n%s (%s)" % (
-            t_item["tag"],
-            t_item["box_name"],
-            t_item["name"],
-            t_item["sname"],
-            t_item["time_txt"],
-        )
-
-        def on_confirm(answer):
-            if answer:
-                delete_any_timer(session, t_item)
-            else:
-                open_combined_timers(session)
-
-        session.openWithCallback(on_confirm, MessageBox, confirm_msg, MessageBox.TYPE_YESNO)
+        if isinstance(selected, dict):
+            start_timer_recording_playback(
+                session,
+                selected,
+                on_finished=lambda: open_combined_timers(session),
+            )
+            return
 
     legend_parts = ["[%s]=Dieser" % get_local_tag()] + [
         "[%s]=%s" % (b.get("tag", b["name"][:2].upper()), b["name"]) for b in active_boxes
@@ -9565,11 +9894,14 @@ def apply_plugin_enabled_state():
         stop_cache_timer()
         stop_hdd_dir_services()
         stop_lan_sync_server()
+        uninstall_rec_stats_timer_hook()
         clear_timer_cache()
     else:
         sync_timer_cache_async()
         start_cache_timer()
         start_lan_sync_server()
+        install_rec_stats_timer_hook()
+        _pull_all_remote_rec_stats_async()
         if is_hdd_folder_picker_enabled():
             start_hdd_dir_services()
         else:
@@ -9587,6 +9919,7 @@ def on_session_start(reason, **kwargs):
         stop_cache_timer()
         stop_hdd_dir_services()
         stop_lan_sync_server()
+        uninstall_rec_stats_timer_hook()
 
 
 def get_current_live_event(session):
