@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.22 cz
+# Remote Timer Select - ver.4.23 cz
 import base64
 import calendar
 import ctypes
@@ -59,7 +59,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.22"
+PLUGIN_VERSION = "4.23"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -1592,6 +1592,50 @@ def _build_play_triangle_xml(x0, y_top, tri_w, tri_h, color="#00ffffff"):
         for sx, sy, sw, sh in strips
     )
 
+
+
+def _build_play_triangle_widgets(prefix, x0, y_top, tri_w, tri_h, color="#00ffffff"):
+    # Vykresli trojuhelnik Play jako pojmenovane widgety (moznost show/hide za behu)
+    cols = []
+    for i in range(tri_w):
+        if tri_w <= 1:
+            h = tri_h
+        else:
+            raw_h = tri_h - (tri_h - 1) * i / float(tri_w - 1)
+            h = max(1, int(round(raw_h)))
+            if (tri_h - h) % 2 != 0:
+                if h > 1 and abs((h - 1) - raw_h) <= abs((h + 1) - raw_h):
+                    h -= 1
+                elif h + 1 <= tri_h:
+                    h += 1
+        y = y_top + (tri_h - h) // 2
+        cols.append((y, h))
+
+    strips = []
+    cur_x = x0
+    cur_y, cur_h = cols[0]
+    cur_w = 1
+    for i in range(1, tri_w):
+        y, h = cols[i]
+        if y == cur_y and h == cur_h:
+            cur_w += 1
+        else:
+            strips.append((cur_x, cur_y, cur_w, cur_h))
+            cur_x = x0 + i
+            cur_y, cur_h = y, h
+            cur_w = 1
+    strips.append((cur_x, cur_y, cur_w, cur_h))
+
+    xml_parts = []
+    names = []
+    for idx, (sx, sy, sw, sh) in enumerate(strips):
+        wname = "%s_%d" % (prefix, idx)
+        names.append(wname)
+        xml_parts.append(
+            '<widget name="%s" position="%d,%d" size="%d,%d" backgroundColor="%s" zPosition="2" />'
+            % (wname, sx, sy, sw, sh, color)
+        )
+    return "".join(xml_parts), names
 
 class BoxSelectorScreen(Screen):
     def __init__(
@@ -3193,6 +3237,8 @@ class CombinedTimersScreen(Screen):
         self._blink_timer = None
         self._width_cache = {}
         self._last_path_text = None
+        self._last_play_visible = None
+        self._play_tri_names = []
 
         desktop_w = 1920
         try:
@@ -3206,6 +3252,9 @@ class CombinedTimersScreen(Screen):
             font_sz = int(TIMER_LIST_FONT_FHD)
             item_h = int(font_sz * 1.42)
             rows_h = (840 // item_h) * item_h
+            play_tri_xml, self._play_tri_names = _build_play_triangle_widgets(
+                "play_tri", 1196, 932, 15, 17, color="#00ffffff"
+            )
             self.skin = (
                 '<screen name="CombinedTimersScreen" position="50,55" size="1820,970" title="Všechny časovače">'
                 '<widget source="title_text" render="Label" position="25,15" size="1010,50" font="Regular;34" foregroundColor="#00ffcc33" valign="center" noWrap="1" />'
@@ -3218,8 +3267,9 @@ class CombinedTimersScreen(Screen):
                 + '<widget source="hint_setup" render="Label" position="609,922" size="212,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + '<widget source="hint_blue" render="Label" position="826,922" size="98,38" font="Regular;24" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
                 + '<widget source="hint_blue_txt" render="Label" position="929,922" size="264,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + _build_play_triangle_xml(1196, 932, 15, 17, color="#00ffffff")
+                + play_tri_xml
                 + '<widget source="hint_rest" render="Label" position="1219,922" size="447,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_exit_only" render="Label" position="1196,922" size="470,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + '<widget source="ver_lbl" render="Label" position="1675,926" size="120,32" font="Regular;20" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="800,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -3228,6 +3278,9 @@ class CombinedTimersScreen(Screen):
             font_sz = int(TIMER_LIST_FONT_HD)
             item_h = int(font_sz * 1.40)
             rows_h = (546 // item_h) * item_h
+            play_tri_xml, self._play_tri_names = _build_play_triangle_widgets(
+                "play_tri", 805, 615, 11, 13, color="#00ffffff"
+            )
             self.skin = (
                 '<screen name="CombinedTimersScreen" position="30,35" size="1220,650" title="Všechny časovače">'
                 '<widget source="title_text" render="Label" position="15,10" size="670,36" font="Regular;24" foregroundColor="#00ffcc33" valign="center" noWrap="1" />'
@@ -3240,8 +3293,9 @@ class CombinedTimersScreen(Screen):
                 + '<widget source="hint_setup" render="Label" position="409,607" size="144,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + '<widget source="hint_blue" render="Label" position="556,607" size="66,30" font="Regular;16" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
                 + '<widget source="hint_blue_txt" render="Label" position="625,607" size="176,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + _build_play_triangle_xml(805, 615, 11, 13, color="#00ffffff")
+                + play_tri_xml
                 + '<widget source="hint_rest" render="Label" position="822,607" size="287,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_exit_only" render="Label" position="805,607" size="304,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + '<widget source="ver_lbl" render="Label" position="1115,609" size="90,26" font="Regular;15" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="600,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -3259,7 +3313,10 @@ class CombinedTimersScreen(Screen):
         self["hint_setup"] = StaticText("/ MENU = boxy  |")
         self["hint_blue"] = StaticText("MODRÁ")
         self["hint_blue_txt"] = StaticText("= Změna konce REC  |")
-        self["hint_rest"] = StaticText("= přehrát  |  EXIT = zavřít")
+        self["hint_rest"] = StaticText("")
+        self["hint_exit_only"] = StaticText("EXIT = zavřít")
+        for _tw_name in self._play_tri_names:
+            self[_tw_name] = Label("")
         self["ver_lbl"] = StaticText("ver.%s" % PLUGIN_VERSION)
         self["measure_lbl"] = Label("")
         self["list"] = MenuList(
@@ -3316,22 +3373,54 @@ class CombinedTimersScreen(Screen):
         self._update_selected_path()
         self.onClose.append(self._stop_blink_timer)
         self.onLayoutFinish.append(self._hide_measure_lbl)
-        self.onLayoutFinish.append(self._update_selected_path)
+        self.onLayoutFinish.append(self._on_layout_ready)
+
+    def _on_layout_ready(self):
+        # Po vytvoreni C++ instanci widgetu vynutime spravnou viditelnost symbolu Play
+        self._last_play_visible = None
+        self._update_selected_path()
+
+    def _set_play_hint_visible(self, visible):
+        vis = bool(visible)
+        if vis == self._last_play_visible:
+            return
+        self._last_play_visible = vis
+        for wname in self._play_tri_names:
+            try:
+                if vis:
+                    self[wname].show()
+                else:
+                    self[wname].hide()
+            except Exception:
+                pass
+        try:
+            if vis:
+                self["hint_rest"].setText("= přehrát  |  EXIT = zavřít")
+                self["hint_exit_only"].setText("")
+            else:
+                self["hint_rest"].setText("")
+                self["hint_exit_only"].setText("EXIT = zavřít")
+        except Exception:
+            pass
 
     def _update_selected_path(self):
         path_txt = ""
+        show_play = False
         try:
             cur = self["list"].getCurrent()
             if cur and isinstance(cur[0], dict):
                 path_txt = str(cur[0].get("dirname") or "").strip()
+                show_play = _is_timer_finished_recording(cur[0])
         except Exception:
             path_txt = ""
+            show_play = False
         if path_txt != self._last_path_text:
             self._last_path_text = path_txt
             try:
                 self["path_text"].setText(path_txt)
             except Exception:
                 pass
+        self._set_play_hint_visible(show_play)
 
     def _hide_measure_lbl(self):
         try:
@@ -3419,7 +3508,15 @@ class CombinedTimersScreen(Screen):
         cur = self["list"].getCurrent()
         if not cur or not isinstance(cur[0], dict):
             return
-        if _is_timer_not_yet_recorded(cur[0]):
+        if _is_timer_recording_now(cur[0]):
+            self.session.open(
+                MessageBox,
+                "Přehrát zde lze jen dokončené záznamy!",
+                MessageBox.TYPE_INFO,
+                timeout=4,
+            )
+            return
+        if not _is_timer_finished_recording(cur[0]):
             self.session.open(
                 MessageBox,
                 "Záznam ještě neexistuje!",
@@ -6061,17 +6158,28 @@ def _resolve_remote_stream_url(box, sref, timeout=5):
     return _inject_stream_auth(box, stream_url)
 
 
-def _is_timer_not_yet_recorded(timer_item):
+def _is_timer_recording_now(timer_item):
     if not isinstance(timer_item, dict):
-        return True
+        return False
     if timer_item.get("justplay"):
-        return True
-    st = str(timer_item.get("state") or "0")
-    if st in ("0", "1"):
-        return True
-    if timer_item.get("disabled") == "1" and st != "3":
-        return True
-    return False
+        return False
+    if timer_item.get("disabled") == "1":
+        return False
+    return str(timer_item.get("state") or "") == "2"
+
+
+def _is_timer_finished_recording(timer_item):
+    if not isinstance(timer_item, dict):
+        return False
+    if timer_item.get("justplay"):
+        return False
+    if timer_item.get("disabled") == "1":
+        return False
+    return str(timer_item.get("state") or "") == "3"
+
+
+def _is_timer_not_yet_recorded(timer_item):
+    return not _is_timer_finished_recording(timer_item) and not _is_timer_recording_now(timer_item)
 
 
 def _resolve_local_recording_path(timer_item):
@@ -6196,7 +6304,17 @@ def start_timer_recording_playback(session, timer_item, on_finished=None):
         if callable(on_finished):
             on_finished()
 
-    if _is_timer_not_yet_recorded(timer_item):
+    if _is_timer_recording_now(timer_item):
+        session.openWithCallback(
+            _finish,
+            MessageBox,
+            "Přehrát zde lze jen dokončené záznamy!",
+            MessageBox.TYPE_INFO,
+            timeout=4,
+        )
+        return
+
+    if not _is_timer_finished_recording(timer_item):
         session.openWithCallback(
             _finish,
             MessageBox,
