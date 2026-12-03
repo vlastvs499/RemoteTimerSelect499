@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.20 cz
+# Remote Timer Select - ver.4.21 cz
 import base64
 import calendar
 import ctypes
@@ -59,7 +59,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.20"
+PLUGIN_VERSION = "4.21"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -99,6 +99,8 @@ def init_plugin_config():
         cfg.plugin_disabled = ConfigYesNo(default=False)
     if not hasattr(cfg, "local_tag"):
         cfg.local_tag = ConfigText(default="L", fixed_size=False)
+    if not hasattr(cfg, "finished_rec_at_end"):
+        cfg.finished_rec_at_end = ConfigYesNo(default=False)
     if not hasattr(cfg, "auto_cleanup_days"):
         cfg.auto_cleanup_days = ConfigSelectionNumber(0, 30, 1, default=2)
     if not hasattr(cfg, "live_rec_selector"):
@@ -1018,6 +1020,13 @@ def get_auto_cleanup_days():
         return 2
 
 
+def is_finished_rec_at_end_enabled():
+    try:
+        return bool(config.plugins.remotetimerselect.finished_rec_at_end.value)
+    except Exception:
+        return False
+
+
 def is_live_rec_selector_enabled():
     try:
         return bool(config.plugins.remotetimerselect.live_rec_selector.value)
@@ -1153,6 +1162,10 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             (
                 getConfigListEntry("  Zobrazit jako strom složek", cfg.hdd_folder_tree),
                 "Při stisku šipky vlevo/vpravo na řádku Cesta pro záznam otevře okno se stromem složek (OK ve stromu ihned spustí záznam).",
+            ),
+            (
+                getConfigListEntry("Přesunout hotové REC na konec seznamu?", cfg.finished_rec_at_end),
+                "Hotové a selhané nahrávky se ve Všech časovačích zařadí až na konec seznamu (pod aktivní a čekající časovače).",
             ),
             (
                 getConfigListEntry("Auto-mazání hotových/selhaných (dny)", cfg.auto_cleanup_days),
@@ -2663,17 +2676,28 @@ class BoxSelectorScreen(Screen):
 
 
 class RemoteStreamPlayerScreen(Screen):
-    def __init__(self, session, stream_url, target_sref, title_txt, is_file_stream=False):
+    def __init__(
+        self,
+        session,
+        stream_url,
+        target_sref,
+        title_txt,
+        is_file_stream=False,
+        is_recording=False,
+    ):
         Screen.__init__(self, session)
         self.setTitle("")
         self.stream_url = str(stream_url or "")
         self.target_sref = str(target_sref or "")
         self.title_txt = str(title_txt or "STREAM")
         self.is_file_stream = bool(is_file_stream)
+        self.is_recording = bool(is_recording)
         self.old_service = None
         self._restored = False
         self._bar_visible = True
+        self._paused = False
         self._hide_timer = None
+        self._pos_timer = None
 
         desktop_w = 1920
         desktop_h = 1080
@@ -2688,18 +2712,31 @@ class RemoteStreamPlayerScreen(Screen):
         if is_fhd:
             bar_x, bar_y, bar_w, bar_h = 120, max(20, desktop_h - 170), max(600, desktop_w - 240), 120
             pad_x = 30
+            time_w = 340 if self.is_recording else 0
             title_y, title_h, title_font = bar_y + 12, 48, 34
-            hint_y, hint_h, hint_font = bar_y + 68, 38, 26
+            hint_y, hint_h, hint_font = bar_y + 68, 38, 24 if self.is_recording else 26
         else:
             bar_x, bar_y, bar_w, bar_h = 70, max(20, desktop_h - 125), max(400, desktop_w - 140), 92
             pad_x = 20
+            time_w = 240 if self.is_recording else 0
             title_y, title_h, title_font = bar_y + 10, 36, 24
-            hint_y, hint_h, hint_font = bar_y + 50, 30, 18
+            hint_y, hint_h, hint_font = bar_y + 50, 30, 17 if self.is_recording else 18
+
+        inner_w = bar_w - (2 * pad_x)
+        title_w = (inner_w - time_w - 16) if time_w else inner_w
+        time_x = bar_x + pad_x + inner_w - time_w
+        time_widget_xml = (
+            '<widget name="stream_time" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffffff" backgroundColor="#18000000" transparent="1" halign="right" valign="center" noWrap="1" zPosition="2" />'
+            % (time_x, title_y, time_w, title_h, title_font)
+            if self.is_recording
+            else ""
+        )
 
         self.skin = (
             '<screen name="RemoteStreamPlayerScreen" position="0,0" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#ff000000">'
             '<widget name="bar_bg" position="%d,%d" size="%d,%d" backgroundColor="#18000000" zPosition="1" />'
             '<widget name="stream_title" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" zPosition="2" />'
+            "%s"
             '<widget name="stream_hint" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00cccccc" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" zPosition="2" />'
             "</screen>"
         ) % (
@@ -2711,43 +2748,70 @@ class RemoteStreamPlayerScreen(Screen):
             bar_h,
             bar_x + pad_x,
             title_y,
-            bar_w - (2 * pad_x),
+            title_w,
             title_h,
             title_font,
+            time_widget_xml,
             bar_x + pad_x,
             hint_y,
-            bar_w - (2 * pad_x),
+            inner_w,
             hint_h,
             hint_font,
         )
 
         self["bar_bg"] = Label("")
         self["stream_title"] = Label(self.title_txt)
-        self["stream_hint"] = Label("OK / INFO = lišta   |   EXIT / STOP = návrat na TV")
+        if self.is_recording:
+            self["stream_time"] = Label("")
+            self["stream_hint"] = Label("OK / INFO = lišta  |  PLAY/PAUZA  |  VLEVO/VPRAVO = ±15s  |  EXIT / STOP = zpět")
+        else:
+            self["stream_hint"] = Label("OK / INFO = lišta   |   EXIT / STOP = návrat na TV")
 
-        self["actions"] = ActionMap(
-            [
-                "OkCancelActions",
-                "MediaPlayerActions",
-                "MoviePlayerActions",
-                "EPGSelectActions",
-                "InfobarInstantRecord",
-            ],
-            {
-                "ok": self.keyToggleBar,
-                "info": self.keyToggleBar,
-                "cancel": self.keyExit,
-                "stop": self.keyExit,
-                "leavePlayer": self.keyExit,
-                "instantRecord": self.keyRecord,
-                "timerAdd": self.keyRecord,
-                "record": self.keyRecord,
-            },
-            -2,
-        )
+        action_map_dict = {
+            "ok": self.keyToggleBar,
+            "info": self.keyToggleBar,
+            "cancel": self.keyExit,
+            "stop": self.keyExit,
+            "leavePlayer": self.keyExit,
+            "instantRecord": self.keyRecord,
+            "timerAdd": self.keyRecord,
+            "record": self.keyRecord,
+        }
+        action_contexts = [
+            "OkCancelActions",
+            "MediaPlayerActions",
+            "MoviePlayerActions",
+            "EPGSelectActions",
+            "InfobarInstantRecord",
+        ]
+        if self.is_recording:
+            action_contexts.extend(["DirectionActions", "InfobarSeekActions"])
+            action_map_dict.update(
+                {
+                    "play": self.keyTogglePause,
+                    "playpauseService": self.keyTogglePause,
+                    "pauseService": self.keyTogglePause,
+                    "unPauseService": self.keyTogglePause,
+                    "left": lambda: self._seek_relative(-15),
+                    "right": lambda: self._seek_relative(15),
+                    "down": lambda: self._seek_relative(-60),
+                    "up": lambda: self._seek_relative(60),
+                    "seekBack": lambda: self._seek_relative(-15),
+                    "seekFwd": lambda: self._seek_relative(15),
+                }
+            )
+
+        self["actions"] = ActionMap(action_contexts, action_map_dict, -2)
 
         self.onFirstExecBegin.append(self._start_stream)
         self.onClose.append(self._restore_old_service)
+
+    def _bar_widgets(self):
+        return (
+            ("bar_bg", "stream_title", "stream_time", "stream_hint")
+            if self.is_recording
+            else ("bar_bg", "stream_title", "stream_hint")
+        )
 
     def _stop_hide_timer(self):
         if self._hide_timer is not None:
@@ -2757,8 +2821,18 @@ class RemoteStreamPlayerScreen(Screen):
                 pass
             self._hide_timer = None
 
+    def _stop_pos_timer(self):
+        if self._pos_timer is not None:
+            try:
+                self._pos_timer.stop()
+            except Exception:
+                pass
+            self._pos_timer = None
+
     def _restart_hide_timer(self):
         self._stop_hide_timer()
+        if self._paused:
+            return
         try:
             self._hide_timer = eTimer()
             self._hide_timer.callback.append(self._hide_bar)
@@ -2766,9 +2840,44 @@ class RemoteStreamPlayerScreen(Screen):
         except Exception:
             self._hide_timer = None
 
+    def _format_pts_sec(self, secs):
+        s = max(0, int(secs))
+        h = s // 3600
+        m = (s % 3600) // 60
+        sec = s % 60
+        if h > 0:
+            return "%d:%02d:%02d" % (h, m, sec)
+        return "%02d:%02d" % (m, sec)
+
+    def _update_play_time(self):
+        if not self.is_recording or not self._bar_visible:
+            return
+        txt = ""
+        try:
+            cur_srv = self.session.nav.getCurrentService()
+            seek = cur_srv.seek() if cur_srv else None
+            if seek is not None:
+                pos_r = seek.getPlayPosition()
+                len_r = seek.getLength()
+                pos_s = (pos_r[1] // 90000) if (pos_r and pos_r[0] == 0 and pos_r[1] >= 0) else -1
+                len_s = (len_r[1] // 90000) if (len_r and len_r[0] == 0 and len_r[1] > 0) else -1
+                if pos_s >= 0 and len_s > 0:
+                    txt = "%s / %s" % (self._format_pts_sec(pos_s), self._format_pts_sec(len_s))
+                elif pos_s >= 0:
+                    txt = self._format_pts_sec(pos_s)
+        except Exception:
+            txt = ""
+        if self._paused:
+            txt = "[PAUZA] " + txt
+        try:
+            self["stream_time"].setText(txt)
+        except Exception:
+            pass
+
     def _show_bar(self):
         self._bar_visible = True
-        for wname in ("bar_bg", "stream_title", "stream_hint"):
+        self._update_play_time()
+        for wname in self._bar_widgets():
             try:
                 self[wname].show()
             except Exception:
@@ -2778,7 +2887,7 @@ class RemoteStreamPlayerScreen(Screen):
     def _hide_bar(self):
         self._bar_visible = False
         self._stop_hide_timer()
-        for wname in ("bar_bg", "stream_title", "stream_hint"):
+        for wname in self._bar_widgets():
             try:
                 self[wname].hide()
             except Exception:
@@ -2789,6 +2898,36 @@ class RemoteStreamPlayerScreen(Screen):
             self._hide_bar()
         else:
             self._show_bar()
+
+    def keyTogglePause(self):
+        if not self.is_recording:
+            return
+        try:
+            cur_srv = self.session.nav.getCurrentService()
+            pauseable = cur_srv.pause() if cur_srv else None
+            if pauseable is not None:
+                if self._paused:
+                    pauseable.unpause()
+                    self._paused = False
+                else:
+                    pauseable.pause()
+                    self._paused = True
+        except Exception:
+            pass
+        self._show_bar()
+
+    def _seek_relative(self, delta_sec):
+        if not self.is_recording:
+            return
+        try:
+            cur_srv = self.session.nav.getCurrentService()
+            seek = cur_srv.seek() if cur_srv else None
+            if seek is not None:
+                direction = 1 if delta_sec >= 0 else -1
+                seek.seekRelative(direction, abs(int(delta_sec)) * 90000)
+        except Exception:
+            pass
+        self._show_bar()
 
     def _start_stream(self):
         try:
@@ -2806,6 +2945,14 @@ class RemoteStreamPlayerScreen(Screen):
             self.session.nav.playService(play_ref)
         except Exception:
             pass
+        if self.is_recording:
+            try:
+                self._pos_timer = eTimer()
+                self._pos_timer.callback.append(self._update_play_time)
+                self._pos_timer.start(1000, False)
+            except Exception:
+                self._pos_timer = None
+            self._update_play_time()
         self._restart_hide_timer()
 
     def _restore_old_service(self):
@@ -2813,6 +2960,7 @@ class RemoteStreamPlayerScreen(Screen):
             return
         self._restored = True
         self._stop_hide_timer()
+        self._stop_pos_timer()
         try:
             self.session.nav.stopService()
         except Exception:
@@ -2824,9 +2972,14 @@ class RemoteStreamPlayerScreen(Screen):
                 pass
 
     def keyRecord(self):
+        msg = (
+            "Během přehrávání záznamu nelze zadat nahrávání, ukončete přehrávání (EXIT)."
+            if self.is_recording
+            else "Záznam při streamu není možný, zastavte stream (exit) a zadejte záznam."
+        )
         self.session.open(
             MessageBox,
-            "Záznam při streamu není možný, zastavte stream (exit) a zadejte záznam.",
+            msg,
             MessageBox.TYPE_INFO,
             timeout=5,
         )
@@ -2834,7 +2987,6 @@ class RemoteStreamPlayerScreen(Screen):
     def keyExit(self):
         self._restore_old_service()
         self.close()
-
 
 def _state_color(state_txt):
     colors = {
@@ -3058,18 +3210,20 @@ class CombinedTimersScreen(Screen):
                 '<screen name="CombinedTimersScreen" position="50,55" size="1820,970" title="Všechny časovače">'
                 '<widget source="title_text" render="Label" position="25,15" size="1010,50" font="Regular;34" foregroundColor="#00ffcc33" valign="center" noWrap="1" />'
                 '<widget source="path_text" render="Label" position="1045,15" size="750,50" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
-                '<widget name="list" position="25,75" size="1770,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />'
-                '<widget source="hint_ok" render="Label" position="25,922" size="190,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
-                '<widget source="hint_red" render="Label" position="215,922" size="130,38" font="Regular;26" foregroundColor="#00ff5555" noWrap="1" />'
-                '<widget source="hint_stop" render="Label" position="345,922" size="175,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
-                '<widget source="hint_yellow" render="Label" position="520,922" size="95,38" font="Regular;26" foregroundColor="#00ffdd33" noWrap="1" />'
-                '<widget source="hint_setup" render="Label" position="615,922" size="225,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
-                '<widget source="hint_blue" render="Label" position="840,922" size="105,38" font="Regular;26" foregroundColor="#0055aaff" noWrap="1" />'
-                '<widget source="hint_rest" render="Label" position="945,922" size="725,38" font="Regular;26" foregroundColor="#00aaaaaa" noWrap="1" />'
-                '<widget source="ver_lbl" render="Label" position="1675,926" size="120,32" font="Regular;20" foregroundColor="#00666666" halign="right" noWrap="1" />'
-                '<widget name="measure_lbl" position="0,0" size="800,%d" font="Regular;%d" transparent="1" noWrap="1" />'
-                "</screen>"
-            ) % (rows_h, font_sz, item_h, item_h, font_sz)
+                + ('<widget name="list" position="25,75" size="1770,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
+                + '<widget source="hint_ok" render="Label" position="25,922" size="190,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_red" render="Label" position="220,922" size="122,38" font="Regular;24" foregroundColor="#00ff5555" valign="center" noWrap="1" />'
+                + '<widget source="hint_stop" render="Label" position="347,922" size="168,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_yellow" render="Label" position="520,922" size="84,38" font="Regular;24" foregroundColor="#00ffdd33" valign="center" noWrap="1" />'
+                + '<widget source="hint_setup" render="Label" position="609,922" size="212,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_blue" render="Label" position="826,922" size="98,38" font="Regular;24" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
+                + '<widget source="hint_blue_txt" render="Label" position="929,922" size="282,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + _build_play_triangle_xml(1218, 932, 15, 17, color="#00ffffff")
+                + '<widget source="hint_rest" render="Label" position="1241,922" size="425,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="ver_lbl" render="Label" position="1675,926" size="120,32" font="Regular;20" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
+                + ('<widget name="measure_lbl" position="0,0" size="800,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
+                + "</screen>"
+            )
         else:
             font_sz = int(TIMER_LIST_FONT_HD)
             item_h = int(font_sz * 1.40)
@@ -3078,18 +3232,20 @@ class CombinedTimersScreen(Screen):
                 '<screen name="CombinedTimersScreen" position="30,35" size="1220,650" title="Všechny časovače">'
                 '<widget source="title_text" render="Label" position="15,10" size="670,36" font="Regular;24" foregroundColor="#00ffcc33" valign="center" noWrap="1" />'
                 '<widget source="path_text" render="Label" position="695,10" size="510,36" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
-                '<widget name="list" position="15,52" size="1190,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />'
-                '<widget source="hint_ok" render="Label" position="15,606" size="135,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
-                '<widget source="hint_red" render="Label" position="150,606" size="92,32" font="Regular;18" foregroundColor="#00ff5555" noWrap="1" />'
-                '<widget source="hint_stop" render="Label" position="242,606" size="122,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
-                '<widget source="hint_yellow" render="Label" position="364,606" size="68,32" font="Regular;18" foregroundColor="#00ffdd33" noWrap="1" />'
-                '<widget source="hint_setup" render="Label" position="432,606" size="160,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
-                '<widget source="hint_blue" render="Label" position="592,606" size="76,32" font="Regular;18" foregroundColor="#0055aaff" noWrap="1" />'
-                '<widget source="hint_rest" render="Label" position="668,606" size="445,32" font="Regular;18" foregroundColor="#00aaaaaa" noWrap="1" />'
-                '<widget source="ver_lbl" render="Label" position="1115,609" size="90,26" font="Regular;15" foregroundColor="#00666666" halign="right" noWrap="1" />'
-                '<widget name="measure_lbl" position="0,0" size="600,%d" font="Regular;%d" transparent="1" noWrap="1" />'
-                "</screen>"
-            ) % (rows_h, font_sz, item_h, item_h, font_sz)
+                + ('<widget name="list" position="15,52" size="1190,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
+                + '<widget source="hint_ok" render="Label" position="15,607" size="128,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_red" render="Label" position="146,607" size="82,30" font="Regular;16" foregroundColor="#00ff5555" valign="center" noWrap="1" />'
+                + '<widget source="hint_stop" render="Label" position="231,607" size="114,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_yellow" render="Label" position="348,607" size="58,30" font="Regular;16" foregroundColor="#00ffdd33" valign="center" noWrap="1" />'
+                + '<widget source="hint_setup" render="Label" position="409,607" size="144,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_blue" render="Label" position="556,607" size="66,30" font="Regular;16" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
+                + '<widget source="hint_blue_txt" render="Label" position="625,607" size="190,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + _build_play_triangle_xml(820, 615, 11, 13, color="#00ffffff")
+                + '<widget source="hint_rest" render="Label" position="837,607" size="272,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="ver_lbl" render="Label" position="1115,609" size="90,26" font="Regular;15" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
+                + ('<widget name="measure_lbl" position="0,0" size="600,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
+                + "</screen>"
+            )
 
         self.item_h = item_h
         mc_entries = self._build_entries(blink_step=0)
@@ -3102,7 +3258,8 @@ class CombinedTimersScreen(Screen):
         self["hint_yellow"] = StaticText("ŽLUTÁ")
         self["hint_setup"] = StaticText("/ MENU = boxy  |")
         self["hint_blue"] = StaticText("MODRÁ")
-        self["hint_rest"] = StaticText("= Změna konce REC  |  EXIT = zavřít")
+        self["hint_blue_txt"] = StaticText("= Změna konce REC  |")
+        self["hint_rest"] = StaticText("= přehrát  |  EXIT = zavřít")
         self["ver_lbl"] = StaticText("ver.%s" % PLUGIN_VERSION)
         self["measure_lbl"] = Label("")
         self["list"] = MenuList(
@@ -3124,6 +3281,15 @@ class CombinedTimersScreen(Screen):
                 "menu": self.keySetup,
             },
             -1,
+        )
+        self["play_actions"] = ActionMap(
+            ["MediaPlayerActions", "InfobarSeekActions"],
+            {
+                "play": self.keyPlay,
+                "playpauseService": self.keyPlay,
+                "unPauseService": self.keyPlay,
+            },
+            -2,
         )
 
         has_blink_row = any(
@@ -3248,6 +3414,20 @@ class CombinedTimersScreen(Screen):
         cur = self["list"].getCurrent()
         if cur:
             self.close(("CHANGE_END", cur[0]))
+
+    def keyPlay(self):
+        cur = self["list"].getCurrent()
+        if not cur or not isinstance(cur[0], dict):
+            return
+        if _is_timer_not_yet_recorded(cur[0]):
+            self.session.open(
+                MessageBox,
+                "Záznam ještě neexistuje!",
+                MessageBox.TYPE_INFO,
+                timeout=4,
+            )
+            return
+        self.close(("PLAY_REC", cur[0]))
 
     def keySetup(self):
         self.close(("OPEN_SETUP", None))
@@ -5816,6 +5996,11 @@ def _inject_stream_auth(box, url):
 
 
 def _build_stream_sref(stream_url, target_sref, is_file_stream=False):
+    if stream_url and stream_url.startswith("/"):
+        try:
+            return eServiceReference(1, 0, stream_url)
+        except Exception:
+            return eServiceReference("1:0:0:0:0:0:0:0:0:0:" + stream_url)
     if is_file_stream or ":8002/" in stream_url:
         try:
             return eServiceReference(4097, 0, stream_url)
@@ -5874,6 +6059,288 @@ def _resolve_remote_stream_url(box, sref, timeout=5):
         except Exception:
             pass
     return _inject_stream_auth(box, stream_url)
+
+
+def _is_timer_not_yet_recorded(timer_item):
+    if not isinstance(timer_item, dict):
+        return True
+    if timer_item.get("justplay"):
+        return True
+    st = str(timer_item.get("state") or "0")
+    if st in ("0", "1"):
+        return True
+    if timer_item.get("disabled") == "1" and st != "3":
+        return True
+    return False
+
+
+def _resolve_local_recording_path(timer_item):
+    filename = str(timer_item.get("filename") or "").strip()
+    if not filename:
+        t_obj = timer_item.get("local_obj")
+        if t_obj is not None:
+            filename = str(getattr(t_obj, "Filename", "") or "").strip()
+    if filename:
+        ts_path = filename if filename.endswith(".ts") else (filename + ".ts")
+        if os.path.isfile(ts_path):
+            return ts_path
+
+    # Zaloha: vyhledani podle .ts.meta v cilove slozce (pokud Enigma2 po restartu vycistila Filename)
+    search_dirs = []
+    d_item = _normalize_dir_path(timer_item.get("dirname") or "")
+    if d_item:
+        search_dirs.append(d_item)
+    for r in _get_local_hdd_roots():
+        if r not in search_dirs:
+            search_dirs.append(r)
+
+    target_name = str(timer_item.get("name") or "").strip().lower()
+    target_begin = int(timer_item.get("begin") or 0)
+    if not target_name:
+        return ""
+
+    for sdir in search_dirs:
+        if not os.path.isdir(sdir):
+            continue
+        try:
+            with os.scandir(sdir) as it:
+                for entry in it:
+                    if not entry.name.endswith(".ts.meta"):
+                        continue
+                    ts_cand = entry.path[:-5]
+                    if not os.path.isfile(ts_cand):
+                        continue
+                    try:
+                        with open(entry.path, "r", encoding="utf-8", errors="ignore") as mf:
+                            mlines = [mf.readline().strip() for _ in range(4)]
+                        m_title = mlines[1].lower() if len(mlines) > 1 else ""
+                        m_ts = int(mlines[3]) if (len(mlines) > 3 and mlines[3].isdigit()) else 0
+                        if m_title == target_name:
+                            if target_begin == 0 or m_ts == 0 or abs(m_ts - target_begin) < 3600:
+                                return ts_cand
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+    return ""
+
+
+def _remote_file_exists(box, ts_path, timeout=4):
+    if not box or not ts_path or not ts_path.startswith("/"):
+        return False
+    try:
+        url = "http://%s:%d/file?%s" % (
+            box["ip"],
+            box["port"],
+            urllib.parse.urlencode({"file": ts_path}),
+        )
+        req = _build_request(box, url)
+        req.add_header("Range", "bytes=0-15")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            chunk = resp.read(16)
+            return status in (200, 206) and len(chunk) > 0
+    except Exception:
+        return False
+
+
+def _resolve_remote_recording_path(box, timer_item, timeout=5):
+    filename = str(timer_item.get("filename") or "").strip()
+    if filename:
+        ts_path = filename if filename.endswith(".ts") else (filename + ".ts")
+        if _remote_file_exists(box, ts_path, timeout=timeout):
+            return ts_path
+
+    # Zaloha: dohledani pres /web/movielist (nejdrive v cilove podslozce, pak vychozi)
+    query_urls = []
+    d_item = _normalize_dir_path(timer_item.get("dirname") or "")
+    if d_item:
+        query_urls.append(
+            "http://%s:%d/web/movielist?%s"
+            % (box["ip"], box["port"], urllib.parse.urlencode({"dirname": d_item}))
+        )
+    query_urls.append("http://%s:%d/web/movielist" % (box["ip"], box["port"]))
+
+    target_name = str(timer_item.get("name") or "").strip().lower()
+    target_begin = int(timer_item.get("begin") or 0)
+
+    for url in query_urls:
+        try:
+            req = _build_request(box, url)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                xml_data = resp.read()
+            root = ET.fromstring(xml_data)
+            for movie in root.findall("e2movie"):
+                m_sref = _xml_text(movie, "e2servicereference")
+                m_file = _xml_text(movie, "e2filename")
+                m_title = _xml_text(movie, "e2title").lower()
+                m_time_str = _xml_text(movie, "e2time", "0")
+                try:
+                    m_time = int(float(m_time_str))
+                except Exception:
+                    m_time = 0
+                if target_name and m_title == target_name:
+                    if target_begin == 0 or m_time == 0 or abs(m_time - target_begin) < 3600:
+                        if m_file and m_file.startswith("/"):
+                            return m_file if m_file.endswith(".ts") else (m_file + ".ts")
+                        parts = m_sref.split(":", 10)
+                        if len(parts) > 10 and parts[10].startswith("/"):
+                            return parts[10]
+        except Exception:
+            pass
+    return ""
+
+
+def start_timer_recording_playback(session, timer_item, on_finished=None):
+    def _finish(_res=None):
+        if callable(on_finished):
+            on_finished()
+
+    if _is_timer_not_yet_recorded(timer_item):
+        session.openWithCallback(
+            _finish,
+            MessageBox,
+            "Záznam ještě neexistuje!",
+            MessageBox.TYPE_INFO,
+            timeout=4,
+        )
+        return
+
+    tag = timer_item.get("tag", "")
+    detail = _format_station_event(timer_item.get("sname", ""), timer_item.get("name", ""))
+    play_title = (
+        "PLAY [%s]: %s" % (tag, detail)
+        if detail
+        else ("PLAY [%s]" % tag if tag else "PLAY")
+    )
+
+    if timer_item.get("is_local"):
+        ts_path = _resolve_local_recording_path(timer_item)
+        if not ts_path:
+            session.openWithCallback(
+                _finish,
+                MessageBox,
+                "Záznam ještě neexistuje!",
+                MessageBox.TYPE_INFO,
+                timeout=4,
+            )
+            return
+        session.openWithCallback(
+            _finish,
+            RemoteStreamPlayerScreen,
+            ts_path,
+            "1:0:0:0:0:0:0:0:0:0:" + ts_path,
+            play_title,
+            is_file_stream=True,
+            is_recording=True,
+        )
+        return
+
+    box = timer_item.get("box")
+    if not box:
+        session.openWithCallback(
+            _finish,
+            MessageBox,
+            "Záznam ještě neexistuje!",
+            MessageBox.TYPE_INFO,
+            timeout=4,
+        )
+        return
+
+    state = {
+        "done": False,
+        "ok": False,
+        "url": "",
+        "sref": "",
+        "msg": "Záznam ještě neexistuje!",
+        "is_error": False,
+    }
+
+    def _on_wait_closed(_res=None):
+        if state["ok"] and state["url"]:
+            session.openWithCallback(
+                _finish,
+                RemoteStreamPlayerScreen,
+                state["url"],
+                state["sref"],
+                play_title,
+                is_file_stream=True,
+                is_recording=True,
+            )
+        else:
+            mtype = MessageBox.TYPE_ERROR if state["is_error"] else MessageBox.TYPE_INFO
+            session.openWithCallback(
+                _finish,
+                MessageBox,
+                state["msg"],
+                mtype,
+                timeout=5 if state["is_error"] else 4,
+            )
+
+    wait_dlg = None
+    try:
+        wait_dlg = session.openWithCallback(
+            _on_wait_closed,
+            MessageBox,
+            "Spouštím přehrávání...\n(%s)" % box["name"],
+            MessageBox.TYPE_INFO,
+            enable_input=False,
+        )
+    except Exception:
+        wait_dlg = None
+
+    def _worker():
+        try:
+            ts_path = _resolve_remote_recording_path(box, timer_item, timeout=5)
+            if not ts_path:
+                state["ok"] = False
+                state["is_error"] = False
+                state["msg"] = "Záznam ještě neexistuje!"
+                return
+            file_url = "http://%s:%d/file?%s" % (
+                box["ip"],
+                box["port"],
+                urllib.parse.urlencode({"file": ts_path}),
+            )
+            state["url"] = _inject_stream_auth(box, file_url)
+            state["sref"] = "1:0:0:0:0:0:0:0:0:0:" + ts_path
+            state["ok"] = True
+        except urllib.error.URLError as e:
+            state["ok"] = False
+            state["is_error"] = True
+            state["msg"] = "Nelze přehrát záznam z %s (%s):\n%s" % (box["name"], box["ip"], e.reason)
+        except Exception as e:
+            state["ok"] = False
+            state["is_error"] = True
+            state["msg"] = "Nelze přehrát záznam z %s (%s):\n%s" % (box["name"], box["ip"], str(e))
+        finally:
+            state["done"] = True
+
+    poll_timer = eTimer()
+    _ACTIVE_POLL_TIMERS.append(poll_timer)
+
+    def _check_done():
+        if not state["done"]:
+            return
+        try:
+            poll_timer.stop()
+        except Exception:
+            pass
+        try:
+            _ACTIVE_POLL_TIMERS.remove(poll_timer)
+        except Exception:
+            pass
+        if wait_dlg is not None:
+            try:
+                wait_dlg.close()
+                return
+            except Exception:
+                pass
+        _on_wait_closed()
+
+    poll_timer.callback.append(_check_done)
+    poll_timer.start(150, False)
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 def start_remote_box_stream(session, box, spec=None):
@@ -6587,6 +7054,7 @@ def fetch_local_timers(session):
                     "local_obj": t,
                     "filename": filename,
                     "dirname": dirname,
+                    "justplay": justplay_flag,
                     "sref": sref_str,
                     "sname": sname,
                     "name": name,
@@ -6666,6 +7134,7 @@ def fetch_remote_timers(box, timeout=4):
                 "local_obj": None,
                 "filename": filename,
                 "dirname": dirname,
+                "justplay": (justplay_str == "1"),
                 "sref": sref,
                 "sname": sname,
                 "name": name,
@@ -7392,10 +7861,13 @@ def _mark_and_sort_combined_timers(all_timers, now_ts):
             all_timers[i]["_dup_sort_begin"] = min_begin
             all_timers[i]["_dup_group_id"] = group_id
 
+    move_done_end = is_finished_rec_at_end_enabled()
+
     def _sort_key(t):
+        end_grp = 1 if (move_done_end and _is_finished_or_failed(t, now_ts)) else 0
         if t.get("is_duplicate"):
-            return (t["_dup_sort_begin"], 0, t["_dup_group_id"], t["begin"], t["end"], t["tag"])
-        return (t["begin"], 1, 0, t["begin"], t["end"], t["name"])
+            return (end_grp, t["_dup_sort_begin"], 0, t["_dup_group_id"], t["begin"], t["end"], t["tag"])
+        return (end_grp, t["begin"], 1, 0, t["begin"], t["end"], t["name"])
 
     all_timers.sort(key=_sort_key)
 
@@ -7569,6 +8041,17 @@ def open_combined_timers(session, **kwargs):
                 max_end_ts=max_end_ts,
                 next_timer_info=next_info,
             )
+            return
+
+        if cmd == "PLAY_REC":
+            if isinstance(selected, dict):
+                start_timer_recording_playback(
+                    session,
+                    selected,
+                    on_finished=lambda: open_combined_timers(session),
+                )
+            else:
+                open_combined_timers(session)
             return
 
         if cmd == "STOP_REC":
