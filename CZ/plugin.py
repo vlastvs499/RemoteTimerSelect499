@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.21 cz
+# Remote Timer Select - ver.4.22 cz
 import base64
 import calendar
 import ctypes
@@ -59,7 +59,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.21"
+PLUGIN_VERSION = "4.22"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -3217,9 +3217,9 @@ class CombinedTimersScreen(Screen):
                 + '<widget source="hint_yellow" render="Label" position="520,922" size="84,38" font="Regular;24" foregroundColor="#00ffdd33" valign="center" noWrap="1" />'
                 + '<widget source="hint_setup" render="Label" position="609,922" size="212,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + '<widget source="hint_blue" render="Label" position="826,922" size="98,38" font="Regular;24" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
-                + '<widget source="hint_blue_txt" render="Label" position="929,922" size="282,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + _build_play_triangle_xml(1218, 932, 15, 17, color="#00ffffff")
-                + '<widget source="hint_rest" render="Label" position="1241,922" size="425,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_blue_txt" render="Label" position="929,922" size="264,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + _build_play_triangle_xml(1196, 932, 15, 17, color="#00ffffff")
+                + '<widget source="hint_rest" render="Label" position="1219,922" size="447,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + '<widget source="ver_lbl" render="Label" position="1675,926" size="120,32" font="Regular;20" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="800,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -3239,9 +3239,9 @@ class CombinedTimersScreen(Screen):
                 + '<widget source="hint_yellow" render="Label" position="348,607" size="58,30" font="Regular;16" foregroundColor="#00ffdd33" valign="center" noWrap="1" />'
                 + '<widget source="hint_setup" render="Label" position="409,607" size="144,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + '<widget source="hint_blue" render="Label" position="556,607" size="66,30" font="Regular;16" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
-                + '<widget source="hint_blue_txt" render="Label" position="625,607" size="190,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + _build_play_triangle_xml(820, 615, 11, 13, color="#00ffffff")
-                + '<widget source="hint_rest" render="Label" position="837,607" size="272,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_blue_txt" render="Label" position="625,607" size="176,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + _build_play_triangle_xml(805, 615, 11, 13, color="#00ffffff")
+                + '<widget source="hint_rest" render="Label" position="822,607" size="287,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + '<widget source="ver_lbl" render="Label" position="1115,609" size="90,26" font="Regular;15" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="600,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
