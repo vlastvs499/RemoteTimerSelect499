@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.19 en
+# Remote Timer Select - ver.4.20 en
 import base64
 import calendar
 import ctypes
@@ -59,7 +59,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.19"
+PLUGIN_VERSION = "4.20"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -3745,7 +3745,7 @@ class FolderTreeSelectScreen(Screen):
         )
 
         self["title_lbl"] = StaticText("Select destination:")
-        self["legend_lbl"] = StaticText("Select and OK = start recording!")
+        self["legend_lbl"] = StaticText("Select and OK = save timer or start instant recording!")
         mc_entries = [self._make_tree_entry(n) for n in self.nodes]
         self["list"] = MenuList(
             mc_entries,
