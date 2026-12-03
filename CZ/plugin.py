@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.18 cz
+# Remote Timer Select - ver.4.19 cz
 import base64
 import calendar
 import ctypes
@@ -59,7 +59,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.18"
+PLUGIN_VERSION = "4.19"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -105,6 +105,8 @@ def init_plugin_config():
         cfg.live_rec_selector = ConfigYesNo(default=False)
     if not hasattr(cfg, "hdd_folder_picker"):
         cfg.hdd_folder_picker = ConfigYesNo(default=False)
+    if not hasattr(cfg, "hdd_folder_tree"):
+        cfg.hdd_folder_tree = ConfigYesNo(default=False)
     if not hasattr(cfg, "local_margin_before"):
         cfg.local_margin_before = ConfigInteger(default=1, limits=(0, 120))
     if not hasattr(cfg, "local_margin_after"):
@@ -1030,6 +1032,16 @@ def is_hdd_folder_picker_enabled():
         return False
 
 
+def is_hdd_folder_tree_enabled():
+    try:
+        return bool(
+            is_hdd_folder_picker_enabled()
+            and config.plugins.remotetimerselect.hdd_folder_tree.value
+        )
+    except Exception:
+        return False
+
+
 def get_active_boxes():
     cfg = config.plugins.remotetimerselect
     active = []
@@ -1121,6 +1133,10 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         self["description"] = StaticText("")
 
         cfg = config.plugins.remotetimerselect
+        if not cfg.hdd_folder_picker.value and cfg.hdd_folder_tree.value:
+            cfg.hdd_folder_tree.value = False
+        self._spacer_item = ConfigNothing()
+        self._uninstall_item = ConfigNothing()
         self.list = [
             (
                 getConfigListEntry("Vypnout plugin", cfg.plugin_disabled),
@@ -1135,12 +1151,24 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 "Zapne listování všemi složkami na HDD v okně Posun času. Hlavní box sleduje změny složek na pozadí (bez probouzení disku) a rozesílá je partnerským boxům.",
             ),
             (
+                getConfigListEntry("  Zobrazit jako strom složek", cfg.hdd_folder_tree),
+                "Při stisku šipky vlevo/vpravo na řádku Cesta pro záznam otevře okno se stromem složek (OK ve stromu ihned spustí záznam).",
+            ),
+            (
                 getConfigListEntry("Auto-mazání hotových/selhaných (dny)", cfg.auto_cleanup_days),
                 "Po kolika dnech automaticky mazat hotové a selhané časovače (0 = vypnuto).",
             ),
             (
+                getConfigListEntry(" ", self._spacer_item),
+                "",
+            ),
+            (
                 getConfigListEntry("\\c0055dd55" + "Označení tohoto přijímače (max. 2 znaky)", cfg.local_tag),
                 "Krátká značka (max. 2 znaky) v EPG a přehledu časovačů pro tento lokální přijímač (výchozí: L).",
+            ),
+            (
+                getConfigListEntry(" ", self._spacer_item),
+                "",
             ),
         ]
 
@@ -1189,8 +1217,6 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 )
             )
 
-        self._spacer_item = ConfigNothing()
-        self._uninstall_item = ConfigNothing()
         self.list.append(
             (
                 getConfigListEntry(" ", self._spacer_item),
@@ -1248,11 +1274,54 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             -2,
         )
 
+        self._cfg_ref = cfg
+        try:
+            cfg.hdd_folder_picker.addNotifier(self._on_hdd_picker_changed, initial_call=False)
+            cfg.hdd_folder_tree.addNotifier(self._on_hdd_tree_changed, initial_call=False)
+        except Exception:
+            pass
+        self.onClose.append(self._detach_cfg_notifiers)
         try:
             self["config"].onSelectionChanged.append(self._update_help)
         except Exception:
             pass
         self.onLayoutFinish.append(self._update_help)
+
+    def _detach_cfg_notifiers(self):
+        try:
+            self._cfg_ref.hdd_folder_picker.removeNotifier(self._on_hdd_picker_changed)
+        except Exception:
+            pass
+        try:
+            self._cfg_ref.hdd_folder_tree.removeNotifier(self._on_hdd_tree_changed)
+        except Exception:
+            pass
+
+    def _refresh_setup_list(self):
+        try:
+            cfg_w = self["config"]
+            if hasattr(cfg_w, "l") and cfg_w.l is not None:
+                cfg_w.l.invalidate()
+            if hasattr(cfg_w, "instance") and cfg_w.instance is not None:
+                cfg_w.instance.invalidate()
+        except Exception:
+            pass
+
+    def _on_hdd_picker_changed(self, _elem=None):
+        try:
+            if not self._cfg_ref.hdd_folder_picker.value and self._cfg_ref.hdd_folder_tree.value:
+                self._cfg_ref.hdd_folder_tree.value = False
+                self._refresh_setup_list()
+        except Exception:
+            pass
+
+    def _on_hdd_tree_changed(self, _elem=None):
+        try:
+            if self._cfg_ref.hdd_folder_tree.value and not self._cfg_ref.hdd_folder_picker.value:
+                self._cfg_ref.hdd_folder_tree.value = False
+                self._refresh_setup_list()
+        except Exception:
+            pass
 
     def _update_help(self):
         try:
@@ -1312,6 +1381,11 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         check_and_update_plugin(self.session)
 
     def keySave(self):
+        try:
+            if not self._cfg_ref.hdd_folder_picker.value:
+                self._cfg_ref.hdd_folder_tree.value = False
+        except Exception:
+            pass
         for entry in self.cfg_entries:
             try:
                 entry[1].save()
@@ -3536,6 +3610,261 @@ class ChangeTimerEndScreen(Screen):
         self.close(None)
 
 
+def _build_folder_tree_nodes(paths):
+    clean_paths = _sanitize_dir_list(paths)
+    if not clean_paths:
+        return []
+    default_root = clean_paths[0]
+    path_set = set(clean_paths)
+    children_map = {p: [] for p in clean_paths}
+    roots = []
+
+    for p in clean_paths:
+        parent = None
+        for cand in clean_paths:
+            if cand != p and p.startswith(cand):
+                if parent is None or len(cand) > len(parent):
+                    parent = cand
+        if parent is not None and parent in path_set:
+            children_map[parent].append(p)
+        else:
+            roots.append(p)
+
+    # Vychozi slozka OpenATV vzdy uplne nahore, podslozky abecedne
+    if default_root in roots:
+        roots.remove(default_root)
+        roots.insert(0, default_root)
+    for k in children_map:
+        children_map[k].sort(key=lambda x: x.lower())
+
+    nodes = []
+
+    def _walk(path_str, depth, parent_path, is_last, guides):
+        if parent_path and path_str.startswith(parent_path):
+            rel = path_str[len(parent_path):].strip("/")
+            label = rel if rel else path_str
+        else:
+            label = path_str
+        nodes.append(
+            {
+                "path": path_str,
+                "label": label,
+                "depth": depth,
+                "is_default": (path_str == default_root),
+                "is_last": is_last,
+                "guides": list(guides),
+            }
+        )
+        kids = children_map.get(path_str, [])
+        for idx, child_p in enumerate(kids):
+            child_last = (idx == len(kids) - 1)
+            next_guides = list(guides)
+            if depth > 0:
+                next_guides.append(not is_last)
+            _walk(child_p, depth + 1, path_str, child_last, next_guides)
+
+    for r_idx, rp in enumerate(roots):
+        _walk(rp, 0, None, r_idx == len(roots) - 1, [])
+    return nodes
+
+
+class FolderTreeSelectScreen(Screen):
+    def __init__(self, session, folder_paths, current_path=""):
+        Screen.__init__(self, session)
+        self.setTitle("")
+        self.nodes = _build_folder_tree_nodes(folder_paths)
+        cur_norm = _normalize_dir_path(current_path) if current_path else ""
+        self._init_idx = 0
+        for i, n in enumerate(self.nodes):
+            if n["path"] == cur_norm:
+                self._init_idx = i
+                break
+
+        desktop_w = 1920
+        desktop_h = 1080
+        try:
+            sz = getDesktop(0).size()
+            desktop_w = sz.width()
+            desktop_h = sz.height()
+        except Exception:
+            pass
+
+        is_fhd = desktop_w >= 1920
+        self.is_fhd = is_fhd
+        visible_rows = max(4, min(12, len(self.nodes)))
+
+        if is_fhd:
+            win_w = 1040
+            pad_x = 32
+            bar_h, sep_h = 68, 2
+            font_sz = 32
+            item_h = 50
+            title_font = 34
+            legend_font = 23
+            legend_h = 40
+            gap_top, gap_bot, pad_bot = 14, 12, 10
+        else:
+            win_w = 730
+            pad_x = 22
+            bar_h, sep_h = 48, 1
+            font_sz = 22
+            item_h = 36
+            title_font = 24
+            legend_font = 17
+            legend_h = 30
+            gap_top, gap_bot, pad_bot = 10, 8, 8
+
+        list_y = bar_h + sep_h + gap_top
+        list_h = visible_rows * item_h
+        sep2_y = list_y + list_h + gap_bot
+        legend_y = sep2_y + sep_h + 4
+        win_h = legend_y + legend_h + pad_bot
+        pos_x = max(20, (desktop_w - win_w) // 2)
+        pos_y = max(20, (desktop_h - win_h) // 2)
+        inner_w = win_w - (2 * pad_x)
+        self.list_w = inner_w
+        self.item_h = item_h
+
+        self.skin = (
+            '<screen name="FolderTreeSelectScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#18000000">'
+            '<eLabel position="0,0" size="%d,%d" backgroundColor="#0c181818" zPosition="0" />'
+            '<eLabel position="0,%d" size="%d,%d" backgroundColor="#003c3c3c" zPosition="1" />'
+            '<widget source="title_lbl" render="Label" position="%d,0" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" backgroundColor="#0c181818" transparent="1" valign="center" noWrap="1" zPosition="2" />'
+            '<widget name="list" position="%d,%d" size="%d,%d" font="Regular;%d" itemHeight="%d" backgroundColor="#18000000" transparent="1" scrollbarMode="showOnDemand" enableWrapAround="1" />'
+            '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#003c3c3c" zPosition="1" />'
+            '<widget source="legend_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" halign="right" valign="center" noWrap="1" />'
+            "</screen>"
+        ) % (
+            pos_x, pos_y, win_w, win_h,
+            win_w, bar_h,
+            bar_h, win_w, sep_h,
+            pad_x, inner_w, bar_h, title_font,
+            pad_x, list_y, inner_w, list_h, font_sz, item_h,
+            pad_x, sep2_y, inner_w, sep_h,
+            pad_x, legend_y, inner_w, legend_h, legend_font,
+        )
+
+        self["title_lbl"] = StaticText("Výběr cíle:")
+        self["legend_lbl"] = StaticText("Vyber a OK = start záznamu!")
+        mc_entries = [self._make_tree_entry(n) for n in self.nodes]
+        self["list"] = MenuList(
+            mc_entries,
+            enableWrapAround=True,
+            content=eListboxPythonMultiContent,
+        )
+        self["list"].l.setFont(0, gFont("Regular", font_sz))
+        self["list"].l.setItemHeight(item_h)
+
+        self["actions"] = ActionMap(
+            ["OkCancelActions", "ColorActions"],
+            {
+                "ok": self.keyOk,
+                "green": self.keyOk,
+                "cancel": self.keyCancel,
+                "red": self.keyCancel,
+            },
+            -2,
+        )
+
+        self.onLayoutFinish.append(self._select_initial)
+
+    def _select_initial(self):
+        try:
+            if self.nodes and 0 <= self._init_idx < len(self.nodes):
+                self["list"].moveToIndex(self._init_idx)
+        except Exception:
+            pass
+
+    def _make_tree_entry(self, node):
+        depth = int(node.get("depth", 0))
+        is_def = bool(node.get("is_default"))
+        is_last = bool(node.get("is_last"))
+        guides = node.get("guides") or []
+        label = str(node.get("label") or "")
+
+        item_h = self.item_h
+        if self.is_fhd:
+            base_x = 14
+            step_x = 38
+            line_w = 2
+            tick_w = 18
+        else:
+            base_x = 10
+            step_x = 26
+            line_w = 1
+            tick_w = 13
+
+        mid_y = item_h // 2
+        line_col = 0x00666666
+        line_col_sel = 0x0099BBDD
+        parts = [node["path"]]
+
+        # Graficke vodici linky stromu nezavisle na znacich fontu skinu
+        if depth > 0:
+            stem_off = (step_x // 2) - 4
+            for col_i, has_more in enumerate(guides):
+                if has_more:
+                    gx = base_x + (col_i * step_x) + stem_off
+                    parts.append(
+                        MultiContentEntryText(
+                            pos=(gx, 0),
+                            size=(line_w, item_h),
+                            font=0,
+                            text="",
+                            backcolor=line_col,
+                            backcolor_sel=line_col_sel,
+                        )
+                    )
+            cur_x = base_x + ((depth - 1) * step_x) + stem_off
+            v_h = (mid_y + line_w) if is_last else item_h
+            parts.append(
+                MultiContentEntryText(
+                    pos=(cur_x, 0),
+                    size=(line_w, v_h),
+                    font=0,
+                    text="",
+                    backcolor=line_col,
+                    backcolor_sel=line_col_sel,
+                )
+            )
+            parts.append(
+                MultiContentEntryText(
+                    pos=(cur_x, mid_y),
+                    size=(tick_w, line_w),
+                    font=0,
+                    text="",
+                    backcolor=line_col,
+                    backcolor_sel=line_col_sel,
+                )
+            )
+
+        text_x = base_x + (depth * step_x)
+        text_w = max(80, self.list_w - text_x - 10)
+        txt_col = 0x0055DD55 if is_def else 0x00FFFFFF
+        parts.append(
+            MultiContentEntryText(
+                pos=(text_x, 0),
+                size=(text_w, item_h),
+                font=0,
+                flags=RT_HALIGN_LEFT | RT_VALIGN_CENTER,
+                text=label,
+                color=txt_col,
+                color_sel=txt_col,
+            )
+        )
+        return parts
+
+    def keyOk(self):
+        cur = self["list"].getCurrent()
+        if cur and cur[0]:
+            self.close(cur[0])
+        else:
+            self.close(None)
+
+    def keyCancel(self):
+        self.close(None)
+
+
 class RemoteTimerMarginScreen(ConfigListScreen, Screen):
     def __init__(
         self,
@@ -3629,7 +3958,13 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
         self["key_green"] = StaticText("ZELENÁ/OK = Nahrát")
         self["key_blue"] = StaticText("MODRÁ = Pouze přepnout")
         self["footnote"] = StaticText("VLEVO/VPRAVO = změna")
-        if is_hdd_folder_picker_enabled():
+        if is_hdd_folder_tree_enabled():
+            self["description"] = StaticText(
+                "Na posledním řádku stiskem šipky doleva/doprava otevřete strom složek pro výběr cíle záznamu "
+                "(OK v tomto okně ihned spustí nahrávání do aktuálně zobrazené složky). "
+                "Zvolená složka zůstane uložena i pro další záznamy, dokud ji ručně nezměníte."
+            )
+        elif is_hdd_folder_picker_enabled():
             self["description"] = StaticText("Na posledním řádku můžete šipkami doleva/doprava vybrat libovolnou složku na HDD pro uložení záznamu (seznam složek je v cache a automaticky se synchronizuje při založení či smazání složky). Zvolená složka zůstane uložena i pro další záznamy, dokud ji ručně nezměníte.")
         else:
             self["description"] = StaticText(
@@ -3699,6 +4034,13 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
             loc_choices.append((saved_dir, saved_dir))
             choice_keys.append(saved_dir)
 
+        self._folder_paths = [ck for ck, _lbl in loc_choices if ck and ck.startswith("/")]
+        self._tree_open = False
+        if loc_choices:
+            first_key, first_lbl = loc_choices[0]
+            if not str(first_lbl).startswith("\\c"):
+                loc_choices[0] = (first_key, "\\c0055dd55" + str(first_lbl))
+
         initial_dir = saved_dir if (saved_dir and saved_dir in choice_keys) else loc_choices[0][0]
         self.cfg_dirname = ConfigSelection(default=initial_dir, choices=loc_choices)
 
@@ -3710,6 +4052,28 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
         ]
 
         ConfigListScreen.__init__(self, self.list, session=session)
+
+        # Zachyceni sipky vlevo/vpravo na radku Cesta pro zaznam i pro prime volani handleKey
+        try:
+            from Components.config import KEY_LEFT, KEY_RIGHT
+
+            orig_handle_key = self["config"].handleKey
+
+            def _wrapped_handle_key(key, callback=None):
+                if (
+                    self._is_tree_mode_active()
+                    and self._is_dirname_row_selected()
+                    and key in (KEY_LEFT, KEY_RIGHT)
+                ):
+                    self._open_folder_tree()
+                    return
+                if callback is not None:
+                    return orig_handle_key(key, callback)
+                return orig_handle_key(key)
+
+            self["config"].handleKey = _wrapped_handle_key
+        except Exception:
+            pass
 
         # Vyssi priorita (-3) pro barevna tlacitka, aby RED nesezralo SetupActions/cancel
         self["color_actions"] = ActionMap(
@@ -3729,6 +4093,64 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
             },
             -2,
         )
+
+    def _is_tree_mode_active(self):
+        return bool(is_hdd_folder_tree_enabled() and self._folder_paths)
+
+    def _is_dirname_row_selected(self):
+        try:
+            cur = self["config"].getCurrent()
+            return bool(cur and len(cur) >= 2 and cur[1] is self.cfg_dirname)
+        except Exception:
+            return False
+
+    def _open_folder_tree(self):
+        if self._tree_open or not self._folder_paths:
+            return
+        self._tree_open = True
+        cur_val = str(self.cfg_dirname.value or "")
+
+        def _on_tree_closed(selected_path):
+            self._tree_open = False
+            if selected_path:
+                try:
+                    self.cfg_dirname.value = selected_path
+                except Exception:
+                    pass
+                self.keySave()
+
+        self.session.openWithCallback(
+            _on_tree_closed,
+            FolderTreeSelectScreen,
+            self._folder_paths,
+            current_path=cur_val,
+        )
+
+    def keyLeft(self):
+        if self._is_tree_mode_active() and self._is_dirname_row_selected():
+            self._open_folder_tree()
+            return
+        if hasattr(ConfigListScreen, "keyLeft"):
+            ConfigListScreen.keyLeft(self)
+        else:
+            try:
+                from Components.config import KEY_LEFT
+                self["config"].handleKey(KEY_LEFT)
+            except Exception:
+                pass
+
+    def keyRight(self):
+        if self._is_tree_mode_active() and self._is_dirname_row_selected():
+            self._open_folder_tree()
+            return
+        if hasattr(ConfigListScreen, "keyRight"):
+            ConfigListScreen.keyRight(self)
+        else:
+            try:
+                from Components.config import KEY_RIGHT
+                self["config"].handleKey(KEY_RIGHT)
+            except Exception:
+                pass
 
     def keySave(self):
         self.close(
