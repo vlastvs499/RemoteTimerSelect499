@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.29 de
+# Remote Timer Select - ver.4.34 de
 import base64
 import calendar
 import ctypes
@@ -30,6 +30,8 @@ from enigma import (
     eListboxPythonMultiContent,
     eServiceCenter,
     eServiceReference,
+    ePoint,
+    eSize,
     eTimer,
     gFont,
     getDesktop,
@@ -60,7 +62,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.29"
+PLUGIN_VERSION = "4.34"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -2770,10 +2772,8 @@ class BoxSelectorScreen(Screen):
             for it in self.base_items
         )
         if not has_rec_status and self.cancel_timers:
-            now_init_ts = int(time.time())
             has_rec_status = any(
-                (t.get("state") == "2")
-                or (int(t.get("begin") or 0) <= now_init_ts < int(t.get("end") or 0))
+                _is_timer_recording_now(t)
                 for t in self.cancel_timers
             )
         if has_rec_status:
@@ -3030,10 +3030,7 @@ class BoxSelectorScreen(Screen):
         try:
             if self.focus_cancel and self.cancel_timers:
                 t = self.cancel_timers[self.cancel_idx]
-                now_ts = int(time.time())
-                is_rec = (t.get("state") == "2") or (
-                    int(t.get("begin") or 0) <= now_ts < int(t.get("end") or 0)
-                )
+                is_rec = _is_timer_recording_now(t)
                 detail = _format_station_event(t.get("sname", ""), t.get("name", ""))
                 if is_rec:
                     start_txt = _format_start_time(t.get("begin", 0))
@@ -3397,10 +3394,7 @@ class BoxSelectorScreen(Screen):
         if self.focus_cancel and self.cancel_timers:
             t = self.cancel_timers[self.cancel_idx]
             if not t.get("is_local") and t.get("box"):
-                now_ts = int(time.time())
-                is_rec = (t.get("state") == "2") or (
-                    int(t.get("begin") or 0) <= now_ts < int(t.get("end") or 0)
-                )
+                is_rec = _is_timer_recording_now(t)
                 if is_rec and t.get("sref"):
                     spec = {
                         "mode": "REC",
@@ -4048,6 +4042,97 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_step=0, measure_fn=None
     )
 
 
+class DarkOverlayNoticeScreen(Screen):
+    # Prekryvne upozorneni na plne cernem podkladu bez zavirani seznamu casovacu pod nim
+    def __init__(self, session, text, timeout=3, border_color="#00666666", text_color="#00ffffff"):
+        Screen.__init__(self, session)
+        self.setTitle("")
+        self._timeout_timer = None
+
+        desktop_w = 1920
+        desktop_h = 1080
+        try:
+            sz = getDesktop(0).size()
+            desktop_w = sz.width()
+            desktop_h = sz.height()
+        except Exception:
+            pass
+
+        is_fhd = desktop_w >= 1920
+        if is_fhd:
+            box_w, box_h = 980, 190
+            pad_x, pad_y = 32, 22
+            font_sz = 30
+            border = 3
+        else:
+            box_w, box_h = 680, 134
+            pad_x, pad_y = 22, 16
+            font_sz = 21
+            border = 2
+
+        pos_x = max(0, (desktop_w - box_w) // 2)
+        pos_y = max(0, (desktop_h - box_h) // 2)
+        inner_w = box_w - (2 * border)
+        inner_h = box_h - (2 * border)
+        lbl_w = max(100, box_w - (2 * pad_x))
+        lbl_h = max(40, box_h - (2 * pad_y))
+
+        self.skin = (
+            '<screen name="DarkOverlayNoticeScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="%s">'
+            '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#00000000" zPosition="1" />'
+            '<widget name="notice_lbl" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="%s" backgroundColor="#00000000" halign="center" valign="center" zPosition="2" />'
+            "</screen>"
+        ) % (
+            pos_x,
+            pos_y,
+            box_w,
+            box_h,
+            border_color,
+            border,
+            border,
+            inner_w,
+            inner_h,
+            pad_x,
+            pad_y,
+            lbl_w,
+            lbl_h,
+            font_sz,
+            text_color,
+        )
+
+        self["notice_lbl"] = Label(str(text or ""))
+        self["actions"] = ActionMap(
+            ["OkCancelActions", "ColorActions"],
+            {
+                "ok": self._close_now,
+                "cancel": self._close_now,
+                "red": self._close_now,
+            },
+            -4,
+        )
+
+        self.onClose.append(self._stop_timer)
+        if timeout and int(timeout) > 0:
+            try:
+                self._timeout_timer = eTimer()
+                self._timeout_timer.callback.append(self._close_now)
+                self._timeout_timer.start(int(timeout) * 1000, True)
+            except Exception:
+                self._timeout_timer = None
+
+    def _stop_timer(self):
+        if self._timeout_timer is not None:
+            try:
+                self._timeout_timer.stop()
+            except Exception:
+                pass
+            self._timeout_timer = None
+
+    def _close_now(self):
+        self._stop_timer()
+        self.close()
+
+
 class CombinedTimersScreen(Screen):
     def __init__(self, session, title, rows_spec):
         Screen.__init__(self, session)
@@ -4086,13 +4171,13 @@ class CombinedTimersScreen(Screen):
                 '<widget source="path_text" render="Label" position="1045,8" size="750,34" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 '<widget source="rec_info_text" render="Label" position="1045,42" size="750,34" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="list" position="25,82" size="1770,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
-                + '<widget source="hint_ok" render="Label" position="25,922" size="295,38" font="Regular;26" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_red" render="Label" position="320,922" size="65,38" font="Regular;26" foregroundColor="#00ff5555" valign="center" noWrap="1" />'
-                + '<widget source="hint_stop" render="Label" position="385,922" size="175,38" font="Regular;26" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_yellow" render="Label" position="560,922" size="80,38" font="Regular;26" foregroundColor="#00ffdd33" valign="center" noWrap="1" />'
-                + '<widget source="hint_setup" render="Label" position="640,922" size="240,38" font="Regular;26" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_blue" render="Label" position="880,922" size="80,38" font="Regular;26" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
-                + '<widget source="hint_rest" render="Label" position="960,922" size="710,38" font="Regular;26" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget name="hint_left" position="25,922" size="621,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_red" position="658,931" size="20,20" backgroundColor="#00ff5555" zPosition="2" />'
+                + '<widget name="hint_red_txt" position="686,922" size="147,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_yellow" position="845,931" size="20,20" backgroundColor="#00ffdd33" zPosition="2" />'
+                + '<widget name="hint_yellow_txt" position="873,922" size="223,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_blue" position="1108,931" size="20,20" backgroundColor="#0055aaff" zPosition="2" />'
+                + '<widget name="hint_blue_txt" position="1136,922" size="530,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
                 + '<widget source="ver_lbl" render="Label" position="1675,926" size="120,32" font="Regular;20" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="800,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -4107,13 +4192,13 @@ class CombinedTimersScreen(Screen):
                 '<widget source="path_text" render="Label" position="695,4" size="510,24" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 '<widget source="rec_info_text" render="Label" position="695,28" size="510,24" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="list" position="15,56" size="1190,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
-                + '<widget source="hint_ok" render="Label" position="15,606" size="205,32" font="Regular;18" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_red" render="Label" position="220,606" size="48,32" font="Regular;18" foregroundColor="#00ff5555" valign="center" noWrap="1" />'
-                + '<widget source="hint_stop" render="Label" position="268,606" size="122,32" font="Regular;18" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_yellow" render="Label" position="390,606" size="56,32" font="Regular;18" foregroundColor="#00ffdd33" valign="center" noWrap="1" />'
-                + '<widget source="hint_setup" render="Label" position="446,606" size="170,32" font="Regular;18" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_blue" render="Label" position="616,606" size="58,32" font="Regular;18" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
-                + '<widget source="hint_rest" render="Label" position="674,606" size="436,32" font="Regular;18" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget name="hint_left" position="15,607" size="416,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_red" position="439,615" size="14,14" backgroundColor="#00ff5555" zPosition="2" />'
+                + '<widget name="hint_red_txt" position="459,607" size="99,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_yellow" position="566,615" size="14,14" backgroundColor="#00ffdd33" zPosition="2" />'
+                + '<widget name="hint_yellow_txt" position="586,607" size="150,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_blue" position="744,615" size="14,14" backgroundColor="#0055aaff" zPosition="2" />'
+                + '<widget name="hint_blue_txt" position="764,607" size="345,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
                 + '<widget source="ver_lbl" render="Label" position="1115,609" size="90,26" font="Regular;15" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="600,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -4125,13 +4210,13 @@ class CombinedTimersScreen(Screen):
         self["title_text"] = StaticText(title)
         self["path_text"] = StaticText("")
         self["rec_info_text"] = StaticText("")
-        self["hint_ok"] = StaticText("OK/Play = abspielen  |")
-        self["hint_red"] = StaticText("ROT")
-        self["hint_stop"] = StaticText("= REC stop  |")
-        self["hint_yellow"] = StaticText("GELB")
-        self["hint_setup"] = StaticText("/ MENÜ = Boxen  |")
-        self["hint_blue"] = StaticText("BLAU")
-        self["hint_rest"] = StaticText("= REC-Ende ändern  |  EXIT = schließen")
+        self["hint_left"] = Label("OK/Play = abspielen  |  REC = Aufnahme stoppen  |")
+        self["hint_red_txt"] = Label("= löschen  |")
+        self["hint_yellow_txt"] = Label("/ MENÜ = Boxen  |")
+        self["hint_blue_txt"] = Label("= REC-Ende ändern  |  EXIT = schließen")
+        self["sq_red"] = Label("")
+        self["sq_yellow"] = Label("")
+        self["sq_blue"] = Label("")
         self["ver_lbl"] = StaticText("ver.%s" % PLUGIN_VERSION)
         self["measure_lbl"] = Label("")
         self["list"] = MenuList(
@@ -4142,9 +4227,9 @@ class CombinedTimersScreen(Screen):
         self["list"].l.setFont(0, gFont("Regular", font_sz))
         self["list"].l.setItemHeight(item_h)
 
-        # Vyssi priorita (-3) pro OK/barevna tlacitka, aby InfobarSeekActions nesebral KEY_OK
+        # Vyssi priorita (-3) pro OK/barevna/REC tlacitka, aby InfobarSeekActions nesebral KEY_OK
         self["actions"] = ActionMap(
-            ["OkCancelActions", "ColorActions", "MenuActions"],
+            ["OkCancelActions", "ColorActions", "MenuActions", "InfobarInstantRecord", "EPGSelectActions"],
             {
                 "ok": self.keyOk,
                 "cancel": self.keyCancel,
@@ -4152,6 +4237,8 @@ class CombinedTimersScreen(Screen):
                 "yellow": self.keySetup,
                 "blue": self.keyBlue,
                 "menu": self.keySetup,
+                "instantRecord": self.keyRec,
+                "timerAdd": self.keyRec,
             },
             -3,
         )
@@ -4161,6 +4248,7 @@ class CombinedTimersScreen(Screen):
                 "play": self.keyPlay,
                 "playpauseService": self.keyPlay,
                 "unPauseService": self.keyPlay,
+                "record": self.keyRec,
             },
             -2,
         )
@@ -4189,7 +4277,64 @@ class CombinedTimersScreen(Screen):
         self._update_selected_path()
         self.onClose.append(self._on_screen_close)
         self.onLayoutFinish.append(self._hide_measure_lbl)
+        self.onLayoutFinish.append(self._layout_bottom_legend)
         self.onLayoutFinish.append(self._update_selected_path)
+
+    def _layout_bottom_legend(self):
+        # Dynamicke zarovnani dolni legendy a ctverecku podle realne sirky fontu v aktivnim skinu
+        try:
+            if self.is_fhd:
+                x = 25
+                y = 922
+                h = 38
+                sq_y = 931
+                sq_sz = 20
+                gap_before_sq = 12
+                gap_after_sq = 8
+                max_x = 1668
+            else:
+                x = 15
+                y = 607
+                h = 30
+                sq_y = 615
+                sq_sz = 14
+                gap_before_sq = 8
+                gap_after_sq = 6
+                max_x = 1110
+
+            seq = (
+                ("hint_left", False),
+                ("sq_red", True),
+                ("hint_red_txt", False),
+                ("sq_yellow", True),
+                ("hint_yellow_txt", False),
+                ("sq_blue", True),
+                ("hint_blue_txt", False),
+            )
+            for idx, (wname, is_sq) in enumerate(seq):
+                w = self[wname]
+                if w is None or w.instance is None:
+                    return
+                if is_sq:
+                    w.instance.move(ePoint(x, sq_y))
+                    w.instance.resize(eSize(sq_sz, sq_sz))
+                    x += sq_sz + gap_after_sq
+                else:
+                    w.instance.setNoWrap(1)
+                    measured_w = int(w.instance.calculateSize().width())
+                    if measured_w <= 0:
+                        return
+                    if idx == len(seq) - 1:
+                        final_w = max(measured_w + 4, max_x - x)
+                        if x + final_w > max_x:
+                            final_w = max(40, max_x - x)
+                    else:
+                        final_w = measured_w + 4
+                    w.instance.move(ePoint(x, y))
+                    w.instance.resize(eSize(final_w, h))
+                    x += final_w + gap_before_sq
+        except Exception:
+            pass
 
     def _on_screen_close(self):
         self._closing = True
@@ -4439,10 +4584,158 @@ class CombinedTimersScreen(Screen):
             return
         self.keyPlay()
 
+    def _show_dark_notice(self, msg, timeout=2, border_color="#00666666", text_color="#00ffffff"):
+        self.session.open(
+            DarkOverlayNoticeScreen,
+            msg,
+            timeout=timeout,
+            border_color=border_color,
+            text_color=text_color,
+        )
+
+    def _remove_row_in_place(self, t_item, cur_idx):
+        # Odstraneni radku primo v otevrenem seznamu pri zachovani presne pozice kurzoru
+        rem_idx = None
+        if (
+            cur_idx is not None
+            and 0 <= cur_idx < len(self.rows_spec)
+            and self.rows_spec[cur_idx][0] == "TIMER"
+            and self.rows_spec[cur_idx][1] is t_item
+        ):
+            rem_idx = cur_idx
+        else:
+            for i, (rt, payload, _txt) in enumerate(self.rows_spec):
+                if rt == "TIMER" and payload is t_item:
+                    rem_idx = i
+                    break
+        if rem_idx is None:
+            return
+
+        del self.rows_spec[rem_idx]
+        target_idx = rem_idx
+
+        # Aktualizace nebo odstraneni horniho banneru hromadneho mazani
+        now_ts = int(time.time())
+        fin_cnt = sum(
+            1
+            for rt, payload, _txt in self.rows_spec
+            if rt == "TIMER" and _is_finished_or_failed(payload, now_ts)
+        )
+        cleanup_idx = None
+        for i, (rt, payload, _txt) in enumerate(self.rows_spec):
+            if rt == "BANNER" and payload == "CLEANUP_ALL":
+                cleanup_idx = i
+                break
+        if cleanup_idx is not None:
+            if fin_cnt > 0:
+                self.rows_spec[cleanup_idx] = (
+                    "BANNER",
+                    "CLEANUP_ALL",
+                    ">>> ALLE FERTIGEN & FEHLGESCHLAGENEN LÖSCHEN (%d) <<<" % fin_cnt,
+                )
+            else:
+                del self.rows_spec[cleanup_idx]
+                if cleanup_idx < target_idx:
+                    target_idx = max(0, target_idx - 1)
+
+        if not self.rows_spec:
+            self.rows_spec.append(
+                ("BANNER", "OPEN_SETUP", "Keine Timer vorhanden (GELBE Taste = Box-Einstellungen)")
+            )
+
+        mc_entries = self._build_entries(blink_step=self._blink_step)
+        self["list"].setList(mc_entries)
+        if mc_entries:
+            target_idx = max(0, min(target_idx, len(mc_entries) - 1))
+            self["list"].moveToIndex(target_idx)
+        self._update_selected_path()
+
     def keyRed(self):
         cur = self["list"].getCurrent()
-        if cur:
-            self.close(("STOP_REC", cur[0]))
+        if not cur or not isinstance(cur[0], dict):
+            return
+        t_item = cur[0]
+        if _is_timer_recording_now(t_item):
+            self._show_dark_notice(
+                "Laufende Aufnahme kann nicht gelöscht werden. Stoppen Sie zuerst die Aufnahme (REC)!",
+                timeout=4,
+                border_color="#00ffcc33",
+                text_color="#00ffcc33",
+            )
+            return
+
+        cur_idx = self["list"].getSelectedIndex()
+        if t_item.get("is_local"):
+            ok, statetext = _delete_local_timer_raw(self.session, t_item)
+            if ok:
+                _remove_rec_stats_for_timers([t_item])
+                self._remove_row_in_place(t_item, cur_idx)
+                self._show_dark_notice(
+                    "Timer gelöscht von %s:\n%s" % (t_item["box_name"], t_item["name"]),
+                    timeout=2,
+                    border_color="#00666666",
+                    text_color="#00ffffff",
+                )
+            else:
+                self._show_dark_notice(
+                    "Fehler beim Löschen des lokalen Timers:\n%s" % statetext,
+                    timeout=5,
+                    border_color="#00ff5555",
+                    text_color="#00ff7777",
+                )
+            return
+
+        box = t_item.get("box")
+        if not box:
+            return
+        try:
+            state_ok, statetext = _delete_single_timer_raw(box, t_item)
+            if state_ok:
+                _remove_rec_stats_for_timers([t_item])
+                sync_timer_cache_async()
+                self._remove_row_in_place(t_item, cur_idx)
+                self._show_dark_notice(
+                    "Timer gelöscht von %s:\n%s" % (box["name"], t_item["name"]),
+                    timeout=2,
+                    border_color="#00666666",
+                    text_color="#00ffffff",
+                )
+            else:
+                self._show_dark_notice(
+                    "Box %s hat das Löschen abgelehnt:\n%s" % (box["name"], statetext),
+                    timeout=5,
+                    border_color="#00ff5555",
+                    text_color="#00ff7777",
+                )
+        except urllib.error.HTTPError as e:
+            self._show_dark_notice(
+                "HTTP-Fehler beim Löschen auf %s: %s" % (box["name"], e.code),
+                timeout=5,
+                border_color="#00ff5555",
+                text_color="#00ff7777",
+            )
+        except urllib.error.URLError as e:
+            self._show_dark_notice(
+                "Verbindung zu %s fehlgeschlagen:\n%s" % (box["name"], e.reason),
+                timeout=5,
+                border_color="#00ff5555",
+                text_color="#00ff7777",
+            )
+        except Exception as e:
+            self._show_dark_notice(
+                "Fehler beim Löschen (%s):\n%s" % (box["name"], str(e)),
+                timeout=5,
+                border_color="#00ff5555",
+                text_color="#00ff7777",
+            )
+
+    def keyRec(self):
+        cur = self["list"].getCurrent()
+        if not cur or not isinstance(cur[0], dict):
+            return
+        if not _is_timer_recording_now(cur[0]):
+            return
+        self.close(("STOP_REC", cur[0]))
 
     def keyBlue(self):
         cur = self["list"].getCurrent()
@@ -5808,6 +6101,30 @@ def _format_plan_in_minutes(begin_ts):
         return ""
 
 
+def _is_local_timer_actually_recording(session, t_obj):
+    # Overeni proti jadru Enigma2, zda casovac skutecne drzi aktivni nahravaci sluzbu
+    if t_obj is None:
+        return False
+    try:
+        if getattr(t_obj, "disabled", False):
+            return False
+        if getattr(t_obj, "justplay", False):
+            return False
+        if str(getattr(t_obj, "state", 0)) != "2":
+            return False
+        rec_srv = getattr(t_obj, "record_service", None)
+        if rec_srv is None:
+            return False
+        nav = getattr(session, "nav", None) if session is not None else None
+        if nav is not None and hasattr(nav, "getRecordings"):
+            recs = nav.getRecordings()
+            if isinstance(recs, (list, tuple)) and len(recs) == 0:
+                return False
+        return True
+    except Exception:
+        return False
+
+
 def get_local_recording_info(session):
     now_ts = int(time.time())
     max_end = 0
@@ -5819,9 +6136,7 @@ def get_local_recording_info(session):
         rec_timer = getattr(session.nav, "RecordTimer", None)
         if rec_timer is not None:
             for t in list(getattr(rec_timer, "timer_list", [])):
-                if getattr(t, "disabled", False):
-                    continue
-                if str(getattr(t, "state", 0)) == "2":
+                if _is_local_timer_actually_recording(session, t):
                     t_begin = int(getattr(t, "begin", 0))
                     t_end = int(getattr(t, "end", 0))
                     if t_end > now_ts:
@@ -5890,7 +6205,7 @@ def get_remote_recording_info(box):
             continue
         if t_box.get("ip") != box.get("ip") or t_box.get("port") != box.get("port"):
             continue
-        is_rec = (t.get("state") == "2") or (t["begin"] <= now_ts < t["end"])
+        is_rec = _is_timer_recording_now(t)
         if is_rec and t["end"] > now_ts:
             t_sname = t.get("sname", "") or _get_service_name_safe(t.get("raw_sref", ""))
             t_name = str(t.get("name", "") or "").strip()
@@ -6270,9 +6585,7 @@ def find_all_active_recording_timers(session):
         if rec_timer is not None:
             l_tag = get_local_tag()
             for t in list(getattr(rec_timer, "timer_list", [])):
-                if getattr(t, "disabled", False):
-                    continue
-                if str(getattr(t, "state", 0)) == "2":
+                if _is_local_timer_actually_recording(session, t):
                     t_begin = int(getattr(t, "begin", 0))
                     t_end = int(getattr(t, "end", 0))
                     if t_end > now_ts:
@@ -6303,7 +6616,7 @@ def find_all_active_recording_timers(session):
         snapshot = list(REMOTE_TIMER_CACHE)
 
     for t in snapshot:
-        is_rec = (t.get("state") == "2") or (t["begin"] <= now_ts < t["end"])
+        is_rec = _is_timer_recording_now(t)
         if is_rec and t["end"] > now_ts:
             box = t["box"]
             active.append(
@@ -6647,12 +6960,21 @@ def send_timer_http(
 
 
 def delete_timer_from_epg(session, timer_item, on_changed_callback=None):
+    is_rec_now = _is_timer_recording_now(timer_item)
     if timer_item["is_local"]:
-        ok, statetext = _delete_local_timer_raw(session, timer_item)
+        if is_rec_now:
+            ok, statetext = _stop_local_timer_raw(session, timer_item)
+        else:
+            ok, statetext = _delete_local_timer_raw(session, timer_item)
         if ok:
-            _remove_rec_stats_for_timers([timer_item])
+            if not is_rec_now:
+                _remove_rec_stats_for_timers([timer_item])
             if callable(on_changed_callback):
                 on_changed_callback()
+            if is_rec_now:
+                msg = "Aufnahme gestoppt (%s):\n%s" % (timer_item["box_name"], timer_item["name"])
+                session.open(MessageBox, msg, MessageBox.TYPE_INFO, timeout=4)
+                return
             msg = "Timer abgebrochen (%s):\n%s" % (timer_item["box_name"], timer_item["name"])
             session.open(MessageBox, msg, MessageBox.TYPE_INFO, timeout=4)
         else:
@@ -6662,9 +6984,13 @@ def delete_timer_from_epg(session, timer_item, on_changed_callback=None):
 
     box = timer_item["box"]
     try:
-        state_ok, statetext = _delete_single_timer_raw(box, timer_item)
+        if is_rec_now:
+            state_ok, statetext = _stop_remote_timer_raw(box, timer_item)
+        else:
+            state_ok, statetext = _delete_single_timer_raw(box, timer_item)
         if state_ok:
-            _remove_rec_stats_for_timers([timer_item])
+            if not is_rec_now:
+                _remove_rec_stats_for_timers([timer_item])
             with _CACHE_LOCK:
                 REMOTE_TIMER_CACHE[:] = [
                     x
@@ -6679,6 +7005,10 @@ def delete_timer_from_epg(session, timer_item, on_changed_callback=None):
             if callable(on_changed_callback):
                 on_changed_callback()
             sync_timer_cache_async()
+            if is_rec_now:
+                msg = "Aufnahme gestoppt (%s):\n%s" % (box["name"], timer_item["name"])
+                session.open(MessageBox, msg, MessageBox.TYPE_INFO, timeout=4)
+                return
             msg = "Timer abgebrochen (%s):\n%s" % (box["name"], timer_item["name"])
             session.open(MessageBox, msg, MessageBox.TYPE_INFO, timeout=4)
         else:
@@ -7596,7 +7926,7 @@ def start_timer_recording_playback(session, timer_item, on_finished=None):
         "ok": False,
         "url": "",
         "sref": "",
-        "msg": "Aufnahme existiert noch nicht!",
+        "msg": "Achtung, die Aufnahme wurde von einem anderen Gerät als den Partner-Boxen gelöscht oder verschoben!",
         "is_error": False,
     }
 
@@ -7653,7 +7983,7 @@ def start_timer_recording_playback(session, timer_item, on_finished=None):
                 return
             state["ok"] = False
             state["is_error"] = False
-            state["msg"] = "Aufnahme existiert noch nicht!"
+            state["msg"] = "Achtung, die Aufnahme wurde von einem anderen Gerät als den Partner-Boxen gelöscht oder verschoben!"
         except Exception as e:
             state["ok"] = False
             state["is_error"] = True
@@ -8363,6 +8693,13 @@ def fetch_local_timers(session):
             eit_val = int(getattr(t, "eit", 0) or 0)
             state_str = str(getattr(t, "state", 0))
             disabled_str = "1" if getattr(t, "disabled", False) else "0"
+            if (
+                state_str == "2"
+                and disabled_str == "0"
+                and not bool(getattr(t, "justplay", False))
+                and not _is_local_timer_actually_recording(session, t)
+            ):
+                state_str = "0"
             name = str(getattr(t, "name", "Ohne Titel") or "Ohne Titel")
             filename = str(getattr(t, "Filename", "") or "")
             sref_obj = getattr(t, "service_ref", None)
@@ -8667,7 +9004,7 @@ def _find_next_waiting_timer_on_same_box(timer_item, all_timers):
 
 def _stop_remote_timer_raw(box, timer_item):
     now_ts = int(time.time())
-    new_end = max(int(timer_item["begin"]) + 1, now_ts)
+    new_end = max(int(timer_item["begin"]) + 1, now_ts - 1)
     url_base = "http://%s:%d/web/timerchange?" % (box["ip"], box["port"])
     params = {
         "sRef": timer_item["sref"],
@@ -8683,6 +9020,8 @@ def _stop_remote_timer_raw(box, timer_item):
         "afterevent": "0",
         "deleteOldOnSave": "1",
     }
+    if timer_item.get("dirname"):
+        params["dirname"] = timer_item["dirname"]
     url = url_base + urllib.parse.urlencode(params)
     req = _build_request(box, url)
     with urllib.request.urlopen(req, timeout=5) as resp:
@@ -8699,12 +9038,14 @@ def _stop_local_timer_raw(session, timer_item):
     if rec_timer is None or t_obj is None:
         return False, "Lokaler Timer nicht gefunden"
     try:
+        now_ts = int(time.time())
+        begin_ts = int(getattr(t_obj, "begin", 0) or timer_item.get("begin") or 0)
+        new_end = max(begin_ts + 1, now_ts - 1)
         if hasattr(t_obj, "afterEvent"):
             t_obj.afterEvent = 0
-        if hasattr(t_obj, "disable"):
-            t_obj.disable()
-        else:
-            t_obj.disabled = True
+        # Zkracenim konce na now-1 Enigma2 zaznam ciste ukonci a zaradi do Hotovo (state=3)
+        t_obj.disabled = False
+        t_obj.end = new_end
         rec_timer.timeChanged(t_obj)
         return True, "Aufnahme gestoppt"
     except Exception as e:
@@ -9405,39 +9746,31 @@ def open_combined_timers(session, **kwargs):
                 open_combined_timers(session)
             return
 
+        if cmd == "DELETE_TIMER":
+            if isinstance(selected, dict):
+                delete_any_timer(session, selected)
+            else:
+                open_combined_timers(session)
+            return
+
         if cmd == "STOP_REC":
-            if not isinstance(selected, dict) or selected.get("state") != "2":
-                session.openWithCallback(
-                    lambda _res: open_combined_timers(session),
-                    MessageBox,
-                    "Der ausgewählte Timer nimmt gerade nicht auf.",
-                    MessageBox.TYPE_INFO,
-                    timeout=3,
-                )
+            if not isinstance(selected, dict) or not _is_timer_recording_now(selected):
+                open_combined_timers(session)
                 return
 
             t_item = selected
-            stop_choices = [
-                ("STOP REC", "STOP_ONLY"),
-                ("STOP REC & AUFNAHME LÖSCHEN", "STOP_DELETE"),
-            ]
 
-            def on_stop_choice(choice):
-                if not choice:
-                    open_combined_timers(session)
-                    return
-                action = choice[1]
-                if action == "STOP_ONLY":
+            def on_confirm_stop(answer):
+                if answer:
                     stop_any_timer(session, t_item, delete_after=False)
-                elif action == "STOP_DELETE":
-                    stop_any_timer(session, t_item, delete_after=True)
+                else:
+                    open_combined_timers(session)
 
-            stop_title = "Aufnahme beenden [%s]: %s" % (t_item["tag"], t_item["name"])
             session.openWithCallback(
-                on_stop_choice,
-                ChoiceBox,
-                title=stop_title,
-                list=stop_choices,
+                on_confirm_stop,
+                MessageBox,
+                "Aufnahme stoppen?",
+                MessageBox.TYPE_YESNO,
             )
             return
 
@@ -9449,14 +9782,23 @@ def open_combined_timers(session, **kwargs):
             return
 
         if selected == "CLEANUP_ALL":
+            now_cl = int(time.time())
+            cur_finished = [
+                payload
+                for rt, payload, _txt in rows_spec
+                if rt == "TIMER" and _is_finished_or_failed(payload, now_cl)
+            ]
+            if not cur_finished:
+                open_combined_timers(session)
+                return
             confirm_all = (
                 "Alle fertigen und fehlgeschlagenen Timer (%d) von allen Receivern löschen?"
-                % len(finished_or_failed)
+                % len(cur_finished)
             )
 
             def on_confirm_all(answer):
                 if answer:
-                    cleanup_all_finished_and_failed(session, finished_or_failed)
+                    cleanup_all_finished_and_failed(session, cur_finished)
                 else:
                     open_combined_timers(session)
 
