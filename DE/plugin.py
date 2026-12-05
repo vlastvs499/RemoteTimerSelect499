@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.34 de
+# Remote Timer Select - ver.4.35 de
 import base64
 import calendar
 import ctypes
@@ -62,7 +62,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.34"
+PLUGIN_VERSION = "4.35"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4671,7 +4671,7 @@ class CombinedTimersScreen(Screen):
                 _remove_rec_stats_for_timers([t_item])
                 self._remove_row_in_place(t_item, cur_idx)
                 self._show_dark_notice(
-                    "Timer gelöscht von %s:\n%s" % (t_item["box_name"], t_item["name"]),
+                    "Lösche Timer:\n%s" % t_item["name"],
                     timeout=2,
                     border_color="#00666666",
                     text_color="#00ffffff",
@@ -4695,7 +4695,7 @@ class CombinedTimersScreen(Screen):
                 sync_timer_cache_async()
                 self._remove_row_in_place(t_item, cur_idx)
                 self._show_dark_notice(
-                    "Timer gelöscht von %s:\n%s" % (box["name"], t_item["name"]),
+                    "Lösche Timer:\n%s" % t_item["name"],
                     timeout=2,
                     border_color="#00666666",
                     text_color="#00ffffff",
@@ -9418,7 +9418,7 @@ def delete_any_timer(session, timer_item):
         ok, statetext = _delete_local_timer_raw(session, timer_item)
         if ok:
             _remove_rec_stats_for_timers([timer_item])
-            msg = "Timer gelöscht von %s:\n%s" % (timer_item["box_name"], timer_item["name"])
+            msg = "Lösche Timer:\n%s" % timer_item["name"]
             session.openWithCallback(
                 lambda _res: open_combined_timers(session),
                 MessageBox,
@@ -9437,7 +9437,7 @@ def delete_any_timer(session, timer_item):
         if state_ok:
             _remove_rec_stats_for_timers([timer_item])
             sync_timer_cache_async()
-            msg = "Timer gelöscht von %s:\n%s" % (box["name"], timer_item["name"])
+            msg = "Lösche Timer:\n%s" % timer_item["name"]
             session.openWithCallback(
                 lambda _res: open_combined_timers(session),
                 MessageBox,
