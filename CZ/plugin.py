@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.37 cz
+# Remote Timer Select - ver.4.39 cz
 import base64
 import calendar
 import ctypes
@@ -62,7 +62,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.37"
+PLUGIN_VERSION = "4.39"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"

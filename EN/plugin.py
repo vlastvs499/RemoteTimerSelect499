@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.36 en
+# Remote Timer Select - ver.4.39 en
 import base64
 import calendar
 import ctypes
@@ -62,7 +62,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.36"
+PLUGIN_VERSION = "4.39"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -1485,7 +1485,7 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         req_path = self.path.split("?", 1)[0]
-        if req_path not in ("/rt499_dirs", "/rt499_recstats"):
+        if req_path not in ("/rt499_dirs", "/rt499_recstats", "/rt499_update"):
             self.send_response(404)
             self.end_headers()
             return
@@ -1511,6 +1511,19 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
         try:
             raw = self.rfile.read(clen)
             data = json.loads(raw.decode("utf-8", errors="ignore"))
+            if req_path == "/rt499_update":
+                rem_ts = int(data.get("remote_ts") or 0) if isinstance(data, dict) else 0
+                try:
+                    _apply_local_github_update(remote_ts=rem_ts)
+                    self._send_json(200, {"ok": True})
+                    # Tvrdy restart GUI se spusti se zpozdenim 0.8s po odeslani odpovedi
+                    def _delayed_restart():
+                        time.sleep(0.8)
+                        _force_restart_gui_now()
+                    threading.Thread(target=_delayed_restart, daemon=True).start()
+                except Exception as ue:
+                    self._send_json(200, {"ok": False, "err": str(ue)})
+                return
             if isinstance(data, dict):
                 if req_path == "/rt499_dirs":
                     _update_remote_hdd_dirs(
@@ -7057,16 +7070,97 @@ def _fetch_github_file_timestamp(timeout=8):
     return int(calendar.timegm(dt.timetuple()))
 
 
-def _download_and_install_update(session, remote_ts):
+def _apply_local_github_update(remote_ts=0):
+    raw_url = "https://raw.githubusercontent.com/%s/%s/%s/plugin.py" % (
+        GITHUB_REPO,
+        GITHUB_BRANCH,
+        PLUGIN_LANG,
+    )
+    req = urllib.request.Request(raw_url)
+    req.add_header("User-Agent", "RemoteTimerSelect")
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        raw_bytes = resp.read()
+    new_src = raw_bytes.decode("utf-8")
+    local_path = _get_local_plugin_path()
+    # Overeni syntaxe pred prepsanim souboru
+    compile(new_src, local_path, "exec")
+    tmp_path = local_path + ".tmp"
+    with open(tmp_path, "wb") as f:
+        f.write(raw_bytes)
+    os.replace(tmp_path, local_path)
+    try:
+        new_mtime = max(int(time.time()), int(remote_ts or 0))
+        os.utime(local_path, (new_mtime, new_mtime))
+    except Exception:
+        pass
+    # Uklid stareho bytecode, aby se po restartu nacetla nova verze
+    try:
+        pdir = os.path.dirname(local_path)
+        shutil.rmtree(os.path.join(pdir, "__pycache__"), ignore_errors=True)
+        for ext in (".pyc", ".pyo"):
+            cand = local_path + ext[1:]
+            if os.path.exists(cand):
+                os.remove(cand)
+    except Exception:
+        pass
+
+
+def _force_restart_gui_now():
+    # Ulozeni timers.xml pred tvrdym restartem GUI, aby bezici nahravani po startu pokracovalo
+    try:
+        nav = getattr(NavigationInstance, "instance", None)
+        rec_timer = getattr(nav, "RecordTimer", None) if nav is not None else None
+        if rec_timer is not None and hasattr(rec_timer, "saveTimer"):
+            rec_timer.saveTimer()
+    except Exception:
+        pass
+    try:
+        from enigma import quitMainloop
+        quitMainloop(3)
+        return
+    except Exception:
+        pass
+    try:
+        subprocess.Popen(["sh", "-c", "sleep 1; killall enigma2"])
+    except Exception:
+        pass
+
+
+def _trigger_remote_box_update(box, remote_ts, force_restart=True, timeout=20.0):
+    url = "http://%s:%d/rt499_update" % (box["ip"], HDD_DIRS_SYNC_PORT)
+    body = json.dumps(
+        {
+            "remote_ts": int(remote_ts or 0),
+            "force_restart": bool(force_restart),
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read(16384)
+    data = json.loads(raw.decode("utf-8", errors="ignore"))
+    if isinstance(data, dict) and data.get("ok"):
+        return True, ""
+    return False, str((data or {}).get("err") or "Unknown error")
+
+
+def _download_and_install_update(session, remote_ts, update_all=False, force_restart=False):
     state = {"done": False, "ok": False, "err": ""}
 
     def _on_dl_closed(_res=None):
         if state["ok"]:
-            try:
-                from Screens.Standby import TryQuitMainloop
-                session.open(TryQuitMainloop, 3)
-            except Exception as e:
-                session.open(MessageBox, "Error downloading update:\n%s" % str(e), MessageBox.TYPE_ERROR, timeout=7)
+            if force_restart:
+                _force_restart_gui_now()
+            else:
+                try:
+                    from Screens.Standby import TryQuitMainloop
+                    session.open(TryQuitMainloop, 3)
+                except Exception:
+                    _force_restart_gui_now()
         else:
             session.open(MessageBox, "Error downloading update:\n%s" % state["err"], MessageBox.TYPE_ERROR, timeout=7)
 
@@ -7075,7 +7169,7 @@ def _download_and_install_update(session, remote_ts):
         wait_dlg = session.openWithCallback(
             _on_dl_closed,
             MessageBox,
-            "Downloading update from GitHub...",
+            "Updating all boxes from GitHub..." if update_all else "Downloading update from GitHub...",
             MessageBox.TYPE_INFO,
             enable_input=False,
         )
@@ -7084,28 +7178,30 @@ def _download_and_install_update(session, remote_ts):
 
     def _dl_worker():
         try:
-            raw_url = "https://raw.githubusercontent.com/%s/%s/%s/plugin.py" % (
-                GITHUB_REPO,
-                GITHUB_BRANCH,
-                PLUGIN_LANG,
-            )
-            req = urllib.request.Request(raw_url)
-            req.add_header("User-Agent", "RemoteTimerSelect")
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                raw_bytes = resp.read()
-            new_src = raw_bytes.decode("utf-8")
-            local_path = _get_local_plugin_path()
-            # Overeni syntaxe pred prepsanim souboru
-            compile(new_src, local_path, "exec")
-            tmp_path = local_path + ".tmp"
-            with open(tmp_path, "wb") as f:
-                f.write(raw_bytes)
-            os.replace(tmp_path, local_path)
-            try:
-                new_mtime = max(int(time.time()), int(remote_ts))
-                os.utime(local_path, (new_mtime, new_mtime))
-            except Exception:
-                pass
+            # 1. Pokud aktualizujeme vsechny boxy, spustime update nejprve na partnerskych boxech
+            if update_all:
+                remote_boxes = get_active_boxes()
+                if remote_boxes:
+                    rem_threads = []
+                    for rb in remote_boxes:
+                        def _upd_one(b_arg):
+                            try:
+                                _trigger_remote_box_update(
+                                    b_arg,
+                                    remote_ts,
+                                    force_restart=True,
+                                    timeout=20.0,
+                                )
+                            except Exception:
+                                pass
+                        th = threading.Thread(target=_upd_one, args=(rb,), daemon=True)
+                        th.start()
+                        rem_threads.append(th)
+                    for th in rem_threads:
+                        th.join(timeout=22.0)
+
+            # 2. Aktualizace lokalniho boxu
+            _apply_local_github_update(remote_ts=remote_ts)
             state["ok"] = True
         except Exception as e:
             state["ok"] = False
@@ -7140,8 +7236,88 @@ def _download_and_install_update(session, remote_ts):
     threading.Thread(target=_dl_worker, daemon=True).start()
 
 
+def _find_recording_box_names(session, include_remote=True):
+    rec_names = []
+    try:
+        if get_local_recording_info(session)[0] != 0:
+            rec_names.append("This box")
+    except Exception:
+        pass
+    if include_remote:
+        for b in get_active_boxes():
+            try:
+                if get_remote_recording_info(b)[0] != 0:
+                    b_name = str(b.get("name") or b.get("ip") or "").strip()
+                    if b_name and b_name not in rec_names:
+                        rec_names.append(b_name)
+            except Exception:
+                pass
+    return rec_names
+
+
 def check_and_update_plugin(session):
     state = {"done": False, "ok": False, "has_update": False, "remote_ts": 0, "err": ""}
+
+    def _open_update_choice():
+        choices = [("This box", "LOCAL")]
+        if get_active_boxes():
+            choices.append(("All boxes", "ALL"))
+
+        def _on_choice_selected(choice):
+            if not choice:
+                return
+            mode = choice[1]
+            if mode == "LOCAL":
+                rec_local = _find_recording_box_names(session, include_remote=False)
+                if rec_local:
+                    def _on_confirm_local(answer):
+                        if answer:
+                            _download_and_install_update(
+                                session, state["remote_ts"], update_all=False, force_restart=True
+                            )
+                        else:
+                            _open_update_choice()
+
+                    session.openWithCallback(
+                        _on_confirm_local,
+                        MessageBox,
+                        "This box is recording, interrupt recording and update this box???",
+                        MessageBox.TYPE_YESNO,
+                    )
+                else:
+                    _download_and_install_update(
+                        session, state["remote_ts"], update_all=False, force_restart=False
+                    )
+                return
+
+            if mode == "ALL":
+                rec_all = _find_recording_box_names(session, include_remote=True)
+                if rec_all:
+                    def _on_confirm_all(answer):
+                        if answer:
+                            _download_and_install_update(
+                                session, state["remote_ts"], update_all=True, force_restart=True
+                            )
+                        else:
+                            _open_update_choice()
+
+                    session.openWithCallback(
+                        _on_confirm_all,
+                        MessageBox,
+                        "Box %s is recording, interrupt recording and update all boxes???" % ", ".join(rec_all),
+                        MessageBox.TYPE_YESNO,
+                    )
+                else:
+                    _download_and_install_update(
+                        session, state["remote_ts"], update_all=True, force_restart=True
+                    )
+
+        session.openWithCallback(
+            _on_choice_selected,
+            ChoiceBox,
+            title="Update?",
+            list=choices,
+        )
 
     def _on_check_closed(_res=None):
         if not state["ok"]:
@@ -7155,12 +7331,7 @@ def check_and_update_plugin(session):
         if not state["has_update"]:
             session.open(MessageBox, "No update available.", MessageBox.TYPE_INFO, timeout=4)
             return
-
-        def _on_confirm_update(answer):
-            if answer:
-                _download_and_install_update(session, state["remote_ts"])
-
-        session.openWithCallback(_on_confirm_update, MessageBox, "Update available: perform update?", MessageBox.TYPE_YESNO)
+        _open_update_choice()
 
     wait_dlg = None
     try:
