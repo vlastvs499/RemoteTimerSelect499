@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.29 cz
+# Remote Timer Select - ver.4.31 cz
 import base64
 import calendar
 import ctypes
@@ -60,7 +60,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.29"
+PLUGIN_VERSION = "4.31"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4086,13 +4086,13 @@ class CombinedTimersScreen(Screen):
                 '<widget source="path_text" render="Label" position="1045,8" size="750,34" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 '<widget source="rec_info_text" render="Label" position="1045,42" size="750,34" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="list" position="25,82" size="1770,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
-                + '<widget source="hint_ok" render="Label" position="25,922" size="265,38" font="Regular;26" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_red" render="Label" position="290,922" size="130,38" font="Regular;26" foregroundColor="#00ff5555" valign="center" noWrap="1" />'
-                + '<widget source="hint_stop" render="Label" position="420,922" size="175,38" font="Regular;26" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_yellow" render="Label" position="595,922" size="95,38" font="Regular;26" foregroundColor="#00ffdd33" valign="center" noWrap="1" />'
-                + '<widget source="hint_setup" render="Label" position="690,922" size="225,38" font="Regular;26" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_blue" render="Label" position="915,922" size="105,38" font="Regular;26" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
-                + '<widget source="hint_rest" render="Label" position="1020,922" size="650,38" font="Regular;26" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_ok" render="Label" position="25,922" size="246,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<eLabel position="277,931" size="20,20" backgroundColor="#00ff5555" />'
+                + '<widget source="hint_del" render="Label" position="305,922" size="461,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<eLabel position="772,931" size="20,20" backgroundColor="#00ffdd33" />'
+                + '<widget source="hint_setup" render="Label" position="800,922" size="209,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<eLabel position="1015,931" size="20,20" backgroundColor="#0055aaff" />'
+                + '<widget source="hint_rest" render="Label" position="1043,922" size="625,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + '<widget source="ver_lbl" render="Label" position="1675,926" size="120,32" font="Regular;20" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="800,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -4107,13 +4107,13 @@ class CombinedTimersScreen(Screen):
                 '<widget source="path_text" render="Label" position="695,4" size="510,24" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 '<widget source="rec_info_text" render="Label" position="695,28" size="510,24" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="list" position="15,56" size="1190,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
-                + '<widget source="hint_ok" render="Label" position="15,606" size="185,32" font="Regular;18" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_red" render="Label" position="200,606" size="92,32" font="Regular;18" foregroundColor="#00ff5555" valign="center" noWrap="1" />'
-                + '<widget source="hint_stop" render="Label" position="292,606" size="122,32" font="Regular;18" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_yellow" render="Label" position="414,606" size="68,32" font="Regular;18" foregroundColor="#00ffdd33" valign="center" noWrap="1" />'
-                + '<widget source="hint_setup" render="Label" position="482,606" size="160,32" font="Regular;18" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<widget source="hint_blue" render="Label" position="642,606" size="76,32" font="Regular;18" foregroundColor="#0055aaff" valign="center" noWrap="1" />'
-                + '<widget source="hint_rest" render="Label" position="718,606" size="392,32" font="Regular;18" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget source="hint_ok" render="Label" position="15,607" size="166,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<eLabel position="185,615" size="14,14" backgroundColor="#00ff5555" />'
+                + '<widget source="hint_del" render="Label" position="205,607" size="310,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<eLabel position="519,615" size="14,14" backgroundColor="#00ffdd33" />'
+                + '<widget source="hint_setup" render="Label" position="539,607" size="141,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<eLabel position="684,615" size="14,14" backgroundColor="#0055aaff" />'
+                + '<widget source="hint_rest" render="Label" position="704,607" size="405,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
                 + '<widget source="ver_lbl" render="Label" position="1115,609" size="90,26" font="Regular;15" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="600,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -4126,11 +4126,8 @@ class CombinedTimersScreen(Screen):
         self["path_text"] = StaticText("")
         self["rec_info_text"] = StaticText("")
         self["hint_ok"] = StaticText("OK/Play = přehrát  |")
-        self["hint_red"] = StaticText("ČERVENÁ")
-        self["hint_stop"] = StaticText("= stop REC  |")
-        self["hint_yellow"] = StaticText("ŽLUTÁ")
+        self["hint_del"] = StaticText("= smazat  |  REC = zastavit záznam  |")
         self["hint_setup"] = StaticText("/ MENU = boxy  |")
-        self["hint_blue"] = StaticText("MODRÁ")
         self["hint_rest"] = StaticText("= Změna konce REC  |  EXIT = zavřít")
         self["ver_lbl"] = StaticText("ver.%s" % PLUGIN_VERSION)
         self["measure_lbl"] = Label("")
@@ -4142,9 +4139,9 @@ class CombinedTimersScreen(Screen):
         self["list"].l.setFont(0, gFont("Regular", font_sz))
         self["list"].l.setItemHeight(item_h)
 
-        # Vyssi priorita (-3) pro OK/barevna tlacitka, aby InfobarSeekActions nesebral KEY_OK
+        # Vyssi priorita (-3) pro OK/barevna/REC tlacitka, aby InfobarSeekActions nesebral KEY_OK
         self["actions"] = ActionMap(
-            ["OkCancelActions", "ColorActions", "MenuActions"],
+            ["OkCancelActions", "ColorActions", "MenuActions", "InfobarInstantRecord", "EPGSelectActions"],
             {
                 "ok": self.keyOk,
                 "cancel": self.keyCancel,
@@ -4152,6 +4149,8 @@ class CombinedTimersScreen(Screen):
                 "yellow": self.keySetup,
                 "blue": self.keyBlue,
                 "menu": self.keySetup,
+                "instantRecord": self.keyRec,
+                "timerAdd": self.keyRec,
             },
             -3,
         )
@@ -4161,6 +4160,7 @@ class CombinedTimersScreen(Screen):
                 "play": self.keyPlay,
                 "playpauseService": self.keyPlay,
                 "unPauseService": self.keyPlay,
+                "record": self.keyRec,
             },
             -2,
         )
@@ -4441,8 +4441,25 @@ class CombinedTimersScreen(Screen):
 
     def keyRed(self):
         cur = self["list"].getCurrent()
-        if cur:
-            self.close(("STOP_REC", cur[0]))
+        if not cur or not isinstance(cur[0], dict):
+            return
+        if _is_timer_recording_now(cur[0]):
+            self.session.open(
+                MessageBox,
+                "Probíhající záznam nelze smazat. Nejprve záznam zastavte (REC)!",
+                MessageBox.TYPE_INFO,
+                timeout=4,
+            )
+            return
+        self.close(("DELETE_TIMER", cur[0]))
+
+    def keyRec(self):
+        cur = self["list"].getCurrent()
+        if not cur or not isinstance(cur[0], dict):
+            return
+        if not _is_timer_recording_now(cur[0]):
+            return
+        self.close(("STOP_REC", cur[0]))
 
     def keyBlue(self):
         cur = self["list"].getCurrent()
@@ -7596,7 +7613,7 @@ def start_timer_recording_playback(session, timer_item, on_finished=None):
         "ok": False,
         "url": "",
         "sref": "",
-        "msg": "Záznam ještě neexistuje!",
+        "msg": "Pozor, záznam byl smazán nebo přesunut z jiného zařízení, než z partnerských boxů!",
         "is_error": False,
     }
 
@@ -7653,7 +7670,7 @@ def start_timer_recording_playback(session, timer_item, on_finished=None):
                 return
             state["ok"] = False
             state["is_error"] = False
-            state["msg"] = "Záznam ještě neexistuje!"
+            state["msg"] = "Pozor, záznam byl smazán nebo přesunut z jiného zařízení, než z partnerských boxů!"
         except Exception as e:
             state["ok"] = False
             state["is_error"] = True
@@ -9405,39 +9422,31 @@ def open_combined_timers(session, **kwargs):
                 open_combined_timers(session)
             return
 
+        if cmd == "DELETE_TIMER":
+            if isinstance(selected, dict):
+                delete_any_timer(session, selected)
+            else:
+                open_combined_timers(session)
+            return
+
         if cmd == "STOP_REC":
-            if not isinstance(selected, dict) or selected.get("state") != "2":
-                session.openWithCallback(
-                    lambda _res: open_combined_timers(session),
-                    MessageBox,
-                    "Vybraný časovač právě nenahrává.",
-                    MessageBox.TYPE_INFO,
-                    timeout=3,
-                )
+            if not isinstance(selected, dict) or not _is_timer_recording_now(selected):
+                open_combined_timers(session)
                 return
 
             t_item = selected
-            stop_choices = [
-                ("STOP REC", "STOP_ONLY"),
-                ("STOP REC & SMAZAT NAHRÁVKU", "STOP_DELETE"),
-            ]
 
-            def on_stop_choice(choice):
-                if not choice:
-                    open_combined_timers(session)
-                    return
-                action = choice[1]
-                if action == "STOP_ONLY":
+            def on_confirm_stop(answer):
+                if answer:
                     stop_any_timer(session, t_item, delete_after=False)
-                elif action == "STOP_DELETE":
-                    stop_any_timer(session, t_item, delete_after=True)
+                else:
+                    open_combined_timers(session)
 
-            stop_title = "Ukončit nahrávání [%s]: %s" % (t_item["tag"], t_item["name"])
             session.openWithCallback(
-                on_stop_choice,
-                ChoiceBox,
-                title=stop_title,
-                list=stop_choices,
+                on_confirm_stop,
+                MessageBox,
+                "Zastavit záznam?",
+                MessageBox.TYPE_YESNO,
             )
             return
 
