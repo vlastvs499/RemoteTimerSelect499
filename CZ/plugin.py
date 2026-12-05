@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.33 cz
+# Remote Timer Select - ver.4.34 cz
 import base64
 import calendar
 import ctypes
@@ -62,7 +62,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.33"
+PLUGIN_VERSION = "4.34"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -2772,10 +2772,8 @@ class BoxSelectorScreen(Screen):
             for it in self.base_items
         )
         if not has_rec_status and self.cancel_timers:
-            now_init_ts = int(time.time())
             has_rec_status = any(
-                (t.get("state") == "2")
-                or (int(t.get("begin") or 0) <= now_init_ts < int(t.get("end") or 0))
+                _is_timer_recording_now(t)
                 for t in self.cancel_timers
             )
         if has_rec_status:
@@ -3032,10 +3030,7 @@ class BoxSelectorScreen(Screen):
         try:
             if self.focus_cancel and self.cancel_timers:
                 t = self.cancel_timers[self.cancel_idx]
-                now_ts = int(time.time())
-                is_rec = (t.get("state") == "2") or (
-                    int(t.get("begin") or 0) <= now_ts < int(t.get("end") or 0)
-                )
+                is_rec = _is_timer_recording_now(t)
                 detail = _format_station_event(t.get("sname", ""), t.get("name", ""))
                 if is_rec:
                     start_txt = _format_start_time(t.get("begin", 0))
@@ -3399,10 +3394,7 @@ class BoxSelectorScreen(Screen):
         if self.focus_cancel and self.cancel_timers:
             t = self.cancel_timers[self.cancel_idx]
             if not t.get("is_local") and t.get("box"):
-                now_ts = int(time.time())
-                is_rec = (t.get("state") == "2") or (
-                    int(t.get("begin") or 0) <= now_ts < int(t.get("end") or 0)
-                )
+                is_rec = _is_timer_recording_now(t)
                 if is_rec and t.get("sref"):
                     spec = {
                         "mode": "REC",
@@ -6109,6 +6101,30 @@ def _format_plan_in_minutes(begin_ts):
         return ""
 
 
+def _is_local_timer_actually_recording(session, t_obj):
+    # Overeni proti jadru Enigma2, zda casovac skutecne drzi aktivni nahravaci sluzbu
+    if t_obj is None:
+        return False
+    try:
+        if getattr(t_obj, "disabled", False):
+            return False
+        if getattr(t_obj, "justplay", False):
+            return False
+        if str(getattr(t_obj, "state", 0)) != "2":
+            return False
+        rec_srv = getattr(t_obj, "record_service", None)
+        if rec_srv is None:
+            return False
+        nav = getattr(session, "nav", None) if session is not None else None
+        if nav is not None and hasattr(nav, "getRecordings"):
+            recs = nav.getRecordings()
+            if isinstance(recs, (list, tuple)) and len(recs) == 0:
+                return False
+        return True
+    except Exception:
+        return False
+
+
 def get_local_recording_info(session):
     now_ts = int(time.time())
     max_end = 0
@@ -6120,9 +6136,7 @@ def get_local_recording_info(session):
         rec_timer = getattr(session.nav, "RecordTimer", None)
         if rec_timer is not None:
             for t in list(getattr(rec_timer, "timer_list", [])):
-                if getattr(t, "disabled", False):
-                    continue
-                if str(getattr(t, "state", 0)) == "2":
+                if _is_local_timer_actually_recording(session, t):
                     t_begin = int(getattr(t, "begin", 0))
                     t_end = int(getattr(t, "end", 0))
                     if t_end > now_ts:
@@ -6191,7 +6205,7 @@ def get_remote_recording_info(box):
             continue
         if t_box.get("ip") != box.get("ip") or t_box.get("port") != box.get("port"):
             continue
-        is_rec = (t.get("state") == "2") or (t["begin"] <= now_ts < t["end"])
+        is_rec = _is_timer_recording_now(t)
         if is_rec and t["end"] > now_ts:
             t_sname = t.get("sname", "") or _get_service_name_safe(t.get("raw_sref", ""))
             t_name = str(t.get("name", "") or "").strip()
@@ -6571,9 +6585,7 @@ def find_all_active_recording_timers(session):
         if rec_timer is not None:
             l_tag = get_local_tag()
             for t in list(getattr(rec_timer, "timer_list", [])):
-                if getattr(t, "disabled", False):
-                    continue
-                if str(getattr(t, "state", 0)) == "2":
+                if _is_local_timer_actually_recording(session, t):
                     t_begin = int(getattr(t, "begin", 0))
                     t_end = int(getattr(t, "end", 0))
                     if t_end > now_ts:
@@ -6604,7 +6616,7 @@ def find_all_active_recording_timers(session):
         snapshot = list(REMOTE_TIMER_CACHE)
 
     for t in snapshot:
-        is_rec = (t.get("state") == "2") or (t["begin"] <= now_ts < t["end"])
+        is_rec = _is_timer_recording_now(t)
         if is_rec and t["end"] > now_ts:
             box = t["box"]
             active.append(
@@ -8681,6 +8693,13 @@ def fetch_local_timers(session):
             eit_val = int(getattr(t, "eit", 0) or 0)
             state_str = str(getattr(t, "state", 0))
             disabled_str = "1" if getattr(t, "disabled", False) else "0"
+            if (
+                state_str == "2"
+                and disabled_str == "0"
+                and not bool(getattr(t, "justplay", False))
+                and not _is_local_timer_actually_recording(session, t)
+            ):
+                state_str = "0"
             name = str(getattr(t, "name", "Bez názvu") or "Bez názvu")
             filename = str(getattr(t, "Filename", "") or "")
             sref_obj = getattr(t, "service_ref", None)
