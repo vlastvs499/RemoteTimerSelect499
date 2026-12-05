@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.31 cz
+# Remote Timer Select - ver.4.32 cz
 import base64
 import calendar
 import ctypes
@@ -30,6 +30,8 @@ from enigma import (
     eListboxPythonMultiContent,
     eServiceCenter,
     eServiceReference,
+    ePoint,
+    eSize,
     eTimer,
     gFont,
     getDesktop,
@@ -60,7 +62,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.31"
+PLUGIN_VERSION = "4.32"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4086,13 +4088,13 @@ class CombinedTimersScreen(Screen):
                 '<widget source="path_text" render="Label" position="1045,8" size="750,34" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 '<widget source="rec_info_text" render="Label" position="1045,42" size="750,34" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="list" position="25,82" size="1770,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
-                + '<widget source="hint_ok" render="Label" position="25,922" size="246,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<eLabel position="277,931" size="20,20" backgroundColor="#00ff5555" />'
-                + '<widget source="hint_del" render="Label" position="305,922" size="461,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<eLabel position="772,931" size="20,20" backgroundColor="#00ffdd33" />'
-                + '<widget source="hint_setup" render="Label" position="800,922" size="209,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<eLabel position="1015,931" size="20,20" backgroundColor="#0055aaff" />'
-                + '<widget source="hint_rest" render="Label" position="1043,922" size="625,38" font="Regular;24" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget name="hint_left" position="25,922" size="561,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_red" position="598,931" size="20,20" backgroundColor="#00ff5555" zPosition="2" />'
+                + '<widget name="hint_red_txt" position="626,922" size="142,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_yellow" position="780,931" size="20,20" backgroundColor="#00ffdd33" zPosition="2" />'
+                + '<widget name="hint_yellow_txt" position="808,922" size="207,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_blue" position="1027,931" size="20,20" backgroundColor="#0055aaff" zPosition="2" />'
+                + '<widget name="hint_blue_txt" position="1055,922" size="610,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
                 + '<widget source="ver_lbl" render="Label" position="1675,926" size="120,32" font="Regular;20" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="800,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -4107,13 +4109,13 @@ class CombinedTimersScreen(Screen):
                 '<widget source="path_text" render="Label" position="695,4" size="510,24" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 '<widget source="rec_info_text" render="Label" position="695,28" size="510,24" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="list" position="15,56" size="1190,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
-                + '<widget source="hint_ok" render="Label" position="15,607" size="166,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<eLabel position="185,615" size="14,14" backgroundColor="#00ff5555" />'
-                + '<widget source="hint_del" render="Label" position="205,607" size="310,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<eLabel position="519,615" size="14,14" backgroundColor="#00ffdd33" />'
-                + '<widget source="hint_setup" render="Label" position="539,607" size="141,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
-                + '<eLabel position="684,615" size="14,14" backgroundColor="#0055aaff" />'
-                + '<widget source="hint_rest" render="Label" position="704,607" size="405,30" font="Regular;16" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+                + '<widget name="hint_left" position="15,607" size="375,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_red" position="398,615" size="14,14" backgroundColor="#00ff5555" zPosition="2" />'
+                + '<widget name="hint_red_txt" position="418,607" size="96,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_yellow" position="522,615" size="14,14" backgroundColor="#00ffdd33" zPosition="2" />'
+                + '<widget name="hint_yellow_txt" position="542,607" size="139,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_blue" position="689,615" size="14,14" backgroundColor="#0055aaff" zPosition="2" />'
+                + '<widget name="hint_blue_txt" position="709,607" size="400,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
                 + '<widget source="ver_lbl" render="Label" position="1115,609" size="90,26" font="Regular;15" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="600,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -4125,10 +4127,13 @@ class CombinedTimersScreen(Screen):
         self["title_text"] = StaticText(title)
         self["path_text"] = StaticText("")
         self["rec_info_text"] = StaticText("")
-        self["hint_ok"] = StaticText("OK/Play = přehrát  |")
-        self["hint_del"] = StaticText("= smazat  |  REC = zastavit záznam  |")
-        self["hint_setup"] = StaticText("/ MENU = boxy  |")
-        self["hint_rest"] = StaticText("= Změna konce REC  |  EXIT = zavřít")
+        self["hint_left"] = Label("OK/Play = přehrát  |  REC = zastavit záznam  |")
+        self["hint_red_txt"] = Label("= smazat  |")
+        self["hint_yellow_txt"] = Label("/ MENU = boxy  |")
+        self["hint_blue_txt"] = Label("= Změna konce REC  |  EXIT = zavřít")
+        self["sq_red"] = Label("")
+        self["sq_yellow"] = Label("")
+        self["sq_blue"] = Label("")
         self["ver_lbl"] = StaticText("ver.%s" % PLUGIN_VERSION)
         self["measure_lbl"] = Label("")
         self["list"] = MenuList(
@@ -4189,7 +4194,64 @@ class CombinedTimersScreen(Screen):
         self._update_selected_path()
         self.onClose.append(self._on_screen_close)
         self.onLayoutFinish.append(self._hide_measure_lbl)
+        self.onLayoutFinish.append(self._layout_bottom_legend)
         self.onLayoutFinish.append(self._update_selected_path)
+
+    def _layout_bottom_legend(self):
+        # Dynamicke zarovnani dolni legendy a ctverecku podle realne sirky fontu v aktivnim skinu
+        try:
+            if self.is_fhd:
+                x = 25
+                y = 922
+                h = 38
+                sq_y = 931
+                sq_sz = 20
+                gap_before_sq = 12
+                gap_after_sq = 8
+                max_x = 1668
+            else:
+                x = 15
+                y = 607
+                h = 30
+                sq_y = 615
+                sq_sz = 14
+                gap_before_sq = 8
+                gap_after_sq = 6
+                max_x = 1110
+
+            seq = (
+                ("hint_left", False),
+                ("sq_red", True),
+                ("hint_red_txt", False),
+                ("sq_yellow", True),
+                ("hint_yellow_txt", False),
+                ("sq_blue", True),
+                ("hint_blue_txt", False),
+            )
+            for idx, (wname, is_sq) in enumerate(seq):
+                w = self[wname]
+                if w is None or w.instance is None:
+                    return
+                if is_sq:
+                    w.instance.move(ePoint(x, sq_y))
+                    w.instance.resize(eSize(sq_sz, sq_sz))
+                    x += sq_sz + gap_after_sq
+                else:
+                    w.instance.setNoWrap(1)
+                    measured_w = int(w.instance.calculateSize().width())
+                    if measured_w <= 0:
+                        return
+                    if idx == len(seq) - 1:
+                        final_w = max(measured_w + 4, max_x - x)
+                        if x + final_w > max_x:
+                            final_w = max(40, max_x - x)
+                    else:
+                        final_w = measured_w + 4
+                    w.instance.move(ePoint(x, y))
+                    w.instance.resize(eSize(final_w, h))
+                    x += final_w + gap_before_sq
+        except Exception:
+            pass
 
     def _on_screen_close(self):
         self._closing = True
@@ -6664,12 +6726,21 @@ def send_timer_http(
 
 
 def delete_timer_from_epg(session, timer_item, on_changed_callback=None):
+    is_rec_now = _is_timer_recording_now(timer_item)
     if timer_item["is_local"]:
-        ok, statetext = _delete_local_timer_raw(session, timer_item)
+        if is_rec_now:
+            ok, statetext = _stop_local_timer_raw(session, timer_item)
+        else:
+            ok, statetext = _delete_local_timer_raw(session, timer_item)
         if ok:
-            _remove_rec_stats_for_timers([timer_item])
+            if not is_rec_now:
+                _remove_rec_stats_for_timers([timer_item])
             if callable(on_changed_callback):
                 on_changed_callback()
+            if is_rec_now:
+                msg = "Nahrávání zastaveno (%s):\n%s" % (timer_item["box_name"], timer_item["name"])
+                session.open(MessageBox, msg, MessageBox.TYPE_INFO, timeout=4)
+                return
             msg = "Časovač zrušen (%s):\n%s" % (timer_item["box_name"], timer_item["name"])
             session.open(MessageBox, msg, MessageBox.TYPE_INFO, timeout=4)
         else:
@@ -6679,9 +6750,13 @@ def delete_timer_from_epg(session, timer_item, on_changed_callback=None):
 
     box = timer_item["box"]
     try:
-        state_ok, statetext = _delete_single_timer_raw(box, timer_item)
+        if is_rec_now:
+            state_ok, statetext = _stop_remote_timer_raw(box, timer_item)
+        else:
+            state_ok, statetext = _delete_single_timer_raw(box, timer_item)
         if state_ok:
-            _remove_rec_stats_for_timers([timer_item])
+            if not is_rec_now:
+                _remove_rec_stats_for_timers([timer_item])
             with _CACHE_LOCK:
                 REMOTE_TIMER_CACHE[:] = [
                     x
@@ -6696,6 +6771,10 @@ def delete_timer_from_epg(session, timer_item, on_changed_callback=None):
             if callable(on_changed_callback):
                 on_changed_callback()
             sync_timer_cache_async()
+            if is_rec_now:
+                msg = "Nahrávání zastaveno (%s):\n%s" % (box["name"], timer_item["name"])
+                session.open(MessageBox, msg, MessageBox.TYPE_INFO, timeout=4)
+                return
             msg = "Časovač zrušen (%s):\n%s" % (box["name"], timer_item["name"])
             session.open(MessageBox, msg, MessageBox.TYPE_INFO, timeout=4)
         else:
@@ -8684,7 +8763,7 @@ def _find_next_waiting_timer_on_same_box(timer_item, all_timers):
 
 def _stop_remote_timer_raw(box, timer_item):
     now_ts = int(time.time())
-    new_end = max(int(timer_item["begin"]) + 1, now_ts)
+    new_end = max(int(timer_item["begin"]) + 1, now_ts - 1)
     url_base = "http://%s:%d/web/timerchange?" % (box["ip"], box["port"])
     params = {
         "sRef": timer_item["sref"],
@@ -8700,6 +8779,8 @@ def _stop_remote_timer_raw(box, timer_item):
         "afterevent": "0",
         "deleteOldOnSave": "1",
     }
+    if timer_item.get("dirname"):
+        params["dirname"] = timer_item["dirname"]
     url = url_base + urllib.parse.urlencode(params)
     req = _build_request(box, url)
     with urllib.request.urlopen(req, timeout=5) as resp:
@@ -8716,12 +8797,14 @@ def _stop_local_timer_raw(session, timer_item):
     if rec_timer is None or t_obj is None:
         return False, "Lokální časovač nenalezen"
     try:
+        now_ts = int(time.time())
+        begin_ts = int(getattr(t_obj, "begin", 0) or timer_item.get("begin") or 0)
+        new_end = max(begin_ts + 1, now_ts - 1)
         if hasattr(t_obj, "afterEvent"):
             t_obj.afterEvent = 0
-        if hasattr(t_obj, "disable"):
-            t_obj.disable()
-        else:
-            t_obj.disabled = True
+        # Zkracenim konce na now-1 Enigma2 zaznam ciste ukonci a zaradi do Hotovo (state=3)
+        t_obj.disabled = False
+        t_obj.end = new_end
         rec_timer.timeChanged(t_obj)
         return True, "Nahrávání zastaveno"
     except Exception as e:
