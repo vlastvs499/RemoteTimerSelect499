@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.39 de
+# Remote Timer Select - ver.4.40 de
 import base64
 import calendar
 import ctypes
@@ -62,7 +62,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.39"
+PLUGIN_VERSION = "4.40"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4055,6 +4055,156 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_step=0, measure_fn=None
     )
 
 
+class _SimpleEpgEvent:
+    # Lehky wrapper EPG udalosti kompatibilni s open_box_selector
+    def __init__(self, ev_dict):
+        self._id = int(ev_dict.get("eit") or 0)
+        self._begin = int(ev_dict.get("begin") or 0)
+        self._dur = int(ev_dict.get("duration") or 0)
+        self._name = str(ev_dict.get("name") or "")
+        self._desc = str(ev_dict.get("desc") or "")
+
+    def getEventId(self):
+        return self._id
+
+    def getBeginTime(self):
+        return self._begin
+
+    def getDuration(self):
+        return self._dur
+
+    def getEventName(self):
+        return self._name
+
+    def getShortDescription(self):
+        return self._desc
+
+
+def _is_epg_event_in_timers(ev_sref_norm, ev_id, ev_begin, ev_dur, existing_timers):
+    if not existing_timers:
+        return False
+    mid_ts = ev_begin + (ev_dur // 2)
+    for t in existing_timers:
+        if not isinstance(t, dict):
+            continue
+        t_sref = _normalize_sref(t.get("sref") or "")
+        if not t_sref or t_sref != ev_sref_norm:
+            continue
+        try:
+            t_begin = int(t.get("begin") or 0)
+            t_end = int(t.get("end") or 0)
+            t_eit = int(t.get("eit") or 0)
+        except Exception:
+            continue
+        if ev_id > 0 and t_eit == ev_id and abs(t_begin - ev_begin) < max(7200, ev_dur + 3600):
+            return True
+        if t_begin > 0 and t_end > t_begin and t_begin <= mid_ts <= t_end:
+            return True
+        if t_begin > 0 and abs(t_begin - ev_begin) < 900:
+            return True
+    return False
+
+
+def _find_same_name_epg_events(timer_item, existing_timers=None):
+    # Vyhleda v EPG stejne stanice vsechny budouci porady se zcela shodnym nazvem,
+    # ktere jeste nejsou v seznamu casovacu
+    if not isinstance(timer_item, dict):
+        return []
+    target_name = str(timer_item.get("name") or "").strip()
+    raw_sref = str(timer_item.get("sref") or "").strip()
+    if not target_name or not raw_sref:
+        return []
+
+    norm_sref = _normalize_sref(raw_sref)
+    sref_candidates = [raw_sref]
+    if norm_sref and norm_sref not in sref_candidates:
+        sref_candidates.append(norm_sref)
+
+    now_ts = int(time.time())
+    raw_events = []
+
+    # 1. Lokalni eEPGCache (rychle, pokryva cele dostupne EPG az 15 dni dopredu)
+    try:
+        from enigma import eEPGCache
+
+        epgcache = eEPGCache.getInstance()
+        if epgcache is not None:
+            for cand_sref in sref_candidates:
+                try:
+                    rows = epgcache.lookupEvent(
+                        ["IBDTS", (cand_sref, 0, now_ts, 21600)]
+                    )
+                    if rows:
+                        for row in rows:
+                            if not row or len(row) < 4:
+                                continue
+                            ev_id = int(row[0] or 0)
+                            ev_b = int(row[1] or 0)
+                            ev_d = int(row[2] or 0)
+                            ev_t = str(row[3] or "").strip()
+                            ev_s = str(row[4] or "").strip() if len(row) > 4 else ""
+                            raw_events.append((ev_id, ev_b, ev_d, ev_t, ev_s))
+                        break
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+    # 2. Zaloha pres OpenWebif /web/epgservice u vzdaleneho boxu, pokud lokalni EPG nema data
+    if not raw_events and not timer_item.get("is_local") and timer_item.get("box"):
+        box = timer_item["box"]
+        try:
+            url = "http://%s:%d/web/epgservice?%s" % (
+                box["ip"],
+                box["port"],
+                urllib.parse.urlencode({"sRef": raw_sref}),
+            )
+            req = _build_request(box, url)
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                xml_data = resp.read()
+            root = ET.fromstring(xml_data)
+            for item in root.findall("e2event"):
+                try:
+                    ev_id = int(float(_xml_text(item, "e2eventid", "0") or 0))
+                    ev_b = int(float(_xml_text(item, "e2eventstart", "0") or 0))
+                    ev_d = int(float(_xml_text(item, "e2eventduration", "0") or 0))
+                except Exception:
+                    continue
+                ev_t = _xml_text(item, "e2eventtitle", "").strip()
+                ev_s = _xml_text(item, "e2eventdescription", "").strip()
+                raw_events.append((ev_id, ev_b, ev_d, ev_t, ev_s))
+        except Exception:
+            pass
+
+    results = []
+    seen = set()
+    for ev_id, ev_b, ev_d, ev_t, ev_s in raw_events:
+        if ev_t != target_name:
+            continue
+        if ev_b <= 0 or ev_d <= 0 or (ev_b + ev_d) <= now_ts:
+            continue
+        dedup_k = (ev_b, ev_d)
+        if dedup_k in seen:
+            continue
+        seen.add(dedup_k)
+        if _is_epg_event_in_timers(norm_sref, ev_id, ev_b, ev_d, existing_timers):
+            continue
+        results.append(
+            {
+                "sref": raw_sref,
+                "sname": str(timer_item.get("sname") or ""),
+                "eit": ev_id,
+                "begin": ev_b,
+                "duration": ev_d,
+                "name": ev_t,
+                "desc": ev_s,
+            }
+        )
+
+    results.sort(key=lambda x: x["begin"])
+    return results
+
+
 class DarkOverlayNoticeScreen(Screen):
     # Prekryvne upozorneni na plne cernem podkladu bez zavirani seznamu casovacu pod nim
     def __init__(self, session, text, timeout=3, border_color="#00666666", text_color="#00ffffff"):
@@ -4184,13 +4334,15 @@ class CombinedTimersScreen(Screen):
                 '<widget source="path_text" render="Label" position="1045,8" size="750,34" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 '<widget source="rec_info_text" render="Label" position="1045,42" size="750,34" font="Regular;26" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="list" position="25,82" size="1770,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
-                + '<widget name="hint_left" position="25,922" size="621,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
-                + '<widget name="sq_red" position="658,931" size="20,20" backgroundColor="#00ff5555" zPosition="2" />'
-                + '<widget name="hint_red_txt" position="686,922" size="147,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
-                + '<widget name="sq_yellow" position="845,931" size="20,20" backgroundColor="#00ffdd33" zPosition="2" />'
-                + '<widget name="hint_yellow_txt" position="873,922" size="223,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
-                + '<widget name="sq_blue" position="1108,931" size="20,20" backgroundColor="#0055aaff" zPosition="2" />'
-                + '<widget name="hint_blue_txt" position="1136,922" size="530,38" font="Regular;24" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="hint_left" position="25,922" size="520,38" font="Regular;20" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_red" position="555,932" size="18,18" backgroundColor="#00ff5555" zPosition="2" />'
+                + '<widget name="hint_red_txt" position="580,922" size="120,38" font="Regular;20" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_green" position="710,932" size="18,18" backgroundColor="#0055ff55" zPosition="2" />'
+                + '<widget name="hint_green_txt" position="735,922" size="190,38" font="Regular;20" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_yellow" position="935,932" size="18,18" backgroundColor="#00ffdd33" zPosition="2" />'
+                + '<widget name="hint_yellow_txt" position="960,922" size="190,38" font="Regular;20" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_blue" position="1160,932" size="18,18" backgroundColor="#0055aaff" zPosition="2" />'
+                + '<widget name="hint_blue_txt" position="1185,922" size="480,38" font="Regular;20" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
                 + '<widget source="ver_lbl" render="Label" position="1675,926" size="120,32" font="Regular;20" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="800,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -4205,13 +4357,15 @@ class CombinedTimersScreen(Screen):
                 '<widget source="path_text" render="Label" position="695,4" size="510,24" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 '<widget source="rec_info_text" render="Label" position="695,28" size="510,24" font="Regular;18" foregroundColor="#00aaaaaa" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="list" position="15,56" size="1190,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />' % (rows_h, font_sz, item_h))
-                + '<widget name="hint_left" position="15,607" size="416,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
-                + '<widget name="sq_red" position="439,615" size="14,14" backgroundColor="#00ff5555" zPosition="2" />'
-                + '<widget name="hint_red_txt" position="459,607" size="99,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
-                + '<widget name="sq_yellow" position="566,615" size="14,14" backgroundColor="#00ffdd33" zPosition="2" />'
-                + '<widget name="hint_yellow_txt" position="586,607" size="150,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
-                + '<widget name="sq_blue" position="744,615" size="14,14" backgroundColor="#0055aaff" zPosition="2" />'
-                + '<widget name="hint_blue_txt" position="764,607" size="345,30" font="Regular;16" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="hint_left" position="15,607" size="340,30" font="Regular;14" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_red" position="362,616" size="13,13" backgroundColor="#00ff5555" zPosition="2" />'
+                + '<widget name="hint_red_txt" position="380,607" size="84,30" font="Regular;14" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_green" position="470,616" size="13,13" backgroundColor="#0055ff55" zPosition="2" />'
+                + '<widget name="hint_green_txt" position="488,607" size="126,30" font="Regular;14" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_yellow" position="620,616" size="13,13" backgroundColor="#00ffdd33" zPosition="2" />'
+                + '<widget name="hint_yellow_txt" position="638,607" size="126,30" font="Regular;14" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                + '<widget name="sq_blue" position="770,616" size="13,13" backgroundColor="#0055aaff" zPosition="2" />'
+                + '<widget name="hint_blue_txt" position="788,607" size="320,30" font="Regular;14" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
                 + '<widget source="ver_lbl" render="Label" position="1115,609" size="90,26" font="Regular;15" foregroundColor="#00666666" halign="right" valign="center" noWrap="1" />'
                 + ('<widget name="measure_lbl" position="0,0" size="600,%d" font="Regular;%d" transparent="1" noWrap="1" />' % (item_h, font_sz))
                 + "</screen>"
@@ -4223,11 +4377,13 @@ class CombinedTimersScreen(Screen):
         self["title_text"] = StaticText(title)
         self["path_text"] = StaticText("")
         self["rec_info_text"] = StaticText("")
-        self["hint_left"] = Label("OK/Play = abspielen  |  REC = Aufnahme stoppen  |")
-        self["hint_red_txt"] = Label("= löschen  |")
-        self["hint_yellow_txt"] = Label("/ MENÜ = Boxen  |")
-        self["hint_blue_txt"] = Label("= REC-Ende ändern  |  EXIT = schließen")
+        self["hint_left"] = Label("OK/Play = abspielen | REC = Aufnahme stoppen |")
+        self["hint_red_txt"] = Label("= löschen |")
+        self["hint_green_txt"] = Label("= gleiche suchen |")
+        self["hint_yellow_txt"] = Label("/ MENÜ = Boxen |")
+        self["hint_blue_txt"] = Label("= REC-Ende ändern | EXIT = schließen")
         self["sq_red"] = Label("")
+        self["sq_green"] = Label("")
         self["sq_yellow"] = Label("")
         self["sq_blue"] = Label("")
         self["ver_lbl"] = StaticText("ver.%s" % PLUGIN_VERSION)
@@ -4247,6 +4403,7 @@ class CombinedTimersScreen(Screen):
                 "ok": self.keyOk,
                 "cancel": self.keyCancel,
                 "red": self.keyRed,
+                "green": self.keyGreen,
                 "yellow": self.keySetup,
                 "blue": self.keyBlue,
                 "menu": self.keySetup,
@@ -4294,31 +4451,33 @@ class CombinedTimersScreen(Screen):
         self.onLayoutFinish.append(self._update_selected_path)
 
     def _layout_bottom_legend(self):
-        # Dynamicke zarovnani dolni legendy a ctverecku podle realne sirky fontu v aktivnim skinu
+        # Dynamicke zarovnani dolni legendy a 4 barevnych ctverecku podle realne sirky fontu
         try:
             if self.is_fhd:
                 x = 25
                 y = 922
                 h = 38
-                sq_y = 931
-                sq_sz = 20
-                gap_before_sq = 12
-                gap_after_sq = 8
+                sq_y = 932
+                sq_sz = 18
+                gap_before_sq = 10
+                gap_after_sq = 6
                 max_x = 1668
             else:
                 x = 15
                 y = 607
                 h = 30
-                sq_y = 615
-                sq_sz = 14
-                gap_before_sq = 8
-                gap_after_sq = 6
+                sq_y = 616
+                sq_sz = 13
+                gap_before_sq = 6
+                gap_after_sq = 4
                 max_x = 1110
 
             seq = (
                 ("hint_left", False),
                 ("sq_red", True),
                 ("hint_red_txt", False),
+                ("sq_green", True),
+                ("hint_green_txt", False),
                 ("sq_yellow", True),
                 ("hint_yellow_txt", False),
                 ("sq_blue", True),
@@ -4741,6 +4900,52 @@ class CombinedTimersScreen(Screen):
                 border_color="#00ff5555",
                 text_color="#00ff7777",
             )
+
+    def keyGreen(self):
+        cur = self["list"].getCurrent()
+        if not cur or not isinstance(cur[0], dict):
+            return
+        t_item = cur[0]
+        existing_timers = [
+            payload
+            for rt, payload, _txt in self.rows_spec
+            if rt == "TIMER" and isinstance(payload, dict)
+        ]
+        matches = _find_same_name_epg_events(t_item, existing_timers=existing_timers)
+        if not matches:
+            self._show_dark_notice(
+                "Keine weitere Sendung mit gleichem Namen im EPG gefunden.",
+                timeout=3,
+                border_color="#00ffcc33",
+                text_color="#00ffcc33",
+            )
+            return
+
+        choices = []
+        for ev in matches:
+            try:
+                dt_txt = datetime.fromtimestamp(int(ev["begin"])).strftime("%d.%m %H:%M")
+            except Exception:
+                dt_txt = "??:??"
+            choices.append(("%s  %s" % (dt_txt, ev["name"]), ev))
+
+        sname = str(t_item.get("sname") or "")
+        t_name = str(t_item.get("name") or "")
+        box_title = "Gleiche Sendung im EPG (%s): %s" % (sname, t_name)
+
+        def _on_same_picked(choice):
+            if not choice:
+                return
+            picked_ev = choice[1]
+            if isinstance(picked_ev, dict):
+                self.close(("ADD_SAME_EPG", picked_ev))
+
+        self.session.openWithCallback(
+            _on_same_picked,
+            ChoiceBox,
+            title=box_title,
+            list=choices,
+        )
 
     def keyRec(self):
         cur = self["list"].getCurrent()
@@ -9904,6 +10109,20 @@ def open_combined_timers(session, **kwargs):
                 max_end_ts=max_end_ts,
                 next_timer_info=next_info,
             )
+            return
+
+        if cmd == "ADD_SAME_EPG":
+            if isinstance(selected, dict) and selected.get("sref"):
+                ev_obj = _SimpleEpgEvent(selected)
+                srv_ref = eServiceReference(str(selected["sref"]))
+                open_box_selector(
+                    session,
+                    ev_obj,
+                    srv_ref,
+                    on_changed_callback=sync_timer_cache_async,
+                )
+            else:
+                open_combined_timers(session)
             return
 
         if cmd == "PLAY_REC":
