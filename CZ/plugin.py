@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.32 cz
+# Remote Timer Select - ver.4.33 cz
 import base64
 import calendar
 import ctypes
@@ -62,7 +62,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.32"
+PLUGIN_VERSION = "4.33"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4050,6 +4050,97 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_step=0, measure_fn=None
     )
 
 
+class DarkOverlayNoticeScreen(Screen):
+    # Prekryvne upozorneni na plne cernem podkladu bez zavirani seznamu casovacu pod nim
+    def __init__(self, session, text, timeout=3, border_color="#00666666", text_color="#00ffffff"):
+        Screen.__init__(self, session)
+        self.setTitle("")
+        self._timeout_timer = None
+
+        desktop_w = 1920
+        desktop_h = 1080
+        try:
+            sz = getDesktop(0).size()
+            desktop_w = sz.width()
+            desktop_h = sz.height()
+        except Exception:
+            pass
+
+        is_fhd = desktop_w >= 1920
+        if is_fhd:
+            box_w, box_h = 980, 190
+            pad_x, pad_y = 32, 22
+            font_sz = 30
+            border = 3
+        else:
+            box_w, box_h = 680, 134
+            pad_x, pad_y = 22, 16
+            font_sz = 21
+            border = 2
+
+        pos_x = max(0, (desktop_w - box_w) // 2)
+        pos_y = max(0, (desktop_h - box_h) // 2)
+        inner_w = box_w - (2 * border)
+        inner_h = box_h - (2 * border)
+        lbl_w = max(100, box_w - (2 * pad_x))
+        lbl_h = max(40, box_h - (2 * pad_y))
+
+        self.skin = (
+            '<screen name="DarkOverlayNoticeScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="%s">'
+            '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#00000000" zPosition="1" />'
+            '<widget name="notice_lbl" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="%s" backgroundColor="#00000000" halign="center" valign="center" zPosition="2" />'
+            "</screen>"
+        ) % (
+            pos_x,
+            pos_y,
+            box_w,
+            box_h,
+            border_color,
+            border,
+            border,
+            inner_w,
+            inner_h,
+            pad_x,
+            pad_y,
+            lbl_w,
+            lbl_h,
+            font_sz,
+            text_color,
+        )
+
+        self["notice_lbl"] = Label(str(text or ""))
+        self["actions"] = ActionMap(
+            ["OkCancelActions", "ColorActions"],
+            {
+                "ok": self._close_now,
+                "cancel": self._close_now,
+                "red": self._close_now,
+            },
+            -4,
+        )
+
+        self.onClose.append(self._stop_timer)
+        if timeout and int(timeout) > 0:
+            try:
+                self._timeout_timer = eTimer()
+                self._timeout_timer.callback.append(self._close_now)
+                self._timeout_timer.start(int(timeout) * 1000, True)
+            except Exception:
+                self._timeout_timer = None
+
+    def _stop_timer(self):
+        if self._timeout_timer is not None:
+            try:
+                self._timeout_timer.stop()
+            except Exception:
+                pass
+            self._timeout_timer = None
+
+    def _close_now(self):
+        self._stop_timer()
+        self.close()
+
+
 class CombinedTimersScreen(Screen):
     def __init__(self, session, title, rows_spec):
         Screen.__init__(self, session)
@@ -4501,19 +4592,150 @@ class CombinedTimersScreen(Screen):
             return
         self.keyPlay()
 
+    def _show_dark_notice(self, msg, timeout=2, border_color="#00666666", text_color="#00ffffff"):
+        self.session.open(
+            DarkOverlayNoticeScreen,
+            msg,
+            timeout=timeout,
+            border_color=border_color,
+            text_color=text_color,
+        )
+
+    def _remove_row_in_place(self, t_item, cur_idx):
+        # Odstraneni radku primo v otevrenem seznamu pri zachovani presne pozice kurzoru
+        rem_idx = None
+        if (
+            cur_idx is not None
+            and 0 <= cur_idx < len(self.rows_spec)
+            and self.rows_spec[cur_idx][0] == "TIMER"
+            and self.rows_spec[cur_idx][1] is t_item
+        ):
+            rem_idx = cur_idx
+        else:
+            for i, (rt, payload, _txt) in enumerate(self.rows_spec):
+                if rt == "TIMER" and payload is t_item:
+                    rem_idx = i
+                    break
+        if rem_idx is None:
+            return
+
+        del self.rows_spec[rem_idx]
+        target_idx = rem_idx
+
+        # Aktualizace nebo odstraneni horniho banneru hromadneho mazani
+        now_ts = int(time.time())
+        fin_cnt = sum(
+            1
+            for rt, payload, _txt in self.rows_spec
+            if rt == "TIMER" and _is_finished_or_failed(payload, now_ts)
+        )
+        cleanup_idx = None
+        for i, (rt, payload, _txt) in enumerate(self.rows_spec):
+            if rt == "BANNER" and payload == "CLEANUP_ALL":
+                cleanup_idx = i
+                break
+        if cleanup_idx is not None:
+            if fin_cnt > 0:
+                self.rows_spec[cleanup_idx] = (
+                    "BANNER",
+                    "CLEANUP_ALL",
+                    ">>> SMAZAT VŠECHNY HOTOVÉ A SELHANÉ (%d) <<<" % fin_cnt,
+                )
+            else:
+                del self.rows_spec[cleanup_idx]
+                if cleanup_idx < target_idx:
+                    target_idx = max(0, target_idx - 1)
+
+        if not self.rows_spec:
+            self.rows_spec.append(
+                ("BANNER", "OPEN_SETUP", "Žádné časovače (ŽLUTÉ tlačítko = nastavení boxů)")
+            )
+
+        mc_entries = self._build_entries(blink_step=self._blink_step)
+        self["list"].setList(mc_entries)
+        if mc_entries:
+            target_idx = max(0, min(target_idx, len(mc_entries) - 1))
+            self["list"].moveToIndex(target_idx)
+        self._update_selected_path()
+
     def keyRed(self):
         cur = self["list"].getCurrent()
         if not cur or not isinstance(cur[0], dict):
             return
-        if _is_timer_recording_now(cur[0]):
-            self.session.open(
-                MessageBox,
+        t_item = cur[0]
+        if _is_timer_recording_now(t_item):
+            self._show_dark_notice(
                 "Probíhající záznam nelze smazat. Nejprve záznam zastavte (REC)!",
-                MessageBox.TYPE_INFO,
                 timeout=4,
+                border_color="#00ffcc33",
+                text_color="#00ffcc33",
             )
             return
-        self.close(("DELETE_TIMER", cur[0]))
+
+        cur_idx = self["list"].getSelectedIndex()
+        if t_item.get("is_local"):
+            ok, statetext = _delete_local_timer_raw(self.session, t_item)
+            if ok:
+                _remove_rec_stats_for_timers([t_item])
+                self._remove_row_in_place(t_item, cur_idx)
+                self._show_dark_notice(
+                    "Časovač smazán z %s:\n%s" % (t_item["box_name"], t_item["name"]),
+                    timeout=2,
+                    border_color="#00666666",
+                    text_color="#00ffffff",
+                )
+            else:
+                self._show_dark_notice(
+                    "Chyba při mazání lokálního časovače:\n%s" % statetext,
+                    timeout=5,
+                    border_color="#00ff5555",
+                    text_color="#00ff7777",
+                )
+            return
+
+        box = t_item.get("box")
+        if not box:
+            return
+        try:
+            state_ok, statetext = _delete_single_timer_raw(box, t_item)
+            if state_ok:
+                _remove_rec_stats_for_timers([t_item])
+                sync_timer_cache_async()
+                self._remove_row_in_place(t_item, cur_idx)
+                self._show_dark_notice(
+                    "Časovač smazán z %s:\n%s" % (box["name"], t_item["name"]),
+                    timeout=2,
+                    border_color="#00666666",
+                    text_color="#00ffffff",
+                )
+            else:
+                self._show_dark_notice(
+                    "Box %s odmítl smazat časovač:\n%s" % (box["name"], statetext),
+                    timeout=5,
+                    border_color="#00ff5555",
+                    text_color="#00ff7777",
+                )
+        except urllib.error.HTTPError as e:
+            self._show_dark_notice(
+                "HTTP chyba při mazání na %s: %s" % (box["name"], e.code),
+                timeout=5,
+                border_color="#00ff5555",
+                text_color="#00ff7777",
+            )
+        except urllib.error.URLError as e:
+            self._show_dark_notice(
+                "Nelze se připojit k %s:\n%s" % (box["name"], e.reason),
+                timeout=5,
+                border_color="#00ff5555",
+                text_color="#00ff7777",
+            )
+        except Exception as e:
+            self._show_dark_notice(
+                "Chyba při mazání (%s):\n%s" % (box["name"], str(e)),
+                timeout=5,
+                border_color="#00ff5555",
+                text_color="#00ff7777",
+            )
 
     def keyRec(self):
         cur = self["list"].getCurrent()
@@ -9541,14 +9763,23 @@ def open_combined_timers(session, **kwargs):
             return
 
         if selected == "CLEANUP_ALL":
+            now_cl = int(time.time())
+            cur_finished = [
+                payload
+                for rt, payload, _txt in rows_spec
+                if rt == "TIMER" and _is_finished_or_failed(payload, now_cl)
+            ]
+            if not cur_finished:
+                open_combined_timers(session)
+                return
             confirm_all = (
                 "Hromadně smazat všechny hotové a selhané časovače (%d) ze všech přijímačů?"
-                % len(finished_or_failed)
+                % len(cur_finished)
             )
 
             def on_confirm_all(answer):
                 if answer:
-                    cleanup_all_finished_and_failed(session, finished_or_failed)
+                    cleanup_all_finished_and_failed(session, cur_finished)
                 else:
                     open_combined_timers(session)
 
