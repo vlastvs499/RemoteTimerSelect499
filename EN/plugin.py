@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.41 en
+# Remote Timer Select - ver.4.42 en
 import base64
 import calendar
 import ctypes
@@ -8,6 +8,7 @@ import http.server
 import inspect
 import json
 import os
+import re
 import select
 import shutil
 import socket
@@ -62,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.41"
+PLUGIN_VERSION = "4.42"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4227,9 +4228,192 @@ def _find_same_name_epg_events(timer_item, existing_timers=None):
     return results
 
 
+_ROMAN_NUM_RE = re.compile(
+    r"^(?:X{0,3}(?:IX|IV|V?I{0,3})|XL(?:IX|IV|V?I{0,3}))$"
+)
+_NUMERIC_TOKEN_RE = re.compile(
+    r"^[\(\[\s]*?(?:(?:[Ss]\d+[Ee]\d+)|(?:\d+(?:\s*[/\-]\s*\d+)?))[\.\)\]\s,:;-]*$"
+)
+_ROMAN_WRAP_RE = re.compile(
+    r"^[\(\[\s]*([IVXL]+)[\.\)\]\s,:;-]*$"
+)
+
+
+def _extract_series_signature(title):
+    # Rozdeli nazev poradu na prisne shodny jmenny zaklad, n-tici ciselnych/rimskych oznaceni
+    # a nejdelsi souvisly slovni usek pro vyhledavani v eEPGCache.search
+    raw = str(title or "").strip()
+    if not raw:
+        return "", (), ""
+
+    # Rozdelime zavorky s cisly jako samostatne tokeny (napr. "Porad(3/12)" -> "Porad (3/12)")
+    spaced = re.sub(r"([\(\[])", r" \1", raw)
+    spaced = re.sub(r"([\)\]])", r"\1 ", spaced)
+    tokens = [t for t in spaced.split() if t]
+
+    verbal_tokens = []
+    num_tokens = []
+    cur_chunk = []
+    chunks = []
+
+    for idx, tok in enumerate(tokens):
+        is_num = False
+        norm_num = ""
+
+        # 1. Arabska cisla, zlomky (3/12), zavorky (4), S01E02
+        if _NUMERIC_TOKEN_RE.match(tok):
+            is_num = True
+            norm_num = re.sub(r"[\(\)\[\]\s\.,:;-]+", "", tok).upper()
+        else:
+            # 2. Rimska cisla (pouze velka pismena; jednopismenna I/V/X jen mimo prvni slovo)
+            m_rom = _ROMAN_WRAP_RE.match(tok)
+            if m_rom:
+                rom = m_rom.group(1)
+                if rom and _ROMAN_NUM_RE.match(rom):
+                    if len(rom) >= 2 or idx > 0 or "." in tok or "(" in tok or "[" in tok:
+                        is_num = True
+                        norm_num = rom
+
+        if is_num:
+            num_tokens.append(norm_num)
+            if cur_chunk:
+                chunks.append(" ".join(cur_chunk))
+                cur_chunk = []
+        else:
+            clean_tok = tok.strip("()[]")
+            if clean_tok in ("-", "\u2013", "\u2014", "/", ":", ",", ";", "."):
+                # Oddelovac u odstraneneho cisla neresime jako samostatne slovo
+                if cur_chunk:
+                    chunks.append(" ".join(cur_chunk))
+                    cur_chunk = []
+                continue
+            verbal_tokens.append(clean_tok)
+            cur_chunk.append(clean_tok)
+
+    if cur_chunk:
+        chunks.append(" ".join(cur_chunk))
+
+    # Ocisteni okrajovych oddelovacu ze jmenneho zakladu (napr. "Kriminalka Andel -")
+    base_name = " ".join(verbal_tokens).strip(" -\u2013\u2014/:,;.")
+    base_name = re.sub(r"\s+", " ", base_name).strip()
+
+    # Nejdelsi souvisly slovni usek z puvodniho nazvu pro PARTIAL_TITLE_SEARCH
+    best_chunk = ""
+    for ch in chunks:
+        ch_clean = ch.strip(" -\u2013\u2014/:,;.")
+        if len(ch_clean) > len(best_chunk):
+            best_chunk = ch_clean
+    if not best_chunk:
+        best_chunk = base_name
+
+    return base_name, tuple(num_tokens), best_chunk
+
+
+def _find_other_episodes_epg_events(timer_item, existing_timers=None):
+    # Vyhleda v EPG napric vsemi kanaly porady se stejne znejicim (prisne shodnym) jmennym nazvem,
+    # ktere maji jine ciselne nebo rimske oznaceni (jine dily/rady)
+    if not isinstance(timer_item, dict):
+        return []
+    target_name = str(timer_item.get("name") or "").strip()
+    if not target_name:
+        return []
+
+    target_base, target_nums, search_query = _extract_series_signature(target_name)
+    if not target_base or len(target_base) < 2 or not search_query:
+        return []
+
+    now_ts = int(time.time())
+    raw_events = []
+
+    try:
+        from enigma import eEPGCache
+
+        epgcache = eEPGCache.getInstance()
+        if epgcache is not None:
+            search_type = getattr(eEPGCache, "PARTIAL_TITLE_SEARCH", 1)
+            case_flag = getattr(eEPGCache, "NO_CASE_CHECK", 0)
+            rows = None
+            try:
+                rows = epgcache.search(
+                    ("IBDTSRN", 1000, search_type, search_query, case_flag)
+                )
+            except Exception:
+                rows = None
+            if not rows:
+                try:
+                    rows = epgcache.search(
+                        ("IBDTSR", 1000, search_type, search_query, case_flag)
+                    )
+                except Exception:
+                    rows = None
+            if rows:
+                for row in rows:
+                    if not row or len(row) < 6:
+                        continue
+                    try:
+                        ev_id = int(row[0] or 0)
+                        ev_b = int(row[1] or 0)
+                        ev_d = int(row[2] or 0)
+                    except Exception:
+                        continue
+                    ev_t = str(row[3] or "").strip()
+                    ev_s = str(row[4] or "").strip()
+                    ev_sref = str(row[5] or "").strip()
+                    ev_sname = str(row[6] or "").strip() if len(row) > 6 else ""
+                    if not ev_sref:
+                        continue
+                    if not ev_sname:
+                        try:
+                            ev_sname = _get_service_name_safe(eServiceReference(ev_sref))
+                        except Exception:
+                            ev_sname = ""
+                    raw_events.append((ev_id, ev_b, ev_d, ev_t, ev_s, ev_sref, ev_sname))
+    except Exception:
+        pass
+
+    results = []
+    seen = set()
+    for ev_id, ev_b, ev_d, ev_t, ev_s, ev_sref, ev_sname in raw_events:
+        if not ev_t or ev_t == target_name:
+            continue
+        if ev_b <= 0 or ev_d <= 0 or (ev_b + ev_d) <= now_ts:
+            continue
+        cand_base, cand_nums, _cand_q = _extract_series_signature(ev_t)
+        if cand_base != target_base:
+            continue
+        if cand_nums == target_nums:
+            continue
+        norm_sref = _normalize_sref(ev_sref)
+        dedup_k = (norm_sref, ev_b, ev_d)
+        if dedup_k in seen:
+            continue
+        seen.add(dedup_k)
+        matched_tags, is_rec = _match_timers_for_epg_event(
+            norm_sref, ev_id, ev_b, ev_d, existing_timers
+        )
+        is_running = bool(is_rec or (ev_b <= now_ts < (ev_b + ev_d)))
+        results.append(
+            {
+                "sref": ev_sref,
+                "sname": ev_sname,
+                "eit": ev_id,
+                "begin": ev_b,
+                "duration": ev_d,
+                "name": ev_t,
+                "desc": ev_s,
+                "timer_tags": matched_tags,
+                "is_running": is_running,
+                "is_recording": is_rec,
+            }
+        )
+
+    results.sort(key=lambda x: (x["begin"], x["sname"], x["name"]))
+    return results
+
+
 class SameEpgMatchesScreen(Screen):
     # Prehled nalezenych shodnych poradu v EPG s barevnym zvyraznenim probihajicich a znackou satelitu
-    def __init__(self, session, title, matches):
+    def __init__(self, session, title, matches, show_channel=False):
         Screen.__init__(self, session)
         self.setTitle("EPG matches")
         self.matches = matches or []
@@ -4346,7 +4530,11 @@ class SameEpgMatchesScreen(Screen):
                     size=(col3_w, item_h),
                     font=0,
                     flags=flags,
-                    text=str(ev.get("name") or ""),
+                    text=(
+                        ("%s  |  %s" % (ev.get("sname") or "", ev.get("name") or ""))
+                        if (show_channel and ev.get("sname"))
+                        else str(ev.get("name") or "")
+                    ),
                     color=row_color,
                     color_sel=row_color_sel,
                 ),
@@ -4383,10 +4571,19 @@ class SameEpgMatchesScreen(Screen):
 
 class DarkOverlayNoticeScreen(Screen):
     # Prekryvne upozorneni na plne cernem podkladu bez zavirani seznamu casovacu pod nim
-    def __init__(self, session, text, timeout=3, border_color="#00666666", text_color="#00ffffff"):
+    def __init__(
+        self,
+        session,
+        text,
+        timeout=3,
+        border_color="#00666666",
+        text_color="#00ffffff",
+        green_hint="",
+    ):
         Screen.__init__(self, session)
         self.setTitle("")
         self._timeout_timer = None
+        self._has_green_hint = bool(str(green_hint or "").strip())
 
         desktop_w = 1920
         desktop_h = 1080
@@ -4398,28 +4595,65 @@ class DarkOverlayNoticeScreen(Screen):
             pass
 
         is_fhd = desktop_w >= 1920
+        self.is_fhd = is_fhd
         if is_fhd:
-            box_w, box_h = 980, 190
-            pad_x, pad_y = 32, 22
+            box_w = 980
+            box_h = 238 if self._has_green_hint else 190
+            pad_x, pad_y = 32, 20
             font_sz = 30
+            hint_font_sz = 24
+            hint_h = 36
+            sq_sz = 18
             border = 3
         else:
-            box_w, box_h = 680, 134
-            pad_x, pad_y = 22, 16
+            box_w = 680
+            box_h = 168 if self._has_green_hint else 134
+            pad_x, pad_y = 22, 14
             font_sz = 21
+            hint_font_sz = 17
+            hint_h = 28
+            sq_sz = 13
             border = 2
+
+        self._box_w = box_w
+        self._hint_y = box_h - pad_y - hint_h
+        self._hint_h = hint_h
+        self._sq_sz = sq_sz
+        self._sq_y = self._hint_y + max(0, (hint_h - sq_sz) // 2)
 
         pos_x = max(0, (desktop_w - box_w) // 2)
         pos_y = max(0, (desktop_h - box_h) // 2)
         inner_w = box_w - (2 * border)
         inner_h = box_h - (2 * border)
         lbl_w = max(100, box_w - (2 * pad_x))
-        lbl_h = max(40, box_h - (2 * pad_y))
+        lbl_h = (
+            max(40, self._hint_y - pad_y - 8)
+            if self._has_green_hint
+            else max(40, box_h - (2 * pad_y))
+        )
+
+        green_xml = ""
+        if self._has_green_hint:
+            green_xml = (
+                '<widget name="green_sq" position="%d,%d" size="%d,%d" backgroundColor="#0055ff55" zPosition="3" />'
+                '<widget name="green_lbl" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00cccccc" backgroundColor="#00000000" transparent="1" valign="center" noWrap="1" zPosition="3" />'
+            ) % (
+                pad_x + 260,
+                self._sq_y,
+                sq_sz,
+                sq_sz,
+                pad_x + 260 + sq_sz + 8,
+                self._hint_y,
+                max(120, lbl_w - 280),
+                hint_h,
+                hint_font_sz,
+            )
 
         self.skin = (
             '<screen name="DarkOverlayNoticeScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="%s">'
             '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#00000000" zPosition="1" />'
             '<widget name="notice_lbl" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="%s" backgroundColor="#00000000" halign="center" valign="center" zPosition="2" />'
+            "%s"
             "</screen>"
         ) % (
             pos_x,
@@ -4437,16 +4671,26 @@ class DarkOverlayNoticeScreen(Screen):
             lbl_h,
             font_sz,
             text_color,
+            green_xml,
         )
 
         self["notice_lbl"] = Label(str(text or ""))
+        if self._has_green_hint:
+            self["green_sq"] = Label("")
+            self["green_lbl"] = Label(str(green_hint))
+            self.onLayoutFinish.append(self._center_green_hint)
+
+        act_map = {
+            "ok": self._close_now,
+            "cancel": self._close_now,
+            "red": self._close_now,
+        }
+        if self._has_green_hint:
+            act_map["green"] = self._close_green
+
         self["actions"] = ActionMap(
             ["OkCancelActions", "ColorActions"],
-            {
-                "ok": self._close_now,
-                "cancel": self._close_now,
-                "red": self._close_now,
-            },
+            act_map,
             -4,
         )
 
@@ -4459,6 +4703,26 @@ class DarkOverlayNoticeScreen(Screen):
             except Exception:
                 self._timeout_timer = None
 
+    def _center_green_hint(self):
+        try:
+            sq = self["green_sq"]
+            lbl = self["green_lbl"]
+            if sq is None or sq.instance is None or lbl is None or lbl.instance is None:
+                return
+            lbl.instance.setNoWrap(1)
+            txt_w = int(lbl.instance.calculateSize().width())
+            if txt_w <= 0:
+                return
+            gap = 8 if self.is_fhd else 6
+            total_w = self._sq_sz + gap + txt_w + 4
+            start_x = max(16, (self._box_w - total_w) // 2)
+            sq.instance.move(ePoint(start_x, self._sq_y))
+            sq.instance.resize(eSize(self._sq_sz, self._sq_sz))
+            lbl.instance.move(ePoint(start_x + self._sq_sz + gap, self._hint_y))
+            lbl.instance.resize(eSize(txt_w + 4, self._hint_h))
+        except Exception:
+            pass
+
     def _stop_timer(self):
         if self._timeout_timer is not None:
             try:
@@ -4467,9 +4731,13 @@ class DarkOverlayNoticeScreen(Screen):
                 pass
             self._timeout_timer = None
 
+    def _close_green(self):
+        self._stop_timer()
+        self.close("GREEN")
+
     def _close_now(self):
         self._stop_timer()
-        self.close()
+        self.close(None)
 
 
 class CombinedTimersScreen(Screen):
@@ -5089,11 +5357,46 @@ class CombinedTimersScreen(Screen):
         ]
         matches = _find_same_name_epg_events(t_item, existing_timers=existing_timers)
         if not matches:
-            self._show_dark_notice(
+            def _on_not_found_closed(res=None):
+                if res != "GREEN":
+                    return
+                ep_matches = _find_other_episodes_epg_events(
+                    t_item, existing_timers=existing_timers
+                )
+                if not ep_matches:
+                    self._show_dark_notice(
+                        "No other episodes with the same name were found in EPG.",
+                        timeout=3,
+                        border_color="#00ffcc33",
+                        text_color="#00ffcc33",
+                    )
+                    return
+
+                ep_base, _ep_nums, _ep_q = _extract_series_signature(
+                    t_item.get("name") or ""
+                )
+                ep_title = "Other episodes in EPG: %s" % (ep_base or str(t_item.get("name") or ""))
+
+                def _on_ep_picked(picked_ev):
+                    if isinstance(picked_ev, dict):
+                        self.close(("ADD_SAME_EPG", picked_ev))
+
+                self.session.openWithCallback(
+                    _on_ep_picked,
+                    SameEpgMatchesScreen,
+                    ep_title,
+                    ep_matches,
+                    show_channel=True,
+                )
+
+            self.session.openWithCallback(
+                _on_not_found_closed,
+                DarkOverlayNoticeScreen,
                 "No program with the same name was found in EPG.",
-                timeout=3,
+                timeout=4,
                 border_color="#00ffcc33",
                 text_color="#00ffcc33",
+                green_hint="= find other episodes",
             )
             return
 
@@ -5110,6 +5413,7 @@ class CombinedTimersScreen(Screen):
             SameEpgMatchesScreen,
             box_title,
             matches,
+            show_channel=False,
         )
 
     def keyRec(self):
