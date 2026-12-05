@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.42 de
+# Remote Timer Select - ver.4.43 de
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.42"
+PLUGIN_VERSION = "4.43"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4413,10 +4413,11 @@ def _find_other_episodes_epg_events(timer_item, existing_timers=None):
 
 class SameEpgMatchesScreen(Screen):
     # Prehled nalezenych shodnych poradu v EPG s barevnym zvyraznenim probihajicich a znackou satelitu
-    def __init__(self, session, title, matches, show_channel=False):
+    def __init__(self, session, title, matches, show_channel=False, green_hint=""):
         Screen.__init__(self, session)
         self.setTitle("Treffer im EPG")
         self.matches = matches or []
+        self._has_green_hint = bool(str(green_hint or "").strip())
 
         desktop_w = 1920
         desktop_h = 1080
@@ -4428,6 +4429,7 @@ class SameEpgMatchesScreen(Screen):
             pass
 
         is_fhd = desktop_w >= 1920
+        self.is_fhd = is_fhd
         if is_fhd:
             win_w, win_h = 1440, 780
             pad_x = 25
@@ -4435,6 +4437,7 @@ class SameEpgMatchesScreen(Screen):
             list_y, font_sz, item_h = 74, 32, 48
             rows_h = (630 // item_h) * item_h
             hint_y, hint_h, hint_font = win_h - 52, 36, 24
+            sq_sz = 18
             col1_x, col1_w = 8, 210
             col2_x, col2_w = 228, 260
             col3_x, col3_w = 498, win_w - (2 * pad_x) - 506
@@ -4445,6 +4448,7 @@ class SameEpgMatchesScreen(Screen):
             list_y, font_sz, item_h = 52, 22, 34
             rows_h = (430 // item_h) * item_h
             hint_y, hint_h, hint_font = win_h - 40, 28, 16
+            sq_sz = 13
             col1_x, col1_w = 6, 150
             col2_x, col2_w = 162, 185
             col3_x, col3_w = 354, win_w - (2 * pad_x) - 360
@@ -4452,12 +4456,50 @@ class SameEpgMatchesScreen(Screen):
         pos_x = max(0, (desktop_w - win_w) // 2)
         pos_y = max(0, (desktop_h - win_h) // 2)
         list_w = win_w - (2 * pad_x)
+        self._pad_x = pad_x
+        self._list_w = list_w
+        self._hint_y = hint_y
+        self._hint_h = hint_h
+        self._sq_sz = sq_sz
+        self._sq_y = hint_y + max(0, (hint_h - sq_sz) // 2)
+
+        if self._has_green_hint:
+            hint_xml = (
+                '<widget name="hint_left" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+                '<widget name="green_sq" position="%d,%d" size="%d,%d" backgroundColor="#0055ff55" zPosition="2" />'
+                '<widget name="hint_right" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" transparent="1" valign="center" noWrap="1" />'
+            ) % (
+                pad_x,
+                hint_y,
+                420 if is_fhd else 290,
+                hint_h,
+                hint_font,
+                pad_x + (430 if is_fhd else 296),
+                self._sq_y,
+                sq_sz,
+                sq_sz,
+                pad_x + (456 if is_fhd else 314),
+                hint_y,
+                max(200, list_w - (456 if is_fhd else 314)),
+                hint_h,
+                hint_font,
+            )
+        else:
+            hint_xml = (
+                '<widget source="hint_text" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+            ) % (
+                pad_x,
+                hint_y,
+                list_w,
+                hint_h,
+                hint_font,
+            )
 
         self.skin = (
             '<screen name="SameEpgMatchesScreen" position="%d,%d" size="%d,%d" title="Treffer im EPG">'
             '<widget source="title_text" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" valign="center" noWrap="1" />'
             '<widget name="list" position="%d,%d" size="%d,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />'
-            '<widget source="hint_text" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+            "%s"
             "</screen>"
         ) % (
             pos_x,
@@ -4475,11 +4517,7 @@ class SameEpgMatchesScreen(Screen):
             rows_h,
             font_sz,
             item_h,
-            pad_x,
-            hint_y,
-            list_w,
-            hint_h,
-            hint_font,
+            hint_xml,
         )
 
         flags = RT_HALIGN_LEFT | RT_VALIGN_CENTER
@@ -4542,7 +4580,13 @@ class SameEpgMatchesScreen(Screen):
             mc_entries.append(entry)
 
         self["title_text"] = StaticText(str(title or ""))
-        self["hint_text"] = StaticText("OK = auswählen / Timer setzen  |  EXIT = zurück")
+        if self._has_green_hint:
+            self["hint_left"] = Label("OK = auswählen / Timer setzen  |")
+            self["green_sq"] = Label("")
+            self["hint_right"] = Label("%s  |  EXIT = zurück" % str(green_hint))
+            self.onLayoutFinish.append(self._layout_bottom_hint)
+        else:
+            self["hint_text"] = StaticText("OK = auswählen / Timer setzen  |  EXIT = zurück")
         self["list"] = MenuList(
             mc_entries,
             enableWrapAround=True,
@@ -4551,14 +4595,54 @@ class SameEpgMatchesScreen(Screen):
         self["list"].l.setFont(0, gFont("Regular", font_sz))
         self["list"].l.setItemHeight(item_h)
 
-        self["actions"] = ActionMap(
-            ["OkCancelActions"],
-            {
-                "ok": self.keyOk,
-                "cancel": self.keyCancel,
-            },
-            -2,
-        )
+        act_map = {
+            "ok": self.keyOk,
+            "cancel": self.keyCancel,
+        }
+        act_ctx = ["OkCancelActions"]
+        if self._has_green_hint:
+            act_ctx.append("ColorActions")
+            act_map["green"] = self.keyGreen
+
+        self["actions"] = ActionMap(act_ctx, act_map, -2)
+
+    def _layout_bottom_hint(self):
+        try:
+            hl = self["hint_left"]
+            sq = self["green_sq"]
+            hr = self["hint_right"]
+            if (
+                hl is None
+                or hl.instance is None
+                or sq is None
+                or sq.instance is None
+                or hr is None
+                or hr.instance is None
+            ):
+                return
+            hl.instance.setNoWrap(1)
+            hr.instance.setNoWrap(1)
+            lw = int(hl.instance.calculateSize().width())
+            if lw <= 0:
+                return
+            gap_b = 12 if self.is_fhd else 8
+            gap_a = 8 if self.is_fhd else 6
+            x = self._pad_x
+            hl.instance.move(ePoint(x, self._hint_y))
+            hl.instance.resize(eSize(lw + 4, self._hint_h))
+            x += lw + 4 + gap_b
+            sq.instance.move(ePoint(x, self._sq_y))
+            sq.instance.resize(eSize(self._sq_sz, self._sq_sz))
+            x += self._sq_sz + gap_a
+            rem_w = max(80, self._pad_x + self._list_w - x)
+            hr.instance.move(ePoint(x, self._hint_y))
+            hr.instance.resize(eSize(rem_w, self._hint_h))
+        except Exception:
+            pass
+
+    def keyGreen(self):
+        if self._has_green_hint:
+            self.close("FIND_OTHER_EPISODES")
 
     def keyOk(self):
         cur = self["list"].getCurrent()
@@ -5355,39 +5439,43 @@ class CombinedTimersScreen(Screen):
             for rt, payload, _txt in self.rows_spec
             if rt == "TIMER" and isinstance(payload, dict)
         ]
+
+        def _open_other_episodes():
+            ep_matches = _find_other_episodes_epg_events(
+                t_item, existing_timers=existing_timers
+            )
+            if not ep_matches:
+                self._show_dark_notice(
+                    "Keine weiteren Folgen mit gleichem Namen im EPG gefunden.",
+                    timeout=3,
+                    border_color="#00ffcc33",
+                    text_color="#00ffcc33",
+                )
+                return
+
+            ep_base, _ep_nums, _ep_q = _extract_series_signature(
+                t_item.get("name") or ""
+            )
+            ep_title = "Weitere Folgen im EPG: %s" % (ep_base or str(t_item.get("name") or ""))
+
+            def _on_ep_picked(picked_ev):
+                if isinstance(picked_ev, dict):
+                    self.close(("ADD_SAME_EPG", picked_ev))
+
+            self.session.openWithCallback(
+                _on_ep_picked,
+                SameEpgMatchesScreen,
+                ep_title,
+                ep_matches,
+                show_channel=True,
+                green_hint="",
+            )
+
         matches = _find_same_name_epg_events(t_item, existing_timers=existing_timers)
         if not matches:
             def _on_not_found_closed(res=None):
-                if res != "GREEN":
-                    return
-                ep_matches = _find_other_episodes_epg_events(
-                    t_item, existing_timers=existing_timers
-                )
-                if not ep_matches:
-                    self._show_dark_notice(
-                        "Keine weiteren Folgen mit gleichem Namen im EPG gefunden.",
-                        timeout=3,
-                        border_color="#00ffcc33",
-                        text_color="#00ffcc33",
-                    )
-                    return
-
-                ep_base, _ep_nums, _ep_q = _extract_series_signature(
-                    t_item.get("name") or ""
-                )
-                ep_title = "Weitere Folgen im EPG: %s" % (ep_base or str(t_item.get("name") or ""))
-
-                def _on_ep_picked(picked_ev):
-                    if isinstance(picked_ev, dict):
-                        self.close(("ADD_SAME_EPG", picked_ev))
-
-                self.session.openWithCallback(
-                    _on_ep_picked,
-                    SameEpgMatchesScreen,
-                    ep_title,
-                    ep_matches,
-                    show_channel=True,
-                )
+                if res == "GREEN":
+                    _open_other_episodes()
 
             self.session.openWithCallback(
                 _on_not_found_closed,
@@ -5405,6 +5493,9 @@ class CombinedTimersScreen(Screen):
         box_title = "Treffer im EPG (%s): %s" % (sname, t_name)
 
         def _on_same_picked(picked_ev):
+            if picked_ev == "FIND_OTHER_EPISODES":
+                _open_other_episodes()
+                return
             if isinstance(picked_ev, dict):
                 self.close(("ADD_SAME_EPG", picked_ev))
 
@@ -5414,6 +5505,7 @@ class CombinedTimersScreen(Screen):
             box_title,
             matches,
             show_channel=False,
+            green_hint="= weitere Folgen suchen",
         )
 
     def keyRec(self):
