@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.35 cz
+# Remote Timer Select - ver.4.36 cz
 import base64
 import calendar
 import ctypes
@@ -62,7 +62,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.35"
+PLUGIN_VERSION = "4.36"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -3116,11 +3116,11 @@ class BoxSelectorScreen(Screen):
     def _format_cancel_row_text(self):
         t = self.cancel_timers[self.cancel_idx]
         if len(self.cancel_timers) > 1:
-            return "<<< Zrušit časovač: %s (%s) >>>" % (
+            return "<<< Zrušit záznam: %s (%s) >>>" % (
                 t["box_name"],
                 t["tag"],
             )
-        return ">>> Zrušit časovač: %s (%s) <<<" % (t["box_name"], t["tag"])
+        return ">>> Zrušit záznam: %s (%s) <<<" % (t["box_name"], t["tag"])
 
     def _make_entry(self, left_txt, right_txt, color, payload, alt_badge=None, blink_hide=False):
         flags_l = RT_HALIGN_LEFT | RT_VALIGN_CENTER
