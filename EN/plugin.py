@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.40 en
+# Remote Timer Select - ver.4.41 en
 import base64
 import calendar
 import ctypes
@@ -62,7 +62,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.40"
+PLUGIN_VERSION = "4.41"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4080,12 +4080,17 @@ class _SimpleEpgEvent:
         return self._desc
 
 
-def _is_epg_event_in_timers(ev_sref_norm, ev_id, ev_begin, ev_dur, existing_timers):
+def _match_timers_for_epg_event(ev_sref_norm, ev_id, ev_begin, ev_dur, existing_timers):
+    # Vrati seznam znacek boxu (napr. ["V", "M"]) a priznak, zda u nektereho prave bezi REC
+    tags = []
+    is_rec = False
     if not existing_timers:
-        return False
+        return tags, is_rec
     mid_ts = ev_begin + (ev_dur // 2)
     for t in existing_timers:
         if not isinstance(t, dict):
+            continue
+        if t.get("disabled") == "1":
             continue
         t_sref = _normalize_sref(t.get("sref") or "")
         if not t_sref or t_sref != ev_sref_norm:
@@ -4096,18 +4101,28 @@ def _is_epg_event_in_timers(ev_sref_norm, ev_id, ev_begin, ev_dur, existing_time
             t_eit = int(t.get("eit") or 0)
         except Exception:
             continue
+        matched = False
         if ev_id > 0 and t_eit == ev_id and abs(t_begin - ev_begin) < max(7200, ev_dur + 3600):
-            return True
-        if t_begin > 0 and t_end > t_begin and t_begin <= mid_ts <= t_end:
-            return True
-        if t_begin > 0 and abs(t_begin - ev_begin) < 900:
-            return True
-    return False
+            matched = True
+        elif t_begin > 0 and t_end > t_begin and t_begin <= mid_ts <= t_end:
+            matched = True
+        elif t_begin > 0 and abs(t_begin - ev_begin) < 900:
+            matched = True
+        if matched:
+            tag_val = str(t.get("tag") or "").strip()
+            if not tag_val:
+                bname = str(t.get("box_name") or "").strip()
+                tag_val = bname[:2].upper() if bname else "?"
+            if tag_val not in tags:
+                tags.append(tag_val)
+            if _is_timer_recording_now(t):
+                is_rec = True
+    return tags, is_rec
 
 
 def _find_same_name_epg_events(timer_item, existing_timers=None):
-    # Vyhleda v EPG stejne stanice vsechny budouci porady se zcela shodnym nazvem,
-    # ktere jeste nejsou v seznamu casovacu
+    # Vyhleda v EPG stejne stanice vsechny probihajici i budouci porady se zcela shodnym nazvem
+    # vcetne jiz zadanych casovacu (s oznacenim satelitu a stavu Probiha)
     if not isinstance(timer_item, dict):
         return []
     target_name = str(timer_item.get("name") or "").strip()
@@ -4121,6 +4136,8 @@ def _find_same_name_epg_events(timer_item, existing_timers=None):
         sref_candidates.append(norm_sref)
 
     now_ts = int(time.time())
+    # Hledame od now-4h, aby byl spolehlive zachycen i prave probihajici delsi porad
+    search_start = max(0, now_ts - 14400)
     raw_events = []
 
     # 1. Lokalni eEPGCache (rychle, pokryva cele dostupne EPG az 15 dni dopredu)
@@ -4132,7 +4149,7 @@ def _find_same_name_epg_events(timer_item, existing_timers=None):
             for cand_sref in sref_candidates:
                 try:
                     rows = epgcache.lookupEvent(
-                        ["IBDTS", (cand_sref, 0, now_ts, 21600)]
+                        ["IBDTS", (cand_sref, 0, search_start, 21840)]
                     )
                     if rows:
                         for row in rows:
@@ -4187,8 +4204,10 @@ def _find_same_name_epg_events(timer_item, existing_timers=None):
         if dedup_k in seen:
             continue
         seen.add(dedup_k)
-        if _is_epg_event_in_timers(norm_sref, ev_id, ev_b, ev_d, existing_timers):
-            continue
+        matched_tags, is_rec = _match_timers_for_epg_event(
+            norm_sref, ev_id, ev_b, ev_d, existing_timers
+        )
+        is_running = bool(is_rec or (ev_b <= now_ts < (ev_b + ev_d)))
         results.append(
             {
                 "sref": raw_sref,
@@ -4198,11 +4217,168 @@ def _find_same_name_epg_events(timer_item, existing_timers=None):
                 "duration": ev_d,
                 "name": ev_t,
                 "desc": ev_s,
+                "timer_tags": matched_tags,
+                "is_running": is_running,
+                "is_recording": is_rec,
             }
         )
 
     results.sort(key=lambda x: x["begin"])
     return results
+
+
+class SameEpgMatchesScreen(Screen):
+    # Prehled nalezenych shodnych poradu v EPG s barevnym zvyraznenim probihajicich a znackou satelitu
+    def __init__(self, session, title, matches):
+        Screen.__init__(self, session)
+        self.setTitle("EPG matches")
+        self.matches = matches or []
+
+        desktop_w = 1920
+        desktop_h = 1080
+        try:
+            sz = getDesktop(0).size()
+            desktop_w = sz.width()
+            desktop_h = sz.height()
+        except Exception:
+            pass
+
+        is_fhd = desktop_w >= 1920
+        if is_fhd:
+            win_w, win_h = 1440, 780
+            pad_x = 25
+            title_y, title_h, title_font = 16, 46, 32
+            list_y, font_sz, item_h = 74, 32, 48
+            rows_h = (630 // item_h) * item_h
+            hint_y, hint_h, hint_font = win_h - 52, 36, 24
+            col1_x, col1_w = 8, 210
+            col2_x, col2_w = 228, 260
+            col3_x, col3_w = 498, win_w - (2 * pad_x) - 506
+        else:
+            win_w, win_h = 980, 540
+            pad_x = 15
+            title_y, title_h, title_font = 10, 34, 22
+            list_y, font_sz, item_h = 52, 22, 34
+            rows_h = (430 // item_h) * item_h
+            hint_y, hint_h, hint_font = win_h - 40, 28, 16
+            col1_x, col1_w = 6, 150
+            col2_x, col2_w = 162, 185
+            col3_x, col3_w = 354, win_w - (2 * pad_x) - 360
+
+        pos_x = max(0, (desktop_w - win_w) // 2)
+        pos_y = max(0, (desktop_h - win_h) // 2)
+        list_w = win_w - (2 * pad_x)
+
+        self.skin = (
+            '<screen name="SameEpgMatchesScreen" position="%d,%d" size="%d,%d" title="EPG matches">'
+            '<widget source="title_text" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" valign="center" noWrap="1" />'
+            '<widget name="list" position="%d,%d" size="%d,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />'
+            '<widget source="hint_text" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+            "</screen>"
+        ) % (
+            pos_x,
+            pos_y,
+            win_w,
+            win_h,
+            pad_x,
+            title_y,
+            list_w,
+            title_h,
+            title_font,
+            pad_x,
+            list_y,
+            list_w,
+            rows_h,
+            font_sz,
+            item_h,
+            pad_x,
+            hint_y,
+            list_w,
+            hint_h,
+            hint_font,
+        )
+
+        flags = RT_HALIGN_LEFT | RT_VALIGN_CENTER
+        mc_entries = []
+        for ev in self.matches:
+            try:
+                dt_txt = datetime.fromtimestamp(int(ev["begin"])).strftime("%d.%m %H:%M")
+            except Exception:
+                dt_txt = "??:??"
+            tags = ev.get("timer_tags") or []
+            tag_part = ("[%s]" % ", ".join(tags)) if tags else ""
+            is_running = bool(ev.get("is_running"))
+            if is_running:
+                status_txt = ("%s Running" % tag_part).strip()
+                row_color = 0x00FF5555
+                row_color_sel = 0x00FF6666
+            elif tag_part:
+                status_txt = tag_part
+                row_color = 0x00FFDD33
+                row_color_sel = 0x00FFEE55
+            else:
+                status_txt = ""
+                row_color = None
+                row_color_sel = None
+
+            entry = [
+                ev,
+                MultiContentEntryText(
+                    pos=(col1_x, 0),
+                    size=(col1_w, item_h),
+                    font=0,
+                    flags=flags,
+                    text=dt_txt,
+                    color=row_color,
+                    color_sel=row_color_sel,
+                ),
+                MultiContentEntryText(
+                    pos=(col2_x, 0),
+                    size=(col2_w, item_h),
+                    font=0,
+                    flags=flags,
+                    text=status_txt,
+                    color=row_color,
+                    color_sel=row_color_sel,
+                ),
+                MultiContentEntryText(
+                    pos=(col3_x, 0),
+                    size=(col3_w, item_h),
+                    font=0,
+                    flags=flags,
+                    text=str(ev.get("name") or ""),
+                    color=row_color,
+                    color_sel=row_color_sel,
+                ),
+            ]
+            mc_entries.append(entry)
+
+        self["title_text"] = StaticText(str(title or ""))
+        self["hint_text"] = StaticText("OK = select / schedule timer  |  EXIT = back")
+        self["list"] = MenuList(
+            mc_entries,
+            enableWrapAround=True,
+            content=eListboxPythonMultiContent,
+        )
+        self["list"].l.setFont(0, gFont("Regular", font_sz))
+        self["list"].l.setItemHeight(item_h)
+
+        self["actions"] = ActionMap(
+            ["OkCancelActions"],
+            {
+                "ok": self.keyOk,
+                "cancel": self.keyCancel,
+            },
+            -2,
+        )
+
+    def keyOk(self):
+        cur = self["list"].getCurrent()
+        if cur and isinstance(cur[0], dict):
+            self.close(cur[0])
+
+    def keyCancel(self):
+        self.close(None)
 
 
 class DarkOverlayNoticeScreen(Screen):
@@ -4379,7 +4555,7 @@ class CombinedTimersScreen(Screen):
         self["rec_info_text"] = StaticText("")
         self["hint_left"] = Label("OK/Play = play | REC = stop recording |")
         self["hint_red_txt"] = Label("= delete |")
-        self["hint_green_txt"] = Label("= find same |")
+        self["hint_green_txt"] = Label("= find match |")
         self["hint_yellow_txt"] = Label("/ MENU = boxes |")
         self["hint_blue_txt"] = Label("= Change REC end | EXIT = close")
         self["sq_red"] = Label("")
@@ -4914,37 +5090,26 @@ class CombinedTimersScreen(Screen):
         matches = _find_same_name_epg_events(t_item, existing_timers=existing_timers)
         if not matches:
             self._show_dark_notice(
-                "No other program with the same name was found in EPG.",
+                "No program with the same name was found in EPG.",
                 timeout=3,
                 border_color="#00ffcc33",
                 text_color="#00ffcc33",
             )
             return
 
-        choices = []
-        for ev in matches:
-            try:
-                dt_txt = datetime.fromtimestamp(int(ev["begin"])).strftime("%d.%m %H:%M")
-            except Exception:
-                dt_txt = "??:??"
-            choices.append(("%s  %s" % (dt_txt, ev["name"]), ev))
-
         sname = str(t_item.get("sname") or "")
         t_name = str(t_item.get("name") or "")
-        box_title = "Same program in EPG (%s): %s" % (sname, t_name)
+        box_title = "EPG matches (%s): %s" % (sname, t_name)
 
-        def _on_same_picked(choice):
-            if not choice:
-                return
-            picked_ev = choice[1]
+        def _on_same_picked(picked_ev):
             if isinstance(picked_ev, dict):
                 self.close(("ADD_SAME_EPG", picked_ev))
 
         self.session.openWithCallback(
             _on_same_picked,
-            ChoiceBox,
-            title=box_title,
-            list=choices,
+            SameEpgMatchesScreen,
+            box_title,
+            matches,
         )
 
     def keyRec(self):
