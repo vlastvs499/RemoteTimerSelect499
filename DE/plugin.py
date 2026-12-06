@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.54 de
+# Remote Timer Select - ver.4.55 de
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.54"
+PLUGIN_VERSION = "4.55"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4111,11 +4111,11 @@ class RemoteStreamPlayerScreen(Screen):
                     self._retry_check_timer = None
 
         if with_delay:
-            # Pauza 350 ms, aby vzdaleny streamproxy stihl uvolnit tuner po predchozim kanalu
+            # Pauza 800 ms, aby vzdaleny streamproxy stihl uvolnit tuner po predchozim kanalu
             try:
                 self._play_delay_timer = eTimer()
                 self._play_delay_timer.callback.append(_do_play)
-                self._play_delay_timer.start(350, True)
+                self._play_delay_timer.start(800, True)
             except Exception:
                 self._play_delay_timer = None
                 _do_play()
@@ -4142,7 +4142,7 @@ class RemoteStreamPlayerScreen(Screen):
         self._stream_retry_count = 0
         self._play_current_stream(
             with_delay=False,
-            allow_retry=(not self.is_recording and not self.is_file_stream),
+            allow_retry=False,
         )
         if self.is_recording:
             try:
@@ -4370,7 +4370,7 @@ class RemoteStreamPlayerScreen(Screen):
             except Exception:
                 pass
             self._stream_retry_count = 0
-            self._play_current_stream(with_delay=True, allow_retry=True)
+            self._play_current_stream(with_delay=True, allow_retry=False)
             self._show_bar()
 
         sw_timer.callback.append(_check_sw)
