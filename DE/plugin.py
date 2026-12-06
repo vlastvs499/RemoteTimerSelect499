@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.48 de
+# Remote Timer Select - ver.4.49 de
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.48"
+PLUGIN_VERSION = "4.49"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -5757,10 +5757,42 @@ class CombinedTimersScreen(Screen):
         cur_ip = str(cur_box.get("ip") or "")
         cur_port = int(cur_box.get("port") or 80)
 
+        orig_begin = int(t_item.get("begin") or 0)
+        orig_end = int(t_item.get("end") or 0)
+        now_ts = int(time.time())
+        all_known_timers = [
+            payload
+            for rt, payload, _txt in self.rows_spec
+            if rt == "TIMER" and isinstance(payload, dict)
+        ]
+
+        def _box_has_overlap(box_obj):
+            if orig_begin <= 0 or orig_end <= orig_begin:
+                return False
+            if box_obj is None:
+                box_timers = [x for x in all_known_timers if x.get("is_local")]
+            else:
+                b_ip = str(box_obj.get("ip") or "")
+                b_port = int(box_obj.get("port") or 80)
+                box_timers = [
+                    x
+                    for x in all_known_timers
+                    if not x.get("is_local")
+                    and str((x.get("box") or {}).get("ip") or "") == b_ip
+                    and int((x.get("box") or {}).get("port") or 80) == b_port
+                ]
+            return _has_overlapping_timer(box_timers, orig_begin, orig_end, now_ts=now_ts)
+
         l_tag = get_local_tag()
+        if cur_is_local:
+            local_suffix = " (aktuell)"
+        elif _box_has_overlap(None):
+            local_suffix = " - Achtung, Timer-Überschneidung!"
+        else:
+            local_suffix = ""
         choices = [
             (
-                "[%s] Dieser Receiver%s" % (l_tag, " (aktuell)" if cur_is_local else ""),
+                "[%s] Dieser Receiver%s" % (l_tag, local_suffix),
                 None,
             )
         ]
@@ -5771,9 +5803,15 @@ class CombinedTimersScreen(Screen):
                 and str(b.get("ip") or "") == cur_ip
                 and int(b.get("port") or 80) == cur_port
             )
+            if is_same:
+                b_suffix = " (aktuell)"
+            elif _box_has_overlap(b):
+                b_suffix = " - Achtung, Timer-Überschneidung!"
+            else:
+                b_suffix = ""
             choices.append(
                 (
-                    "[%s] %s%s" % (b_tag, b["name"], " (aktuell)" if is_same else ""),
+                    "[%s] %s%s" % (b_tag, b["name"], b_suffix),
                     b,
                 )
             )
