@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.51 de
+# Remote Timer Select - ver.4.52 de
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.51"
+PLUGIN_VERSION = "4.52"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -1395,6 +1395,54 @@ class _ReuseThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPSer
     daemon_threads = True
 
 
+def _lookup_local_epg_now(sref_str, now_ts=None):
+    # Rychle vyhledani aktualniho poradu a jeho casu z lokalniho eEPGCache
+    raw_sref = str(sref_str or "").strip()
+    if not raw_sref:
+        return "", 0, 0
+    if now_ts is None:
+        now_ts = int(time.time())
+    cands = [raw_sref]
+    norm_sref = _normalize_sref(raw_sref)
+    if norm_sref and norm_sref not in cands:
+        cands.append(norm_sref)
+    try:
+        from enigma import eEPGCache
+
+        epg = eEPGCache.getInstance()
+        if epg is not None:
+            for cand in cands:
+                try:
+                    ev = epg.lookupEventTime(eServiceReference(cand), now_ts)
+                    if ev is not None:
+                        ename = str(ev.getEventName() or "").strip()
+                        eb = int(ev.getBeginTime() or 0)
+                        ed = int(ev.getDuration() or 0)
+                        if ename or (eb > 0 and ed > 0):
+                            return ename, eb, ed
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return "", 0, 0
+
+
+def _format_hhmm_range(begin_ts, end_ts):
+    try:
+        b = int(begin_ts or 0)
+        e = int(end_ts or 0)
+        if b > 0 and e > b:
+            if (e - b) >= 82800:
+                return "%s - ∞" % datetime.fromtimestamp(b).strftime("%H:%M")
+            return "%s - %s" % (
+                datetime.fromtimestamp(b).strftime("%H:%M"),
+                datetime.fromtimestamp(e).strftime("%H:%M"),
+            )
+    except Exception:
+        pass
+    return ""
+
+
 def _get_local_active_bouquet_payload():
     # Vrati prave aktivni bouquet tohoto prijimace (jen jeden seznam) vcetne aktualniho EPG
     bouquet_ref_str = ""
@@ -1446,18 +1494,26 @@ def _get_local_active_bouquet_payload():
             if s_str.startswith("1:64:") or s_str.startswith("1:7:"):
                 continue
             ename_s = ""
+            eb_s = 0
+            ed_s = 0
             if epg is not None:
                 try:
                     ev = epg.lookupEventTime(eServiceReference(s_str), now_ts)
                     if ev is not None:
                         ename_s = str(ev.getEventName() or "").strip()
+                        eb_s = int(ev.getBeginTime() or 0)
+                        ed_s = int(ev.getDuration() or 0)
                 except Exception:
                     ename_s = ""
+                    eb_s = 0
+                    ed_s = 0
             items.append(
                 {
                     "sref": s_str,
                     "name": str(sname_s or "").strip() or s_str,
                     "ename": ename_s,
+                    "ebegin": eb_s,
+                    "edur": ed_s,
                 }
             )
     except Exception:
@@ -3566,6 +3622,9 @@ class RemoteStreamPlayerScreen(Screen):
         is_recording=False,
         stream_box=None,
         guard_recording=False,
+        epg_begin=0,
+        epg_end=0,
+        title_prefix="",
     ):
         Screen.__init__(self, session)
         self.setTitle("")
@@ -3588,6 +3647,9 @@ class RemoteStreamPlayerScreen(Screen):
         self._rec_guard_timer = None
         self._rec_guard_ticks = 0
         self._rec_guard_triggered = False
+        self._epg_begin = int(epg_begin or 0)
+        self._epg_end = int(epg_end or 0)
+        self._title_prefix = str(title_prefix or '').strip()
 
         desktop_w = 1920
         desktop_h = 1080
@@ -3602,13 +3664,13 @@ class RemoteStreamPlayerScreen(Screen):
         if is_fhd:
             bar_x, bar_y, bar_w, bar_h = 120, max(20, desktop_h - 170), max(600, desktop_w - 240), 120
             pad_x = 30
-            time_w = 500 if self.is_recording else 0
+            time_w = 500 if self.is_recording else 250
             title_y, title_h, title_font = bar_y + 12, 48, 34
             hint_y, hint_h, hint_font = bar_y + 68, 38, 24 if self.is_recording else 26
         else:
             bar_x, bar_y, bar_w, bar_h = 70, max(20, desktop_h - 125), max(400, desktop_w - 140), 92
             pad_x = 20
-            time_w = 360 if self.is_recording else 0
+            time_w = 360 if self.is_recording else 185
             title_y, title_h, title_font = bar_y + 10, 36, 24
             hint_y, hint_h, hint_font = bar_y + 50, 30, 17 if self.is_recording else 18
 
@@ -3618,8 +3680,6 @@ class RemoteStreamPlayerScreen(Screen):
         time_widget_xml = (
             '<widget name="stream_time" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffffff" backgroundColor="#18000000" transparent="1" halign="right" valign="center" noWrap="1" zPosition="2" />'
             % (time_x, title_y, time_w, title_h, title_font)
-            if self.is_recording
-            else ""
         )
 
         self.skin = (
@@ -3651,8 +3711,8 @@ class RemoteStreamPlayerScreen(Screen):
 
         self["bar_bg"] = Label("")
         self["stream_title"] = Label(self.title_txt)
+        self["stream_time"] = Label("")
         if self.is_recording:
-            self["stream_time"] = Label("")
             self["stream_hint"] = Label("OK / INFO = Leiste  |  PLAY/PAUSE  |  LINKS/RECHTS = ±15s  |  1/3 4/6 7/9 = Sprung  |  EXIT / STOP = zurück")
         else:
             self["stream_hint"] = Label("OK / INFO = Leiste   |   EXIT / STOP = zurück zum TV")
@@ -3703,11 +3763,7 @@ class RemoteStreamPlayerScreen(Screen):
         self.onClose.append(self._restore_old_service)
 
     def _bar_widgets(self):
-        return (
-            ("bar_bg", "stream_title", "stream_time", "stream_hint")
-            if self.is_recording
-            else ("bar_bg", "stream_title", "stream_hint")
-        )
+        return ("bar_bg", "stream_title", "stream_time", "stream_hint")
 
     def _stop_hide_timer(self):
         if self._hide_timer is not None:
@@ -3807,9 +3863,31 @@ class RemoteStreamPlayerScreen(Screen):
         except Exception:
             pass
 
+    def _update_live_epg_info(self):
+        if self.is_recording:
+            return
+        ev_name, ev_b, ev_d = _lookup_local_epg_now(self.target_sref)
+        ev_e = (ev_b + ev_d) if (ev_b > 0 and ev_d > 0) else 0
+        if ev_b > 0 and ev_e > ev_b:
+            time_txt = _format_hhmm_range(ev_b, ev_e)
+        elif self._epg_begin > 0 and self._epg_end > self._epg_begin:
+            time_txt = _format_hhmm_range(self._epg_begin, self._epg_end)
+        else:
+            time_txt = ""
+        try:
+            self["stream_time"].setText(time_txt)
+        except Exception:
+            pass
+        if ev_name and self._title_prefix:
+            try:
+                self["stream_title"].setText("%s - %s" % (self._title_prefix, ev_name))
+            except Exception:
+                pass
+
     def _show_bar(self):
         self._bar_visible = True
         self._update_play_time()
+        self._update_live_epg_info()
         for wname in self._bar_widgets():
             try:
                 self[wname].show()
@@ -3935,6 +4013,8 @@ class RemoteStreamPlayerScreen(Screen):
             except Exception:
                 self._pos_timer = None
             self._update_play_time()
+        else:
+            self._update_live_epg_info()
         if self.guard_recording:
             try:
                 self._rec_guard_timer = eTimer()
@@ -9663,10 +9743,23 @@ def _fetch_remote_active_bouquet(box, timeout=4.0):
             raw = resp.read(524288)
         data = json.loads(raw.decode("utf-8", errors="ignore"))
         if isinstance(data, dict) and data.get("items"):
+            rem_items = list(data.get("items") or [])
+            now_epg = int(time.time())
+            for it in rem_items:
+                if not isinstance(it, dict):
+                    continue
+                if not it.get("ename") or not int(it.get("ebegin") or 0) or not int(it.get("edur") or 0):
+                    le_n, le_b, le_d = _lookup_local_epg_now(it.get("sref") or "", now_ts=now_epg)
+                    if not it.get("ename") and le_n:
+                        it["ename"] = le_n
+                    if not int(it.get("ebegin") or 0) and le_b:
+                        it["ebegin"] = le_b
+                    if not int(it.get("edur") or 0) and le_d:
+                        it["edur"] = le_d
             return (
                 str(data.get("bouquet_name") or "").strip() or "Aktive Liste",
                 str(data.get("current_sref") or "").strip(),
-                list(data.get("items") or []),
+                rem_items,
             )
     except Exception:
         pass
@@ -9714,7 +9807,16 @@ def _fetch_remote_active_bouquet(box, timeout=4.0):
             s_name = _xml_text(sv, "e2servicename", "").strip()
             if not s_ref or s_ref.startswith("1:64:") or s_ref.startswith("1:7:"):
                 continue
-            items.append({"sref": s_ref, "name": s_name or s_ref, "ename": ""})
+            le_n, le_b, le_d = _lookup_local_epg_now(s_ref)
+            items.append(
+                {
+                    "sref": s_ref,
+                    "name": s_name or s_ref,
+                    "ename": le_n,
+                    "ebegin": le_b,
+                    "edur": le_d,
+                }
+            )
         return first_bq_name, cur_sref, items
     except Exception:
         return "Aktive Liste", cur_sref, []
@@ -9745,8 +9847,9 @@ class RemoteBouquetScreen(Screen):
             list_y, font_sz, item_h = 74, 32, 48
             rows_h = (630 // item_h) * item_h
             hint_y, hint_h, hint_font = win_h - 52, 36, 24
-            col1_x, col1_w = 8, 420
-            col2_x, col2_w = 438, win_w - (2 * pad_x) - 446
+            col1_x, col1_w = 8, 355
+            col2_x, col2_w = 373, 195
+            col3_x, col3_w = 578, win_w - (2 * pad_x) - 586
         else:
             win_w, win_h = 980, 540
             pad_x = 15
@@ -9754,8 +9857,9 @@ class RemoteBouquetScreen(Screen):
             list_y, font_sz, item_h = 52, 22, 34
             rows_h = (430 // item_h) * item_h
             hint_y, hint_h, hint_font = win_h - 40, 28, 16
-            col1_x, col1_w = 6, 290
-            col2_x, col2_w = 304, win_w - (2 * pad_x) - 310
+            col1_x, col1_w = 6, 245
+            col2_x, col2_w = 257, 138
+            col3_x, col3_w = 402, win_w - (2 * pad_x) - 408
 
         pos_x = max(0, (desktop_w - win_w) // 2)
         pos_y = max(0, (desktop_h - win_h) // 2)
@@ -9802,6 +9906,9 @@ class RemoteBouquetScreen(Screen):
             else:
                 row_col = None
                 row_col_sel = None
+            eb = int(ch.get("ebegin") or 0)
+            ed = int(ch.get("edur") or 0)
+            t_rng = _format_hhmm_range(eb, eb + ed) if (eb > 0 and ed > 0) else ""
             mc_entries.append(
                 [
                     ch,
@@ -9819,9 +9926,18 @@ class RemoteBouquetScreen(Screen):
                         size=(col2_w, item_h),
                         font=0,
                         flags=flags,
+                        text=t_rng,
+                        color=row_col if is_cur else 0x0088CCFF,
+                        color_sel=row_col_sel if is_cur else 0x00AADDFF,
+                    ),
+                    MultiContentEntryText(
+                        pos=(col3_x, 0),
+                        size=(col3_w, item_h),
+                        font=0,
+                        flags=flags,
                         text=str(ch.get("ename") or ""),
-                        color=row_col if is_cur else 0x00AAAAAA,
-                        color_sel=row_col_sel if is_cur else 0x00DDDDDD,
+                        color=row_col if is_cur else 0x00CCCCCC,
+                        color_sel=row_col_sel if is_cur else 0x00FFFFFF,
                     ),
                 ]
             )
@@ -9870,12 +9986,21 @@ def open_remote_stream_or_bouquet(session, box, spec=None):
         or (rec_info[0] != 0)
     )
     if is_rec_now:
-        rec_spec = spec if (isinstance(spec, dict) and spec.get("mode") == "REC") else {
-            "mode": "REC",
-            "sname": rec_info[1],
-            "ename": rec_info[2],
-            "raw_sref": rec_info[4],
-        }
+        if isinstance(spec, dict) and spec.get("mode") == "REC":
+            rec_spec = dict(spec)
+            if not rec_spec.get("ebegin") and rec_info[3]:
+                rec_spec["ebegin"] = int(rec_info[3] or 0)
+            if not rec_spec.get("eend") and rec_info[0] and rec_info[0] > 0:
+                rec_spec["eend"] = int(rec_info[0] or 0)
+        else:
+            rec_spec = {
+                "mode": "REC",
+                "sname": rec_info[1],
+                "ename": rec_info[2],
+                "raw_sref": rec_info[4],
+                "ebegin": int(rec_info[3] or 0),
+                "eend": int(rec_info[0] or 0) if (rec_info[0] and rec_info[0] > 0) else 0,
+            }
 
         def _after_rec_notice(_res=None):
             start_remote_box_stream(session, box, spec=rec_spec, guard_recording=False)
@@ -9883,8 +10008,8 @@ def open_remote_stream_or_bouquet(session, box, spec=None):
         session.openWithCallback(
             _after_rec_notice,
             DarkOverlayNoticeScreen,
-            "Liste wird nicht angezeigt - Box nimmt auf!",
-            timeout=2,
+            "Kanalliste wird nicht angezeigt - Box nimmt auf!\nStarte Stream des aufgenommenen Senders...",
+            timeout=4,
             border_color="#00ffcc33",
             text_color="#00ffcc33",
         )
@@ -9908,11 +10033,15 @@ def open_remote_stream_or_bouquet(session, box, spec=None):
         def _on_chan_picked(ch):
             if not isinstance(ch, dict) or not ch.get("sref"):
                 return
+            eb = int(ch.get("ebegin") or 0)
+            ed = int(ch.get("edur") or 0)
             ch_spec = {
                 "mode": "CHAN",
                 "raw_sref": str(ch["sref"]),
                 "sname": str(ch.get("name") or ""),
                 "ename": str(ch.get("ename") or ""),
+                "ebegin": eb,
+                "eend": (eb + ed) if (eb > 0 and ed > 0) else 0,
             }
             start_remote_box_stream(session, box, spec=ch_spec, guard_recording=True)
 
@@ -9981,6 +10110,9 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False):
         "url": "",
         "sref": "",
         "title": "",
+        "title_prefix": "",
+        "epg_begin": 0,
+        "epg_end": 0,
         "is_file": False,
         "msg": "",
         "is_info": False,
@@ -10006,6 +10138,9 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False):
                 is_file_stream=state["is_file"],
                 stream_box=box,
                 guard_recording=bool(guard_recording),
+                epg_begin=state["epg_begin"],
+                epg_end=state["epg_end"],
+                title_prefix=state["title_prefix"],
             )
         else:
             mtype = MessageBox.TYPE_INFO if state["is_info"] else MessageBox.TYPE_ERROR
@@ -10035,9 +10170,22 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False):
             if isinstance(spec, dict) and spec.get("mode") == "CHAN" and spec.get("raw_sref"):
                 ch_sref = str(spec["raw_sref"]).strip()
                 stream_url = _resolve_remote_stream_url(box, ch_sref, timeout=5)
-                detail = _format_station_event(spec.get("sname", ""), spec.get("ename", ""))
+                ch_sname = str(spec.get("sname") or "").strip()
+                ch_ename = str(spec.get("ename") or "").strip()
+                ch_eb = int(spec.get("ebegin") or 0)
+                ch_ee = int(spec.get("eend") or 0)
+                if not ch_ename or not ch_eb or not ch_ee:
+                    le_n, le_b, le_d = _lookup_local_epg_now(ch_sref)
+                    if not ch_ename and le_n:
+                        ch_ename = le_n
+                    if (not ch_eb or not ch_ee) and le_b > 0 and le_d > 0:
+                        ch_eb, ch_ee = le_b, le_b + le_d
+                detail = _format_station_event(ch_sname, ch_ename)
                 state["url"] = stream_url
                 state["sref"] = ch_sref
+                state["title_prefix"] = ("STREAM [%s]: %s" % (tag, ch_sname)) if ch_sname else ("STREAM [%s]" % tag)
+                state["epg_begin"] = ch_eb
+                state["epg_end"] = ch_ee
                 state["title"] = (
                     "STREAM [%s]: %s" % (tag, detail)
                     if detail
@@ -10051,9 +10199,21 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False):
             if isinstance(spec, dict) and spec.get("mode") == "REC" and spec.get("raw_sref"):
                 rec_sref = str(spec["raw_sref"]).strip()
                 stream_url = _resolve_remote_stream_url(box, rec_sref, timeout=5)
-                detail = _format_station_event(spec.get("sname", ""), spec.get("ename", ""))
+                rec_sname = str(spec.get("sname") or "").strip()
+                rec_ename = str(spec.get("ename") or "").strip()
+                rec_eb = int(spec.get("ebegin") or 0)
+                rec_ee = int(spec.get("eend") or 0)
+                le_n, le_b, le_d = _lookup_local_epg_now(rec_sref)
+                if not rec_ename and le_n:
+                    rec_ename = le_n
+                if le_b > 0 and le_d > 0:
+                    rec_eb, rec_ee = le_b, le_b + le_d
+                detail = _format_station_event(rec_sname, rec_ename)
                 state["url"] = stream_url
                 state["sref"] = rec_sref
+                state["title_prefix"] = ("STREAM [%s] REC: %s" % (tag, rec_sname)) if rec_sname else ("STREAM [%s] REC" % tag)
+                state["epg_begin"] = rec_eb
+                state["epg_end"] = rec_ee
                 state["title"] = (
                     "STREAM [%s] REC: %s" % (tag, detail)
                     if detail
