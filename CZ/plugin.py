@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.44 cz
+# Remote Timer Select - ver.4.45 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.44"
+PLUGIN_VERSION = "4.45"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -1481,6 +1481,27 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, payload)
             return
 
+        if parsed.path == "/rt499_version":
+            sender_ip = self.client_address[0] if self.client_address else ""
+            if not _is_private_lan_ip(sender_ip):
+                self.send_response(403)
+                self.end_headers()
+                return
+            try:
+                lp = _get_local_plugin_path()
+                lm = int(os.path.getmtime(lp)) if os.path.exists(lp) else 0
+            except Exception:
+                lm = 0
+            self._send_json(
+                200,
+                {
+                    "version": str(PLUGIN_VERSION),
+                    "mtime": int(lm),
+                    "lang": str(PLUGIN_LANG),
+                },
+            )
+            return
+
         self.send_response(404)
         self.end_headers()
 
@@ -2526,9 +2547,13 @@ class BoxSelectorScreen(Screen):
                 % (pad_x + 10, footer_y, self.list_w - 20, footer_h, font_sz)
             )
 
+        blue_sq_sz = 22 if is_fhd else 16
+        green_sq_sz = blue_sq_sz
+        green_gap = 10 if is_fhd else 7
         lx1 = pad_x + 10
-        lx2 = lx1 + l1_w
-        lx3 = lx2 + l2_w
+        gx_sq = lx1 + l1_w
+        by_sq = legend_y + (legend_h - blue_sq_sz) // 2
+        lx3 = gx_sq + green_sq_sz + green_gap
         lx4 = lx3 + l3_w
         lx5 = lx4 + l4_w
         tri_w = 18 if is_fhd else 13
@@ -2537,15 +2562,13 @@ class BoxSelectorScreen(Screen):
         tri_x = lx5 - tri_w - tri_gap
         tri_y = legend_y + (legend_h - tri_h) // 2
         play_tri_xml = _build_play_triangle_xml(tri_x, tri_y, tri_w, tri_h, color="#00ffffff")
-        blue_sq_sz = 22 if is_fhd else 16
         blue_lbl_w = 210 if is_fhd else 155
         blue_gap = 12 if is_fhd else 8
         bx_lbl = win_w - pad_x - blue_lbl_w
         bx_sq = bx_lbl - blue_gap - blue_sq_sz
-        by_sq = legend_y + (legend_h - blue_sq_sz) // 2
         legend_widget_xml = (
             '<widget source="legend_ok" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
-            '<widget source="legend_green" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#0055ff55" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+            '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#0055ff55" />'
             '<widget source="legend_zap" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
             "%s"
             '<widget source="legend_stream" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
@@ -2553,7 +2576,7 @@ class BoxSelectorScreen(Screen):
             '<widget source="legend_blue" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
         ) % (
             lx1, legend_y, l1_w, legend_h, legend_font,
-            lx2, legend_y, l2_w, legend_h, legend_font,
+            gx_sq, by_sq, green_sq_sz, green_sq_sz,
             lx3, legend_y, l3_w, legend_h, legend_font,
             play_tri_xml,
             lx5, legend_y, l5_w, legend_h, legend_font,
@@ -2610,7 +2633,6 @@ class BoxSelectorScreen(Screen):
 
         self["title_text"] = StaticText(title)
         self["legend_ok"] = StaticText("OK = nahrát")
-        self["legend_green"] = StaticText("ZELENÉ")
         self["legend_zap"] = StaticText("= pouze přepnout")
         self["legend_stream"] = StaticText("= stream")
         self["legend_blue"] = StaticText("Update plugin")
@@ -8328,8 +8350,142 @@ def _find_recording_box_names(session, include_remote=True):
     return rec_names
 
 
+def _parse_version_tuple(ver_str):
+    parts = []
+    for p in str(ver_str or "").strip().split("."):
+        digits = "".join(ch for ch in p if ch.isdigit())
+        if digits:
+            parts.append(int(digits))
+        else:
+            parts.append(0)
+    return tuple(parts)
+
+
+def _check_remote_box_needs_update(box, remote_ts, local_ver_str, timeout=2.5):
+    # Overeni verze a casu souboru plugin.py na partnerskem boxu pres LAN port 49980
+    url = "http://%s:%d/rt499_version" % (box["ip"], HDD_DIRS_SYNC_PORT)
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(4096)
+        data = json.loads(raw.decode("utf-8", errors="ignore"))
+        if not isinstance(data, dict):
+            return False
+        b_mtime = int(data.get("mtime") or 0)
+        b_ver = str(data.get("version") or "").strip()
+        if remote_ts and b_mtime > 0 and int(remote_ts) > (b_mtime + 30):
+            return True
+        if b_ver and local_ver_str:
+            if _parse_version_tuple(b_ver) < _parse_version_tuple(local_ver_str):
+                return True
+        return False
+    except urllib.error.HTTPError as e:
+        # 404 na portu 49980 znamena starsi verzi pluginu bez endpointu /rt499_version
+        if getattr(e, "code", 0) == 404:
+            return True
+        return False
+    except Exception:
+        return False
+
+
+def _update_remote_boxes_only(session, remote_ts, target_boxes):
+    state = {"done": False, "ok_names": [], "err_list": []}
+
+    def _on_rem_dl_closed(_res=None):
+        if state["ok_names"] and not state["err_list"]:
+            session.open(
+                MessageBox,
+                "Aktualizace odeslána na: %s" % ", ".join(state["ok_names"]),
+                MessageBox.TYPE_INFO,
+                timeout=4,
+            )
+        elif state["ok_names"] and state["err_list"]:
+            session.open(
+                MessageBox,
+                ("Aktualizace odeslána na: %s" % ", ".join(state["ok_names"]))
+                + "\n\n"
+                + ("Aktualizace vzdálených boxů se nezdařila:\n%s" % "\n".join(state["err_list"])),
+                MessageBox.TYPE_INFO,
+                timeout=7,
+            )
+        else:
+            session.open(
+                MessageBox,
+                "Aktualizace vzdálených boxů se nezdařila:\n%s" % ("\n".join(state["err_list"]) or "Unknown error"),
+                MessageBox.TYPE_ERROR,
+                timeout=7,
+            )
+
+    wait_dlg = None
+    try:
+        wait_dlg = session.openWithCallback(
+            _on_rem_dl_closed,
+            MessageBox,
+            "Aktualizuji vzdálené boxy z GitHubu...",
+            MessageBox.TYPE_INFO,
+            enable_input=False,
+        )
+    except Exception:
+        wait_dlg = None
+
+    def _rem_worker():
+        res_lock = threading.Lock()
+        threads = []
+        for rb in target_boxes:
+            def _upd_one(b_arg):
+                bname = str(b_arg.get("name") or b_arg.get("ip") or "")
+                try:
+                    ok, err = _trigger_remote_box_update(
+                        b_arg,
+                        remote_ts,
+                        force_restart=True,
+                        timeout=20.0,
+                    )
+                    with res_lock:
+                        if ok:
+                            state["ok_names"].append(bname)
+                        else:
+                            state["err_list"].append("%s: %s" % (bname, err))
+                except Exception as e:
+                    with res_lock:
+                        state["err_list"].append("%s: %s" % (bname, str(e)))
+
+            th = threading.Thread(target=_upd_one, args=(rb,), daemon=True)
+            th.start()
+            threads.append(th)
+        for th in threads:
+            th.join(timeout=22.0)
+        state["done"] = True
+
+    poll_timer = eTimer()
+    _ACTIVE_POLL_TIMERS.append(poll_timer)
+
+    def _check_rem_dl():
+        if not state["done"]:
+            return
+        try:
+            poll_timer.stop()
+        except Exception:
+            pass
+        try:
+            _ACTIVE_POLL_TIMERS.remove(poll_timer)
+        except Exception:
+            pass
+        if wait_dlg is not None:
+            try:
+                wait_dlg.close()
+                return
+            except Exception:
+                pass
+        _on_rem_dl_closed()
+
+    poll_timer.callback.append(_check_rem_dl)
+    poll_timer.start(150, False)
+    threading.Thread(target=_rem_worker, daemon=True).start()
+
+
 def check_and_update_plugin(session):
-    state = {"done": False, "ok": False, "has_update": False, "remote_ts": 0, "err": ""}
+    state = {"done": False, "ok": False, "has_update": False, "remote_ts": 0, "outdated_remote": [], "err": ""}
 
     def _open_update_choice():
         choices = [("Tento box", "LOCAL")]
@@ -8402,6 +8558,54 @@ def check_and_update_plugin(session):
             )
             return
         if not state["has_update"]:
+            outdated_rem = list(state.get("outdated_remote") or [])
+            if outdated_rem:
+                rem_names = ", ".join(
+                    str(b.get("name") or b.get("ip") or "") for b in outdated_rem
+                )
+
+                def _ask_remote_update():
+                    def _on_confirm_rem(answer):
+                        if not answer:
+                            return
+                        rec_rem = []
+                        for rb in outdated_rem:
+                            try:
+                                if get_remote_recording_info(rb)[0] != 0:
+                                    bname = str(rb.get("name") or rb.get("ip") or "").strip()
+                                    if bname and bname not in rec_rem:
+                                        rec_rem.append(bname)
+                            except Exception:
+                                pass
+                        if rec_rem:
+                            def _on_confirm_rem_rec(ans_rec):
+                                if ans_rec:
+                                    _update_remote_boxes_only(
+                                        session, state["remote_ts"], outdated_rem
+                                    )
+                                else:
+                                    _ask_remote_update()
+
+                            session.openWithCallback(
+                                _on_confirm_rem_rec,
+                                MessageBox,
+                                "Box %s nahrává, přerušit záznam a aktualizovat?" % ", ".join(rec_rem),
+                                MessageBox.TYPE_YESNO,
+                            )
+                        else:
+                            _update_remote_boxes_only(
+                                session, state["remote_ts"], outdated_rem
+                            )
+
+                    session.openWithCallback(
+                        _on_confirm_rem,
+                        MessageBox,
+                        "Box %s lze aktualizovat.\nAktualizovat?" % rem_names,
+                        MessageBox.TYPE_YESNO,
+                    )
+
+                _ask_remote_update()
+                return
             session.open(MessageBox, "Aktualizace není k dispozici.", MessageBox.TYPE_INFO, timeout=4)
             return
         _open_update_choice()
@@ -8425,6 +8629,29 @@ def check_and_update_plugin(session):
             local_mtime = int(os.path.getmtime(local_path)) if os.path.exists(local_path) else 0
             state["remote_ts"] = remote_ts
             state["has_update"] = remote_ts > (local_mtime + 30)
+            if not state["has_update"]:
+                rem_boxes = get_active_boxes()
+                if rem_boxes:
+                    outdated = []
+                    rem_lock = threading.Lock()
+                    rem_threads = []
+                    for rb in rem_boxes:
+                        def _chk_one(b_arg):
+                            if _check_remote_box_needs_update(
+                                b_arg, remote_ts, PLUGIN_VERSION, timeout=2.5
+                            ):
+                                with rem_lock:
+                                    outdated.append(b_arg)
+                        th = threading.Thread(target=_chk_one, args=(rb,), daemon=True)
+                        th.start()
+                        rem_threads.append(th)
+                    for th in rem_threads:
+                        th.join(timeout=3.0)
+                    # Zachovani puvodniho poradi boxu z nastaveni
+                    outdated_ips = set((b.get("ip"), b.get("port")) for b in outdated)
+                    state["outdated_remote"] = [
+                        b for b in rem_boxes if (b.get("ip"), b.get("port")) in outdated_ips
+                    ]
             state["ok"] = True
         except Exception as e:
             state["ok"] = False
