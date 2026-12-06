@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.45 en
+# Remote Timer Select - ver.4.46 en
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.45"
+PLUGIN_VERSION = "4.46"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -2547,39 +2547,42 @@ class BoxSelectorScreen(Screen):
                 % (pad_x + 10, footer_y, self.list_w - 20, footer_h, font_sz)
             )
 
+        # Poradi legendy: OK = nahrat | Play = stream | Zeleny ctverecek = pouze prepnout | Modry ctverecek Update plugin
         blue_sq_sz = 22 if is_fhd else 16
         green_sq_sz = blue_sq_sz
         green_gap = 10 if is_fhd else 7
+        ok_w = 195 if is_fhd else 138
+        item_gap = 24 if is_fhd else 16
         lx1 = pad_x + 10
-        gx_sq = lx1 + l1_w
-        by_sq = legend_y + (legend_h - blue_sq_sz) // 2
-        lx3 = gx_sq + green_sq_sz + green_gap
-        lx4 = lx3 + l3_w
-        lx5 = lx4 + l4_w
         tri_w = 18 if is_fhd else 13
         tri_h = 21 if is_fhd else 15
         tri_gap = 10 if is_fhd else 7
-        tri_x = lx5 - tri_w - tri_gap
+        tri_x = lx1 + ok_w + (12 if is_fhd else 8)
         tri_y = legend_y + (legend_h - tri_h) // 2
+        lx_stream = tri_x + tri_w + tri_gap
         play_tri_xml = _build_play_triangle_xml(tri_x, tri_y, tri_w, tri_h, color="#00ffffff")
+        gx_sq = lx_stream + l5_w + item_gap
+        by_sq = legend_y + (legend_h - blue_sq_sz) // 2
+        lx_zap = gx_sq + green_sq_sz + green_gap
         blue_lbl_w = 210 if is_fhd else 155
         blue_gap = 12 if is_fhd else 8
         bx_lbl = win_w - pad_x - blue_lbl_w
         bx_sq = bx_lbl - blue_gap - blue_sq_sz
+        zap_w = max(120, bx_sq - lx_zap - (12 if is_fhd else 8))
         legend_widget_xml = (
             '<widget source="legend_ok" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
-            '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#0055ff55" />'
-            '<widget source="legend_zap" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
             "%s"
             '<widget source="legend_stream" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+            '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#0055ff55" />'
+            '<widget source="legend_zap" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
             '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#002277ff" />'
             '<widget source="legend_blue" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
         ) % (
-            lx1, legend_y, l1_w, legend_h, legend_font,
-            gx_sq, by_sq, green_sq_sz, green_sq_sz,
-            lx3, legend_y, l3_w, legend_h, legend_font,
+            lx1, legend_y, ok_w, legend_h, legend_font,
             play_tri_xml,
-            lx5, legend_y, l5_w, legend_h, legend_font,
+            lx_stream, legend_y, l5_w, legend_h, legend_font,
+            gx_sq, by_sq, green_sq_sz, green_sq_sz,
+            lx_zap, legend_y, zap_w, legend_h, legend_font,
             bx_sq, by_sq, blue_sq_sz, blue_sq_sz,
             bx_lbl, legend_y, blue_lbl_w, legend_h, legend_font,
         )
