@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.53 cz
+# Remote Timer Select - ver.4.54 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.53"
+PLUGIN_VERSION = "4.54"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -3657,6 +3657,10 @@ class RemoteStreamPlayerScreen(Screen):
         self._bouquet_open = False
         self._bouquet_dlg = None
         self._switch_poll_timer = None
+        self._play_delay_timer = None
+        self._retry_check_timer = None
+        self._stream_retry_count = 0
+        self._stream_gen = 0
 
         desktop_w = 1920
         desktop_h = 1080
@@ -4010,22 +4014,136 @@ class RemoteStreamPlayerScreen(Screen):
         self._do_seek_now(delta_sec)
         self._show_bar()
 
+    def _stop_play_delay_timer(self):
+        if self._play_delay_timer is not None:
+            try:
+                self._play_delay_timer.stop()
+            except Exception:
+                pass
+            self._play_delay_timer = None
+
+    def _stop_retry_check_timer(self):
+        if self._retry_check_timer is not None:
+            try:
+                self._retry_check_timer.stop()
+            except Exception:
+                pass
+            self._retry_check_timer = None
+
+    def _is_live_stream_playing(self):
+        try:
+            cur_srv = self.session.nav.getCurrentService()
+            if cur_srv is None:
+                return False
+            try:
+                from enigma import iServiceInformation
+
+                info = cur_srv.info()
+                if info is not None:
+                    vw = int(info.getInfo(iServiceInformation.sVideoWidth) or 0)
+                    vh = int(info.getInfo(iServiceInformation.sVideoHeight) or 0)
+                    if vw > 0 and vh > 0:
+                        return True
+            except Exception:
+                pass
+            try:
+                seek = cur_srv.seek()
+                if seek is not None:
+                    pos_r = seek.getPlayPosition()
+                    if pos_r and pos_r[0] == 0 and pos_r[1] > 0:
+                        return True
+            except Exception:
+                pass
+            try:
+                aud = cur_srv.audioTracks()
+                if aud is not None and int(aud.getNumberOfTracks() or 0) > 0:
+                    from enigma import iServiceInformation
+
+                    info = cur_srv.info()
+                    if info is not None:
+                        vpid = int(info.getInfo(iServiceInformation.sVideoPID) or -1)
+                        if vpid <= 0:
+                            return True
+            except Exception:
+                pass
+        except Exception:
+            return False
+        return False
+
+    def _play_current_stream(self, with_delay=False, allow_retry=True):
+        if self._restored:
+            return
+        self._stream_gen += 1
+        gen = self._stream_gen
+        self._stop_play_delay_timer()
+        self._stop_retry_check_timer()
+        try:
+            self.session.nav.stopService()
+        except Exception:
+            pass
+
+        def _do_play():
+            self._stop_play_delay_timer()
+            if self._restored or gen != self._stream_gen:
+                return
+            try:
+                play_ref = _build_stream_sref(
+                    self.stream_url,
+                    self.target_sref,
+                    is_file_stream=self.is_file_stream,
+                )
+                self.session.nav.playService(play_ref)
+            except Exception:
+                pass
+            if (
+                allow_retry
+                and not self.is_recording
+                and not self.is_file_stream
+                and self._stream_retry_count < 1
+            ):
+                try:
+                    self._retry_check_timer = eTimer()
+                    self._retry_check_timer.callback.append(
+                        lambda g=gen: self._check_stream_retry(g)
+                    )
+                    self._retry_check_timer.start(2500, True)
+                except Exception:
+                    self._retry_check_timer = None
+
+        if with_delay:
+            # Pauza 350 ms, aby vzdaleny streamproxy stihl uvolnit tuner po predchozim kanalu
+            try:
+                self._play_delay_timer = eTimer()
+                self._play_delay_timer.callback.append(_do_play)
+                self._play_delay_timer.start(350, True)
+            except Exception:
+                self._play_delay_timer = None
+                _do_play()
+        else:
+            _do_play()
+
+    def _check_stream_retry(self, gen):
+        self._stop_retry_check_timer()
+        if self._restored or gen != self._stream_gen:
+            return
+        if self._stream_retry_count >= 1:
+            return
+        if self._is_live_stream_playing():
+            return
+        # Automaticky 1x opakovany pokus o spusteni streamu po 350 ms pauze
+        self._stream_retry_count += 1
+        self._play_current_stream(with_delay=True, allow_retry=False)
+
     def _start_stream(self):
         try:
             self.old_service = self.session.nav.getCurrentlyPlayingServiceReference()
         except Exception:
             self.old_service = None
-        try:
-            self.session.nav.stopService()
-        except Exception:
-            pass
-        try:
-            play_ref = _build_stream_sref(
-                self.stream_url, self.target_sref, is_file_stream=self.is_file_stream
-            )
-            self.session.nav.playService(play_ref)
-        except Exception:
-            pass
+        self._stream_retry_count = 0
+        self._play_current_stream(
+            with_delay=False,
+            allow_retry=(not self.is_recording and not self.is_file_stream),
+        )
         if self.is_recording:
             try:
                 self._pos_timer = eTimer()
@@ -4089,7 +4207,10 @@ class RemoteStreamPlayerScreen(Screen):
         if self._restored:
             return
         self._restored = True
+        self._stream_gen += 1
         self._pending_seek_sec = 0
+        self._stop_play_delay_timer()
+        self._stop_retry_check_timer()
         self._stop_seek_commit_timer()
         self._stop_post_seek_timer()
         self._stop_hide_timer()
@@ -4248,17 +4369,8 @@ class RemoteStreamPlayerScreen(Screen):
                 self["stream_title"].setText(self.title_txt)
             except Exception:
                 pass
-            try:
-                self.session.nav.stopService()
-            except Exception:
-                pass
-            try:
-                play_ref = _build_stream_sref(
-                    self.stream_url, self.target_sref, is_file_stream=False
-                )
-                self.session.nav.playService(play_ref)
-            except Exception:
-                pass
+            self._stream_retry_count = 0
+            self._play_current_stream(with_delay=True, allow_retry=True)
             self._show_bar()
 
         sw_timer.callback.append(_check_sw)
