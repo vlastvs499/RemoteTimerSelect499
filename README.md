@@ -3,7 +3,7 @@
 > **Language / Jazyk / Sprache:** **English** | [Čeština (README_CZ.md)](README_CZ.md) | [Deutsch (README_DE.md)](README_DE.md)
 
 Replacement for the **RemoteTimer** plugin for **OpenATV / Enigma2 (Python 3)**.
-Schedule, view, and manage timers across your local receiver and up to **4 remote Enigma2 receivers** directly from the EPG or live TV — fully configurable using the remote control.
+Schedule, view, and manage timers across your local receiver and up to **4 remote Enigma2 receivers** directly from the EPG or live TV — fully configurable using the remote control. 
 
 ## Features
 
@@ -22,6 +22,13 @@ Schedule, view, and manage timers across your local receiver and up to **4 remot
 * **Dynamic Path & Sleeping HDD Support:** Automatically queries the active recording directory on each remote box and handles spun-down hard drives in the background without timeouts or UI freezes (fully compatible with OpenATV 8.0).
 
 * **Remote Control Setup & Auto-Cleanup:** Configure up to 4 remote boxes directly on the receiver (saved in `/etc/enigma2/settings`) with automatic and one-click bulk cleanup of finished/failed timers.
+* **Streaming from a Remote Receiver:** Watch live TV or an ongoing recording directly from a remote box (via the red button straight from the normal TV screen or the `PLAY` button in the receiver selector), load the remote box's active channel list including EPG, switch channels quickly using the arrow keys, and enjoy smooth playback with a ring buffer.
+* **Receiver Selection from EPG and Live TV (`REC`):** Schedule a recording or a zap-only timer (`justplay`) on a local or remote box with customizable pre/post padding and support for infinite recordings.
+* **Unified "All Timers" Overview:** A consolidated list of active, pending, and completed timers across all boxes on a single screen, with instant stop, end-time adjustment, deletion, and automatic cleanup of old recordings.
+* **Move Timers Between Receivers (`STOP`):** Transfer a scheduled or active recording to another receiver, including full-range collision detection.
+* **Automatic EPG Marking:** Color-coded highlighting of scheduled programs directly in the EPG using each receiver's short tag (e.g., `[L]`, `[V]`, `[M]`).
+* **Recording Folder Picker:** Convenient selection of the target recording directory on disk (including a folder tree view) with LAN synchronization that avoids waking up sleeping hard drives.
+* **Online Plugin Update:** Check for and install new plugin versions directly from the receiver interface.
 
 ## Installation
 
