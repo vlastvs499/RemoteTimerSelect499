@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.43 cz
+# Remote Timer Select - ver.4.44 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.43"
+PLUGIN_VERSION = "4.44"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -1486,7 +1486,7 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         req_path = self.path.split("?", 1)[0]
-        if req_path not in ("/rt499_dirs", "/rt499_recstats", "/rt499_update"):
+        if req_path not in ("/rt499_dirs", "/rt499_recstats", "/rt499_update", "/rt499_sync_timers"):
             self.send_response(404)
             self.end_headers()
             return
@@ -1512,6 +1512,12 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
         try:
             raw = self.rfile.read(clen)
             data = json.loads(raw.decode("utf-8", errors="ignore"))
+            if req_path == "/rt499_sync_timers":
+                sync_timer_cache_async()
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"OK")
+                return
             if req_path == "/rt499_update":
                 rem_ts = int(data.get("remote_ts") or 0) if isinstance(data, dict) else 0
                 try:
@@ -4653,6 +4659,195 @@ class SameEpgMatchesScreen(Screen):
         self.close(None)
 
 
+def _is_timer_waiting(timer_item, now_ts=None):
+    if not isinstance(timer_item, dict):
+        return False
+    if timer_item.get("disabled") == "1":
+        return False
+    st = str(timer_item.get("state") or "")
+    if st not in ("0", "1"):
+        return False
+    if now_ts is None:
+        now_ts = int(time.time())
+    end_ts = int(timer_item.get("end") or 0)
+    if end_ts > 0 and end_ts <= now_ts:
+        return False
+    return True
+
+
+def _has_overlapping_timer(target_timers, begin_ts, end_ts, now_ts=None):
+    # Kontrola jakehokoli prekryvu (i 1 sekundu / 1 minutu) v celem rozsahu [begin_ts, end_ts]
+    if not target_timers or begin_ts <= 0 or end_ts <= begin_ts:
+        return False
+    if now_ts is None:
+        now_ts = int(time.time())
+    for ot in target_timers:
+        if not isinstance(ot, dict):
+            continue
+        if ot.get("disabled") == "1":
+            continue
+        st = str(ot.get("state") or "")
+        if st == "3":
+            continue
+        ob = int(ot.get("begin") or 0)
+        oe = int(ot.get("end") or 0)
+        if ob <= 0 or oe <= ob:
+            continue
+        if st != "2" and oe <= now_ts:
+            continue
+        if ob < end_ts and oe > begin_ts:
+            return True
+    return False
+
+
+def _notify_partners_sync_timers():
+    # Okamzite upozorneni partnerskych boxu na zmenu casovacu pres LAN port 49980
+    if is_plugin_disabled():
+        return
+    body = b"{}"
+
+    def _ping_one(b):
+        try:
+            url = "http://%s:%d/rt499_sync_timers" % (b["ip"], HDD_DIRS_SYNC_PORT)
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                resp.read()
+        except Exception:
+            pass
+
+    for b in get_active_boxes():
+        try:
+            threading.Thread(target=_ping_one, args=(b,), daemon=True).start()
+        except Exception:
+            pass
+
+
+def _move_timer_to_box_raw(session, timer_item, target_box):
+    # Presune cekajici casovac na jiny box se zachovanim presneho casu (vcetne posunu).
+    # Nejprve overi kolizi, pak vytvori casovac na cilovem boxu a az po uspechu smaze puvodni.
+    now_ts = int(time.time())
+    orig_begin = int(timer_item.get("begin") or 0)
+    orig_end = int(timer_item.get("end") or 0)
+    if orig_begin <= 0 or orig_end <= orig_begin:
+        return False, "ERR", "Invalid timer range"
+
+    # 1. Cerstve nacteni casovacu z ciloveho stroje a prisna kontrola prekryvu
+    try:
+        if target_box is None:
+            target_timers = fetch_local_timers(session)
+        else:
+            target_timers = fetch_remote_timers(target_box, timeout=4)
+    except Exception as e:
+        return False, "OFFLINE", str(e)
+
+    if _has_overlapping_timer(target_timers, orig_begin, orig_end, now_ts=now_ts):
+        return False, "BUSY", ""
+
+    sref = str(timer_item.get("sref") or "")
+    name = str(timer_item.get("name") or "")
+    desc = str(timer_item.get("desc") or "")
+    eit = int(timer_item.get("eit") or 0)
+    justplay = bool(timer_item.get("justplay", False))
+    tags_list = _tags_to_list(timer_item.get("tags", ""))
+    tags_str = " ".join(tags_list)
+
+    # Cilova slozka podle ulozenych preferenci ciloveho boxu (aby sedel mount)
+    target_dir = None
+    if not justplay:
+        try:
+            _b_min, _a_min, pref_dir = get_box_saved_prefs(target_box)
+            if pref_dir:
+                target_dir = pref_dir
+            elif target_box is not None:
+                target_dir = fetch_remote_dirname(target_box, timeout=5)
+        except Exception:
+            target_dir = None
+
+    # 2. Vytvoreni casovace na novem stroji
+    if target_box is None:
+        try:
+            from RecordTimer import AFTEREVENT, RecordTimerEntry
+            from ServiceReference import ServiceReference
+
+            after_ev = 0 if justplay else getattr(AFTEREVENT, "AUTO", 3)
+            entry = RecordTimerEntry(
+                ServiceReference(sref),
+                orig_begin,
+                orig_end,
+                name,
+                desc,
+                eit,
+                disabled=False,
+                justplay=justplay,
+                afterEvent=after_ev,
+                dirname=target_dir,
+                tags=tags_list,
+            )
+            rec_timer = getattr(session.nav, "RecordTimer", None)
+            if rec_timer is None:
+                return False, "ERR", "RecordTimer unavailable"
+            conflicts = rec_timer.record(entry)
+            if conflicts is not None:
+                return False, "BUSY", ""
+        except Exception as e:
+            return False, "ERR", str(e)
+    else:
+        try:
+            url_base = "http://%s:%d/web/timeradd?" % (target_box["ip"], target_box["port"])
+            params = {
+                "sRef": sref,
+                "begin": str(orig_begin),
+                "end": str(orig_end),
+                "name": name,
+                "description": desc,
+                "eit": str(eit),
+                "disabled": "0",
+                "justplay": "1" if justplay else "0",
+                "afterevent": "0" if justplay else "3",
+            }
+            if tags_str:
+                params["tags"] = tags_str
+            if target_dir:
+                params["dirname"] = target_dir
+            url = url_base + urllib.parse.urlencode(params)
+            req = _build_request(target_box, url)
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                xml_data = resp.read()
+            root = ET.fromstring(xml_data)
+            state_ok = _xml_text(root, "e2state").lower() == "true"
+            statetext = _xml_text(root, "e2statetext", "No response")
+            if not state_ok:
+                low = str(statetext or "").lower()
+                if "conflict" in low or "konflikt" in low or "overlap" in low:
+                    return False, "BUSY", ""
+                return False, "ERR", statetext
+        except Exception as e:
+            return False, "ERR", str(e)
+
+    # 3. Smazani puvodniho casovace ze stareho stroje (az po uspesnem pridani na novy)
+    try:
+        if timer_item.get("is_local"):
+            _delete_local_timer_raw(session, timer_item)
+        elif timer_item.get("box"):
+            _delete_single_timer_raw(timer_item["box"], timer_item)
+    except Exception:
+        pass
+
+    # 4. Okamzita synchronizace cache lokalne i na vsech partnerskych boxech
+    try:
+        sync_timer_cache_async()
+        _notify_partners_sync_timers()
+    except Exception:
+        pass
+
+    return True, "OK", ""
+
+
 class DarkOverlayNoticeScreen(Screen):
     # Prekryvne upozorneni na plne cernem podkladu bez zavirani seznamu casovacu pod nim
     def __init__(
@@ -4909,7 +5104,12 @@ class CombinedTimersScreen(Screen):
         self["hint_red_txt"] = Label("= smazat |")
         self["hint_green_txt"] = Label("= hledej shodu |")
         self["hint_yellow_txt"] = Label("/ MENU = boxy |")
-        self["hint_blue_txt"] = Label("= Změna konce REC | EXIT = zavřít")
+        self._blue_hint_variants = (
+            "= Změna konce REC | STOP = změnit box záznamu | EXIT = zavřít",
+            "= Změna konce REC | STOP = změnit box záznamu",
+            "= Změna konce REC | EXIT = zavřít",
+        )
+        self["hint_blue_txt"] = Label(self._blue_hint_variants[0])
         self["sq_red"] = Label("")
         self["sq_green"] = Label("")
         self["sq_yellow"] = Label("")
@@ -4941,11 +5141,12 @@ class CombinedTimersScreen(Screen):
             -3,
         )
         self["play_actions"] = ActionMap(
-            ["MediaPlayerActions", "InfobarSeekActions"],
+            ["MediaPlayerActions", "MoviePlayerActions", "InfobarSeekActions"],
             {
                 "play": self.keyPlay,
                 "playpauseService": self.keyPlay,
                 "unPauseService": self.keyPlay,
+                "stop": self.keyStop,
                 "record": self.keyRec,
             },
             -2,
@@ -5025,9 +5226,17 @@ class CombinedTimersScreen(Screen):
                     if measured_w <= 0:
                         return
                     if idx == len(seq) - 1:
-                        final_w = max(measured_w + 4, max_x - x)
-                        if x + final_w > max_x:
-                            final_w = max(40, max_x - x)
+                        avail_w = max(40, max_x - x)
+                        # Pokud se STOP + EXIT nevejde v aktualnim fontu/jazyku, vyzkousime kratsi varianty
+                        if measured_w + 4 > avail_w and hasattr(self, "_blue_hint_variants"):
+                            for cand_txt in self._blue_hint_variants[1:]:
+                                w.setText(cand_txt)
+                                cand_w = int(w.instance.calculateSize().width())
+                                if cand_w > 0:
+                                    measured_w = cand_w
+                                if measured_w + 4 <= avail_w:
+                                    break
+                        final_w = avail_w
                     else:
                         final_w = measured_w + 4
                     w.instance.move(ePoint(x, y))
@@ -5515,6 +5724,104 @@ class CombinedTimersScreen(Screen):
         if not _is_timer_recording_now(cur[0]):
             return
         self.close(("STOP_REC", cur[0]))
+
+    def keyStop(self):
+        cur = self["list"].getCurrent()
+        if not cur or not isinstance(cur[0], dict):
+            return
+        t_item = cur[0]
+        if not _is_timer_waiting(t_item):
+            return
+
+        active_boxes = get_active_boxes()
+        if not active_boxes:
+            return
+
+        cur_is_local = bool(t_item.get("is_local"))
+        cur_box = t_item.get("box") or {}
+        cur_ip = str(cur_box.get("ip") or "")
+        cur_port = int(cur_box.get("port") or 80)
+
+        l_tag = get_local_tag()
+        choices = [
+            (
+                "[%s] Tento přijímač%s" % (l_tag, " (aktuální)" if cur_is_local else ""),
+                None,
+            )
+        ]
+        for b in active_boxes:
+            b_tag = b.get("tag", b["name"][:2].upper())
+            is_same = (
+                not cur_is_local
+                and str(b.get("ip") or "") == cur_ip
+                and int(b.get("port") or 80) == cur_port
+            )
+            choices.append(
+                (
+                    "[%s] %s%s" % (b_tag, b["name"], " (aktuální)" if is_same else ""),
+                    b,
+                )
+            )
+
+        pick_title = "Změnit box záznamu: %s" % str(t_item.get("name") or "")
+
+        def _on_target_picked(choice):
+            if not choice:
+                return
+            target_box = choice[1]
+            # Vyber stejneho stroje -> nic nemenime
+            if target_box is None and cur_is_local:
+                return
+            if (
+                target_box is not None
+                and not cur_is_local
+                and str(target_box.get("ip") or "") == cur_ip
+                and int(target_box.get("port") or 80) == cur_port
+            ):
+                return
+
+            ok, code, err_txt = _move_timer_to_box_raw(self.session, t_item, target_box)
+            if ok:
+                def _after_moved(_res=None):
+                    self.close(("REFRESH_TIMERS", None))
+
+                self.session.openWithCallback(
+                    _after_moved,
+                    DarkOverlayNoticeScreen,
+                    "Box změněn!",
+                    timeout=2,
+                    border_color="#0055ff55",
+                    text_color="#00ffffff",
+                )
+            elif code == "BUSY":
+                self._show_dark_notice(
+                    "Na box nelze změnit, je v tomto čase obsazen jiným časovačem!",
+                    timeout=4,
+                    border_color="#00ffcc33",
+                    text_color="#00ffcc33",
+                )
+            elif code == "OFFLINE":
+                bname = target_box["name"] if target_box else "Tento přijímač"
+                self._show_dark_notice(
+                    "Cílový box %s není dostupný:\n%s" % (bname, err_txt),
+                    timeout=5,
+                    border_color="#00ff5555",
+                    text_color="#00ff7777",
+                )
+            else:
+                self._show_dark_notice(
+                    "Chyba při změně boxu:\n%s" % err_txt,
+                    timeout=5,
+                    border_color="#00ff5555",
+                    text_color="#00ff7777",
+                )
+
+        self.session.openWithCallback(
+            _on_target_picked,
+            ChoiceBox,
+            title=pick_title,
+            list=choices,
+        )
 
     def keyBlue(self):
         cur = self["list"].getCurrent()
@@ -9678,6 +9985,7 @@ def fetch_local_timers(session):
                     "sref": sref_str,
                     "sname": sname,
                     "name": name,
+                    "desc": str(getattr(t, "description", "") or ""),
                     "eit": eit_val,
                     "begin": begin_ts,
                     "end": end_ts,
@@ -9760,6 +10068,7 @@ def fetch_remote_timers(box, timeout=4):
                 "sref": sref,
                 "sname": sname,
                 "name": name,
+                "desc": _xml_text(item, "e2description", ""),
                 "eit": eit_val,
                 "begin": begin_ts,
                 "end": end_ts,
@@ -10617,6 +10926,10 @@ def open_combined_timers(session, **kwargs):
         if not result:
             return
         cmd, selected = result
+
+        if cmd == "REFRESH_TIMERS":
+            open_combined_timers(session)
+            return
 
         if cmd == "OPEN_SETUP" or selected == "OPEN_SETUP":
             open_setup_screen(
