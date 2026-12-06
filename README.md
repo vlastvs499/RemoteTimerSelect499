@@ -1,3 +1,6 @@
+**Language:** **English** | [Čeština](README_CZ.md) | [Deutsch](README_DE.md)
+
+---
 
 # RemoteTimerSelect499
 
