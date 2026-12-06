@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.56 cz
+# Remote Timer Select - ver.4.57 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.56"
+PLUGIN_VERSION = "4.57"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -2174,6 +2174,18 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 "",
             )
         )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "* Červeným tlačítkem na běžné obrazovce je možné", self._spacer_item),
+                "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "  vybírat stream ze vzdáleného boxu.", self._spacer_item),
+                "",
+            )
+        )
 
         self.cfg_entries = [item[0] for item in self.list]
         self.help_texts = [item[1] for item in self.list]
@@ -2555,6 +2567,7 @@ class BoxSelectorScreen(Screen):
         live_refresh_ctx=None,
         initial_idx=0,
         initial_focus_cancel=False,
+        stream_only=False,
     ):
         Screen.__init__(self, session)
         self.setTitle("")
@@ -2565,6 +2578,7 @@ class BoxSelectorScreen(Screen):
         self._has_cancel_widget = bool(self.cancel_timers)
         self._has_footer_widget = bool(self.footer_info)
         self._initial_idx = int(initial_idx or 0)
+        self.stream_only = bool(stream_only)
         self._live_refresh_cb = live_refresh_cb
         self._live_refresh_ctx = live_refresh_ctx
         self._live_poll_timer = None
@@ -2766,7 +2780,7 @@ class BoxSelectorScreen(Screen):
         )
 
         self["title_text"] = StaticText(title)
-        self["legend_ok"] = StaticText("OK = nahrát")
+        self["legend_ok"] = StaticText("OK = stream" if self.stream_only else "OK = nahrát")
         self["legend_zap"] = StaticText("= pouze přepnout")
         self["legend_stream"] = StaticText("= stream")
         self["legend_blue"] = StaticText("Update plugin")
@@ -3555,6 +3569,8 @@ class BoxSelectorScreen(Screen):
             self.close(cur[0])
 
     def keyGreen(self):
+        if self.stream_only:
+            return
         if self.focus_cancel and self.cancel_timers:
             return
         cur = self["list"].getCurrent()
@@ -4236,7 +4252,7 @@ class RemoteStreamPlayerScreen(Screen):
         msg = (
             "Během přehrávání záznamu nelze zadat nahrávání, ukončete přehrávání (EXIT)."
             if self.is_recording
-            else "Záznam při streamu není možný, zastavte stream (exit) a zadejte záznam."
+            else "Zastavte stream (Exit) a zadejte záznam."
         )
         self.session.open(
             MessageBox,
@@ -10944,6 +10960,133 @@ def on_box_selected(
     )
 
 
+def open_remote_stream_box_selector(session):
+    def _build_stream_boxes_state():
+        items = []
+        active_boxes = get_active_boxes()
+        for b in active_boxes:
+            (
+                rem_rec_end,
+                rem_rec_sname,
+                rem_rec_name,
+                rem_rec_begin,
+                rem_rec_sref,
+                rem_rec_trunc,
+            ) = get_remote_recording_info(b)
+            rem_blink = ""
+            if rem_rec_end:
+                rem_right = _format_until_time(rem_rec_end)
+                rem_color = 0x00FF5555
+                rem_trunc_state = rem_rec_trunc or get_truncated_instant_rec_state(
+                    b, rem_rec_end
+                )
+                if rem_trunc_state == "INFINITE":
+                    rem_blink = ("INF", "neúplné!")
+                elif rem_trunc_state == "NORMAL":
+                    rem_blink = " (neúplné!)"
+                rem_status = {
+                    "mode": "REC",
+                    "sname": rem_rec_sname,
+                    "ename": rem_rec_name,
+                    "begin": rem_rec_begin,
+                    "raw_sref": rem_rec_sref,
+                    "truncated_infinite": (rem_trunc_state == "INFINITE"),
+                }
+            else:
+                rem_next, rem_next_sname, rem_next_name = get_remote_next_timer_info(b)
+                rem_right = _format_plan_in_minutes(rem_next) if rem_next else ""
+                rem_color = 0x00FFDD33 if rem_right else None
+                if rem_right:
+                    rem_status = {
+                        "mode": "WAIT",
+                        "sname": rem_next_sname,
+                        "ename": rem_next_name,
+                    }
+                else:
+                    rem_status = {"mode": "PLAY_REMOTE", "box": b}
+            items.append(
+                (
+                    "%s [%s] (%s)" % (b["name"], b["tag"], b["ip"]),
+                    rem_right,
+                    rem_color,
+                    ("STREAM_BOX", (b, rem_status)),
+                    rem_blink,
+                    rem_status,
+                )
+            )
+
+        if not active_boxes:
+            items.append(
+                (
+                    ">>> Nastavit vzdálené přijímače... <<<",
+                    "",
+                    0x00FFCC33,
+                    ("SETUP", None),
+                    "",
+                    {"mode": "NONE"},
+                )
+            )
+
+        return [], [], items, ""
+
+    title = "Výběr vzdálených boxů pro stream:"
+    active_remote_boxes = get_active_boxes()
+    live_refresh_ctx = (
+        {
+            "lock": threading.Lock(),
+            "boxes": list(active_remote_boxes),
+            "pending": 0,
+            "dirty": False,
+            "started": False,
+            "reopens": 0,
+            "existing_timers_ref": [],
+        }
+        if active_remote_boxes
+        else None
+    )
+
+    def _open_stream_selector_screen(initial_idx=0):
+        _ex_t, _c_timers, b_items, _f_info = _build_stream_boxes_state()
+
+        def _on_stream_selector_closed(choice):
+            if (
+                isinstance(choice, tuple)
+                and len(choice) == 2
+                and choice[0] == "__REOPEN_REFRESH__"
+            ):
+                re_idx, _re_focus = choice[1]
+                _open_stream_selector_screen(initial_idx=re_idx)
+                return
+            if not choice:
+                return
+            action, payload = choice[1]
+            if action == "SETUP":
+                open_setup_screen(session)
+                return
+            if action == "UPDATE_PLUGIN":
+                check_and_update_plugin(session)
+                return
+            if action == "STREAM_BOX" and payload:
+                stream_box, stream_spec = payload
+                open_remote_stream_or_bouquet(session, stream_box, spec=stream_spec)
+
+        session.openWithCallback(
+            _on_stream_selector_closed,
+            BoxSelectorScreen,
+            title,
+            b_items,
+            cancel_timers=None,
+            footer_info="",
+            live_refresh_cb=_build_stream_boxes_state,
+            live_refresh_ctx=live_refresh_ctx,
+            initial_idx=initial_idx,
+            initial_focus_cancel=False,
+            stream_only=True,
+        )
+
+    _open_stream_selector_screen()
+
+
 def open_box_selector(session, event, service, local_callback=None, on_changed_callback=None):
     if event is None or service is None:
         session.open(
@@ -12502,6 +12645,128 @@ def _patch_live_rec_method(cls, method_name):
     return True
 
 
+_LIVE_RED_HOOKED = False
+
+
+def _is_infobar_active_screen(infobar_obj):
+    try:
+        sess = getattr(infobar_obj, "session", None)
+        if sess is None:
+            return False
+        cur_dlg = getattr(sess, "current_dialog", None)
+        if cur_dlg is infobar_obj:
+            return True
+        ib_mod = __import__("Screens.InfoBar", fromlist=["InfoBar"])
+        ib_cls = getattr(ib_mod, "InfoBar", None)
+        if ib_cls is not None and isinstance(cur_dlg, ib_cls):
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def _attach_red_stream_to_infobar_instance(ib_inst):
+    if ib_inst is None or getattr(ib_inst, "_rts_red_inst_patched", False):
+        return False
+
+    def _on_live_red():
+        if is_plugin_disabled() or not _is_infobar_active_screen(ib_inst):
+            return False
+        open_remote_stream_box_selector(ib_inst.session)
+        return True
+
+    patched_existing = False
+    try:
+        for key in list(ib_inst.keys()):
+            act_map = ib_inst[key]
+            if hasattr(act_map, "actions") and isinstance(act_map.actions, dict):
+                if "red" in act_map.actions:
+                    orig_red_fn = act_map.actions["red"]
+
+                    def _make_wrapped(orig_fn):
+                        def _wrapped_red(*args, **kwargs):
+                            if _on_live_red():
+                                return
+                            if callable(orig_fn):
+                                return orig_fn(*args, **kwargs)
+
+                        return _wrapped_red
+
+                    act_map.actions["red"] = _make_wrapped(orig_red_fn)
+                    patched_existing = True
+    except Exception:
+        pass
+
+    if not patched_existing:
+        try:
+            ib_inst["RTSRedStreamActions"] = ActionMap(
+                ["ColorActions"],
+                {
+                    "red": _on_live_red,
+                },
+                -1,
+            )
+            patched_existing = True
+        except Exception:
+            pass
+
+    if patched_existing:
+        ib_inst._rts_red_inst_patched = True
+    return patched_existing
+
+
+def install_live_red_stream_hook():
+    global _LIVE_RED_HOOKED
+    if _LIVE_RED_HOOKED:
+        return
+
+    patched_any = False
+    try:
+        mod = __import__("Screens.InfoBarGenerics", fromlist=["InfoBarRedButton"])
+        cls = getattr(mod, "InfoBarRedButton", None)
+        if cls is not None:
+            for m_name in ("activateRedButton", "redButton"):
+                orig_m = getattr(cls, m_name, None)
+                if callable(orig_m) and not getattr(orig_m, "_rts_red_patched", False):
+                    def _make_cls_wrapper(orig_fn):
+                        def _wrapped_cls_red(self, *args, **kwargs):
+                            if not is_plugin_disabled() and _is_infobar_active_screen(self):
+                                open_remote_stream_box_selector(self.session)
+                                return
+                            return orig_fn(self, *args, **kwargs)
+
+                        _wrapped_cls_red._rts_red_patched = True
+                        return _wrapped_cls_red
+
+                    setattr(cls, m_name, _make_cls_wrapper(orig_m))
+                    patched_any = True
+    except Exception:
+        pass
+
+    try:
+        ib_mod = __import__("Screens.InfoBar", fromlist=["InfoBar"])
+        ib_cls = getattr(ib_mod, "InfoBar", None)
+        if ib_cls is not None:
+            orig_ib_init = getattr(ib_cls, "__init__", None)
+            if callable(orig_ib_init) and not getattr(orig_ib_init, "_rts_red_init_patched", False):
+                def _wrapped_ib_init(self, *args, **kwargs):
+                    orig_ib_init(self, *args, **kwargs)
+                    _attach_red_stream_to_infobar_instance(self)
+
+                _wrapped_ib_init._rts_red_init_patched = True
+                ib_cls.__init__ = _wrapped_ib_init
+                patched_any = True
+
+            ib_inst = getattr(ib_cls, "instance", None)
+            if ib_inst is not None and _attach_red_stream_to_infobar_instance(ib_inst):
+                patched_any = True
+    except Exception:
+        pass
+
+    if patched_any:
+        _LIVE_RED_HOOKED = True
+
+
 def install_live_rec_hook():
     global _LIVE_REC_HOOKED
     if _LIVE_REC_HOOKED:
@@ -12791,6 +13056,7 @@ def on_session_start(reason, **kwargs):
     if reason == 0:
         install_epg_hook()
         install_live_rec_hook()
+        install_live_red_stream_hook()
         install_epg_list_marks_hook()
         install_notification_timeout_hook()
         apply_plugin_enabled_state()
