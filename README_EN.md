@@ -41,28 +41,37 @@
 
 ## Installation & Setup
 
-1. Download the `.ipk` package for your preferred language (`en`, `de`, or `cz`) and upload it to `/tmp` on your Enigma2 receiver.
-2. Connect via SSH/Telnet and run the installation command for your chosen language package:
+### Option 1: Quick Installation via SSH or Telnet (RCC / DCC)
+Connect to your receiver via SSH or Telnet (e.g., using PuTTY, RCC, or DCC) as `root` and run the commands for your preferred language. Copy all four commands for the chosen language and press **Enter** after the last line—Enigma2 will automatically restart afterwards.
 
-   * **English (`en`):**
-     ```sh
-     opkg update && opkg install --force-reinstall /tmp/enigma2-plugin-extensions-remotetimer499_*-en_all.ipk
-     ```
-   * **German (`de`):**
-     ```sh
-     opkg update && opkg install --force-reinstall /tmp/enigma2-plugin-extensions-remotetimer499_*-de_all.ipk
-     ```
-   * **Czech (`cz`):**
-     ```sh
-     opkg update && opkg install --force-reinstall /tmp/enigma2-plugin-extensions-remotetimer499_*-cz_all.ipk
-     ```
-   * *(Or install whichever `.ipk` package is currently placed in `/tmp`:)*
-     ```sh
-     opkg update && opkg install --force-reinstall /tmp/enigma2-plugin-extensions-remotetimer499_*.ipk
-     ```
+**Czech version (CZ)**
+```sh
+mkdir -p /usr/lib/enigma2/python/Plugins/Extensions/RemoteTimerSelect499
+wget -O /usr/lib/enigma2/python/Plugins/Extensions/RemoteTimerSelect499/__init__.py https://raw.githubusercontent.com/vlastvs499/RemoteTimerSelect499/main/CZ/__init__.py
+wget -O /usr/lib/enigma2/python/Plugins/Extensions/RemoteTimerSelect499/plugin.py https://raw.githubusercontent.com/vlastvs499/RemoteTimerSelect499/main/CZ/plugin.py
+killall -9 enigma2
+```
 
-3. Restart the Enigma2 GUI:
-   ```sh
-   init 4 && sleep 2 && init 3
-   ```
-4. Open **Plugins → Remote Timers - Setup**, set your local receiver tag (default `L`), and configure the name, tag, IP address, and OpenWebif port (default `80`) for up to four remote receivers.
+**English version (EN)**
+```sh
+mkdir -p /usr/lib/enigma2/python/Plugins/Extensions/RemoteTimerSelect499
+wget -O /usr/lib/enigma2/python/Plugins/Extensions/RemoteTimerSelect499/__init__.py https://raw.githubusercontent.com/vlastvs499/RemoteTimerSelect499/main/EN/__init__.py
+wget -O /usr/lib/enigma2/python/Plugins/Extensions/RemoteTimerSelect499/plugin.py https://raw.githubusercontent.com/vlastvs499/RemoteTimerSelect499/main/EN/plugin.py
+killall -9 enigma2
+```
+
+**German version (DE)**
+```sh
+mkdir -p /usr/lib/enigma2/python/Plugins/Extensions/RemoteTimerSelect499
+wget -O /usr/lib/enigma2/python/Plugins/Extensions/RemoteTimerSelect499/__init__.py https://raw.githubusercontent.com/vlastvs499/RemoteTimerSelect499/main/DE/__init__.py
+wget -O /usr/lib/enigma2/python/Plugins/Extensions/RemoteTimerSelect499/plugin.py https://raw.githubusercontent.com/vlastvs499/RemoteTimerSelect499/main/DE/plugin.py
+killall -9 enigma2
+```
+
+### Option 2: Manual Installation
+1. Create the directory `/usr/lib/enigma2/python/Plugins/Extensions/RemoteTimerSelect499/` on your receiver.
+2. Copy the files `__init__.py` and `plugin.py` from the `CZ/`, `EN/`, or `DE/` folder into this directory (keep UTF-8 encoding and LF line endings).
+3. Restart the Enigma2 GUI (`killall -9 enigma2` or via **Menu → Standby / Restart → Restart GUI**).
+
+### Initial Configuration
+Open **Plugins → Remote Timers - Setup**, set your local receiver tag (default `L`), and configure the name, tag, IP address, and OpenWebif port (default `80`) for up to four remote receivers.
