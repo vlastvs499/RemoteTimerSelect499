@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.55 de
+# Remote Timer Select - ver.4.56 de
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.55"
+PLUGIN_VERSION = "4.56"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4308,10 +4308,25 @@ class RemoteStreamPlayerScreen(Screen):
             if (not ch_eb or not ch_ee) and le_b > 0 and le_d > 0:
                 ch_eb, ch_ee = le_b, le_b + le_d
 
+        # Nejprve okamzite ukoncime stary stream, aby vzdaleny box uvolnil tuner jeste pred /web/zap
+        self._stream_gen += 1
+        self._stop_play_delay_timer()
+        self._stop_retry_check_timer()
+        try:
+            self.session.nav.stopService()
+        except Exception:
+            pass
+
         sw_state = {"done": False, "url": "", "err": ""}
 
         def _sw_worker():
             try:
+                time.sleep(0.45)
+                zapped = _zap_remote_box_if_awake(
+                    self.stream_box, new_sref, timeout=4
+                )
+                if not zapped:
+                    time.sleep(0.35)
                 sw_state["url"] = _resolve_remote_stream_url(
                     self.stream_box, new_sref, timeout=5
                 )
@@ -4370,7 +4385,7 @@ class RemoteStreamPlayerScreen(Screen):
             except Exception:
                 pass
             self._stream_retry_count = 0
-            self._play_current_stream(with_delay=True, allow_retry=False)
+            self._play_current_stream(with_delay=False, allow_retry=False)
             self._show_bar()
 
         sw_timer.callback.append(_check_sw)
@@ -9408,6 +9423,40 @@ def _build_stream_sref(stream_url, target_sref, is_file_stream=False):
         )
 
 
+def _zap_remote_box_if_awake(box, sref, timeout=4):
+    # Pokud je vzdaleny box zapnuty (neni ve Standby) a nenahrava, prepne jej pres /web/zap,
+    # aby uvolnil tuner a preladil na cilovy transponder/frekvenci i na jednotunerovem boxu
+    if not box or not sref:
+        return False
+    try:
+        if get_remote_recording_info(box)[0] != 0:
+            return False
+    except Exception:
+        pass
+    try:
+        url_ps = "http://%s:%d/web/powerstate" % (box["ip"], box["port"])
+        req_ps = _build_request(box, url_ps)
+        with urllib.request.urlopen(req_ps, timeout=2.5) as resp:
+            ps_root = ET.fromstring(resp.read())
+        if _xml_text(ps_root, "e2instandby", "").lower() == "true":
+            return False
+    except Exception:
+        pass
+    try:
+        url_zap = "http://%s:%d/web/zap?%s" % (
+            box["ip"],
+            box["port"],
+            urllib.parse.urlencode({"sRef": str(sref).strip()}),
+        )
+        req_zap = _build_request(box, url_zap)
+        with urllib.request.urlopen(req_zap, timeout=timeout) as resp:
+            resp.read()
+        time.sleep(0.55)
+        return True
+    except Exception:
+        return False
+
+
 def _resolve_remote_stream_url(box, sref, timeout=5):
     m3u_url = "http://%s:%d/web/stream.m3u?%s" % (
         box["ip"],
@@ -10493,6 +10542,7 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False, bouq
             # 0. Pokud uzivatel vybral konkretni kanal ze seznamu vzdaleneho boxu
             if isinstance(spec, dict) and spec.get("mode") == "CHAN" and spec.get("raw_sref"):
                 ch_sref = str(spec["raw_sref"]).strip()
+                _zap_remote_box_if_awake(box, ch_sref, timeout=4)
                 stream_url = _resolve_remote_stream_url(box, ch_sref, timeout=5)
                 ch_sname = str(spec.get("sname") or "").strip()
                 ch_ename = str(spec.get("ename") or "").strip()
