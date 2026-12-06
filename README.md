@@ -1,6 +1,6 @@
 # RemoteTimerSelect499
 
-**RemoteTimerSelect499** is a lightweight, self-contained Enigma2 (OpenATV) plugin for **live streaming from remote receivers** and **centralized timer management** across one local receiver and up to four remote receivers over a local network (LAN).
+**RemoteTimerSelect499** is a lightweight, self-contained Enigma2 (OpenATV 8.0) plugin for **live streaming from remote receivers** and **centralized timer management** across one local receiver and up to four remote receivers over a local network (LAN).
 
 ---
 
