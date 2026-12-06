@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.47 de
+# Remote Timer Select - ver.4.48 de
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.47"
+PLUGIN_VERSION = "4.48"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -5810,7 +5810,7 @@ class CombinedTimersScreen(Screen):
                 )
             elif code == "BUSY":
                 self._show_dark_notice(
-                    "Box kann nicht gewechselt werden, sie ist zu dieser Zeit durch einen anderen Timer belegt!",
+                    "Auf diese Box kann nicht gewechselt werden, sie ist durch einen Timer belegt!",
                     timeout=4,
                     border_color="#00ffcc33",
                     text_color="#00ffcc33",
