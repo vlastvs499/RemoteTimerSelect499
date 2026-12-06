@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.57 de
+# Remote Timer Select - ver.4.58 de
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.57"
+PLUGIN_VERSION = "4.58"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4109,6 +4109,11 @@ class RemoteStreamPlayerScreen(Screen):
                     is_file_stream=self.is_file_stream,
                 )
                 self.session.nav.playService(play_ref)
+                if str(self.stream_url or "").startswith(("http://", "https://")):
+                    cur_srv = self.session.nav.getCurrentService()
+                    streamed = cur_srv.streamed() if cur_srv is not None else None
+                    if streamed is not None and hasattr(streamed, "setBufferSize"):
+                        streamed.setBufferSize(STREAM_BUFFER_BYTES)
             except Exception:
                 pass
             if (
@@ -9409,13 +9414,17 @@ def _inject_stream_auth(box, url):
         return url
 
 
+STREAM_BUFFER_BYTES = 2 * 1024 * 1024
+
+
 def _build_stream_sref(stream_url, target_sref, is_file_stream=False):
     if stream_url and stream_url.startswith("/"):
         try:
             return eServiceReference(1, 0, stream_url)
         except Exception:
             return eServiceReference("1:0:0:0:0:0:0:0:0:0:" + stream_url)
-    if is_file_stream or ":8002/" in stream_url:
+    # HTTP/HTTPS streamy prehravame pres GStreamer (typ 4097) kvuli vyrovnavaci pameti proti skobrtani
+    if is_file_stream or str(stream_url or "").startswith(("http://", "https://")):
         try:
             return eServiceReference(4097, 0, stream_url)
         except Exception:
