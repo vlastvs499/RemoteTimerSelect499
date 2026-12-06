@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.58 de
+# Remote Timer Select - ver.4.59 de
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.58"
+PLUGIN_VERSION = "4.59"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -9414,7 +9414,7 @@ def _inject_stream_auth(box, url):
         return url
 
 
-STREAM_BUFFER_BYTES = 2 * 1024 * 1024
+STREAM_BUFFER_BYTES = 1 * 1024 * 1024
 
 
 def _build_stream_sref(stream_url, target_sref, is_file_stream=False):
