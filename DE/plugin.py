@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.49 de
+# Remote Timer Select - ver.4.51 de
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.49"
+PLUGIN_VERSION = "4.51"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -1395,6 +1395,82 @@ class _ReuseThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPSer
     daemon_threads = True
 
 
+def _get_local_active_bouquet_payload():
+    # Vrati prave aktivni bouquet tohoto prijimace (jen jeden seznam) vcetne aktualniho EPG
+    bouquet_ref_str = ""
+    try:
+        raw_root = str(getattr(config.tv, "lastroot", None).value or "")
+        parts = [p.strip() for p in raw_root.split(";") if p.strip()]
+        if parts:
+            bouquet_ref_str = parts[-1]
+    except Exception:
+        bouquet_ref_str = ""
+
+    cur_sref = ""
+    try:
+        nav = getattr(NavigationInstance, "instance", None)
+        if nav is not None:
+            cur_ref = nav.getCurrentlyPlayingServiceReference()
+            if cur_ref is not None:
+                cur_sref = cur_ref.toString()
+    except Exception:
+        cur_sref = ""
+
+    items = []
+    bouquet_name = ""
+    try:
+        from enigma import eEPGCache, eServiceCenter
+
+        sc = eServiceCenter.getInstance()
+        epg = eEPGCache.getInstance()
+        now_ts = int(time.time())
+
+        if not bouquet_ref_str:
+            bouquet_ref_str = '1:7:1:0:0:0:0:0:0:0:FROM BOUQUET "userbouquet.favourites.tv" ORDER BY bouquet'
+
+        bref = eServiceReference(bouquet_ref_str)
+        try:
+            binfo = sc.info(bref) if sc is not None else None
+            if binfo is not None:
+                bouquet_name = str(binfo.getName(bref) or "").strip()
+        except Exception:
+            bouquet_name = ""
+
+        blist = sc.list(bref) if sc is not None else None
+        raw_entries = blist.getContent("SN", True) if blist is not None else []
+        for sref_s, sname_s in raw_entries:
+            s_str = str(sref_s or "").strip()
+            if not s_str:
+                continue
+            # Vynechame oddelovace/markery (1:64:...) a slozky (1:7:...)
+            if s_str.startswith("1:64:") or s_str.startswith("1:7:"):
+                continue
+            ename_s = ""
+            if epg is not None:
+                try:
+                    ev = epg.lookupEventTime(eServiceReference(s_str), now_ts)
+                    if ev is not None:
+                        ename_s = str(ev.getEventName() or "").strip()
+                except Exception:
+                    ename_s = ""
+            items.append(
+                {
+                    "sref": s_str,
+                    "name": str(sname_s or "").strip() or s_str,
+                    "ename": ename_s,
+                }
+            )
+    except Exception:
+        pass
+
+    return {
+        "ok": bool(items),
+        "bouquet_name": bouquet_name,
+        "current_sref": cur_sref,
+        "items": items,
+    }
+
+
 class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         return
@@ -1500,6 +1576,15 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
                     "lang": str(PLUGIN_LANG),
                 },
             )
+            return
+
+        if parsed.path == "/rt499_bouquet":
+            sender_ip = self.client_address[0] if self.client_address else ""
+            if not _is_private_lan_ip(sender_ip):
+                self.send_response(403)
+                self.end_headers()
+                return
+            self._send_json(200, _get_local_active_bouquet_payload())
             return
 
         self.send_response(404)
@@ -3479,6 +3564,8 @@ class RemoteStreamPlayerScreen(Screen):
         title_txt,
         is_file_stream=False,
         is_recording=False,
+        stream_box=None,
+        guard_recording=False,
     ):
         Screen.__init__(self, session)
         self.setTitle("")
@@ -3496,6 +3583,11 @@ class RemoteStreamPlayerScreen(Screen):
         self._seek_commit_timer = None
         self._post_seek_timer = None
         self._pending_seek_sec = 0
+        self.stream_box = stream_box
+        self.guard_recording = bool(guard_recording and stream_box is not None and not is_recording)
+        self._rec_guard_timer = None
+        self._rec_guard_ticks = 0
+        self._rec_guard_triggered = False
 
         desktop_w = 1920
         desktop_h = 1080
@@ -3843,7 +3935,47 @@ class RemoteStreamPlayerScreen(Screen):
             except Exception:
                 self._pos_timer = None
             self._update_play_time()
+        if self.guard_recording:
+            try:
+                self._rec_guard_timer = eTimer()
+                self._rec_guard_timer.callback.append(self._check_remote_rec_guard)
+                self._rec_guard_timer.start(5000, False)
+            except Exception:
+                self._rec_guard_timer = None
         self._restart_hide_timer()
+
+    def _stop_rec_guard_timer(self):
+        if self._rec_guard_timer is not None:
+            try:
+                self._rec_guard_timer.stop()
+            except Exception:
+                pass
+            self._rec_guard_timer = None
+
+    def _check_remote_rec_guard(self):
+        if not self.guard_recording or self._rec_guard_triggered or self._restored:
+            return
+        self._rec_guard_ticks += 1
+        if (self._rec_guard_ticks % 3) == 1:
+            try:
+                sync_timer_cache_async()
+            except Exception:
+                pass
+        now_ts = int(time.time())
+        should_stop = False
+        try:
+            if get_remote_recording_info(self.stream_box)[0] != 0:
+                should_stop = True
+            else:
+                next_begin = get_remote_next_timer_info(self.stream_box)[0]
+                if next_begin and next_begin > 0 and (next_begin - now_ts) <= 30:
+                    should_stop = True
+        except Exception:
+            should_stop = False
+        if should_stop:
+            self._rec_guard_triggered = True
+            self._restore_old_service()
+            self.close("REC_GUARD")
 
     def _restore_old_service(self):
         if self._restored:
@@ -3854,6 +3986,7 @@ class RemoteStreamPlayerScreen(Screen):
         self._stop_post_seek_timer()
         self._stop_hide_timer()
         self._stop_pos_timer()
+        self._stop_rec_guard_timer()
         try:
             self.session.nav.stopService()
         except Exception:
@@ -9521,7 +9654,327 @@ def start_timer_recording_playback(session, timer_item, on_finished=None):
     threading.Thread(target=_worker, daemon=True).start()
 
 
-def start_remote_box_stream(session, box, spec=None):
+def _fetch_remote_active_bouquet(box, timeout=4.0):
+    # 1. Primarne rychly LAN endpoint /rt499_bouquet na portu 49980 (presne aktivni seznam)
+    url = "http://%s:%d/rt499_bouquet" % (box["ip"], HDD_DIRS_SYNC_PORT)
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(524288)
+        data = json.loads(raw.decode("utf-8", errors="ignore"))
+        if isinstance(data, dict) and data.get("items"):
+            return (
+                str(data.get("bouquet_name") or "").strip() or "Aktive Liste",
+                str(data.get("current_sref") or "").strip(),
+                list(data.get("items") or []),
+            )
+    except Exception:
+        pass
+
+    # 2. Zaloha pres OpenWebif /web/getcurrent + /web/getservices pro starsi verze pluginu
+    cur_sref = ""
+    try:
+        url_cur = "http://%s:%d/web/getcurrent" % (box["ip"], box["port"])
+        req_cur = _build_request(box, url_cur)
+        with urllib.request.urlopen(req_cur, timeout=timeout) as resp:
+            cur_root = ET.fromstring(resp.read())
+        svc = cur_root.find("e2service")
+        cur_sref = (
+            _xml_text(svc, "e2servicereference", "")
+            if svc is not None
+            else _xml_text(cur_root, "e2servicereference", "")
+        )
+    except Exception:
+        cur_sref = ""
+
+    try:
+        url_bqs = "http://%s:%d/web/getservices" % (box["ip"], box["port"])
+        req_bqs = _build_request(box, url_bqs)
+        with urllib.request.urlopen(req_bqs, timeout=timeout) as resp:
+            bqs_root = ET.fromstring(resp.read())
+        bqs = bqs_root.findall("e2service")
+        if not bqs:
+            return "Aktive Liste", cur_sref, []
+        first_bq_ref = _xml_text(bqs[0], "e2servicereference", "")
+        first_bq_name = _xml_text(bqs[0], "e2servicename", "") or "Aktive Liste"
+        if not first_bq_ref:
+            return first_bq_name, cur_sref, []
+
+        url_svcs = "http://%s:%d/web/getservices?%s" % (
+            box["ip"],
+            box["port"],
+            urllib.parse.urlencode({"sRef": first_bq_ref}),
+        )
+        req_svcs = _build_request(box, url_svcs)
+        with urllib.request.urlopen(req_svcs, timeout=timeout) as resp:
+            svcs_root = ET.fromstring(resp.read())
+        items = []
+        for sv in svcs_root.findall("e2service"):
+            s_ref = _xml_text(sv, "e2servicereference", "").strip()
+            s_name = _xml_text(sv, "e2servicename", "").strip()
+            if not s_ref or s_ref.startswith("1:64:") or s_ref.startswith("1:7:"):
+                continue
+            items.append({"sref": s_ref, "name": s_name or s_ref, "ename": ""})
+        return first_bq_name, cur_sref, items
+    except Exception:
+        return "Aktive Liste", cur_sref, []
+
+
+class RemoteBouquetScreen(Screen):
+    # Vyber stanice z prave aktivniho seznamu vzdaleneho boxu pro spusteni streamu
+    def __init__(self, session, title, items, current_sref=""):
+        Screen.__init__(self, session)
+        self.setTitle("Kanalliste")
+        self.channel_items = items or []
+        self._init_idx = 0
+
+        desktop_w = 1920
+        desktop_h = 1080
+        try:
+            sz = getDesktop(0).size()
+            desktop_w = sz.width()
+            desktop_h = sz.height()
+        except Exception:
+            pass
+
+        is_fhd = desktop_w >= 1920
+        if is_fhd:
+            win_w, win_h = 1440, 780
+            pad_x = 25
+            title_y, title_h, title_font = 16, 46, 32
+            list_y, font_sz, item_h = 74, 32, 48
+            rows_h = (630 // item_h) * item_h
+            hint_y, hint_h, hint_font = win_h - 52, 36, 24
+            col1_x, col1_w = 8, 420
+            col2_x, col2_w = 438, win_w - (2 * pad_x) - 446
+        else:
+            win_w, win_h = 980, 540
+            pad_x = 15
+            title_y, title_h, title_font = 10, 34, 22
+            list_y, font_sz, item_h = 52, 22, 34
+            rows_h = (430 // item_h) * item_h
+            hint_y, hint_h, hint_font = win_h - 40, 28, 16
+            col1_x, col1_w = 6, 290
+            col2_x, col2_w = 304, win_w - (2 * pad_x) - 310
+
+        pos_x = max(0, (desktop_w - win_w) // 2)
+        pos_y = max(0, (desktop_h - win_h) // 2)
+        list_w = win_w - (2 * pad_x)
+
+        self.skin = (
+            '<screen name="RemoteBouquetScreen" position="%d,%d" size="%d,%d" title="Kanalliste">'
+            '<widget source="title_text" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" valign="center" noWrap="1" />'
+            '<widget name="list" position="%d,%d" size="%d,%d" font="Regular;%d" itemHeight="%d" scrollbarMode="showOnDemand" enableWrapAround="1" />'
+            '<widget source="hint_text" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" valign="center" noWrap="1" />'
+            "</screen>"
+        ) % (
+            pos_x,
+            pos_y,
+            win_w,
+            win_h,
+            pad_x,
+            title_y,
+            list_w,
+            title_h,
+            title_font,
+            pad_x,
+            list_y,
+            list_w,
+            rows_h,
+            font_sz,
+            item_h,
+            pad_x,
+            hint_y,
+            list_w,
+            hint_h,
+            hint_font,
+        )
+
+        norm_cur = _normalize_sref(current_sref) if current_sref else ""
+        flags = RT_HALIGN_LEFT | RT_VALIGN_CENTER
+        mc_entries = []
+        for idx, ch in enumerate(self.channel_items):
+            is_cur = bool(norm_cur and _normalize_sref(ch.get("sref") or "") == norm_cur)
+            if is_cur:
+                self._init_idx = idx
+                row_col = 0x00FFDD33
+                row_col_sel = 0x00FFEE55
+            else:
+                row_col = None
+                row_col_sel = None
+            mc_entries.append(
+                [
+                    ch,
+                    MultiContentEntryText(
+                        pos=(col1_x, 0),
+                        size=(col1_w, item_h),
+                        font=0,
+                        flags=flags,
+                        text=str(ch.get("name") or ""),
+                        color=row_col,
+                        color_sel=row_col_sel,
+                    ),
+                    MultiContentEntryText(
+                        pos=(col2_x, 0),
+                        size=(col2_w, item_h),
+                        font=0,
+                        flags=flags,
+                        text=str(ch.get("ename") or ""),
+                        color=row_col if is_cur else 0x00AAAAAA,
+                        color_sel=row_col_sel if is_cur else 0x00DDDDDD,
+                    ),
+                ]
+            )
+
+        self["title_text"] = StaticText(str(title or ""))
+        self["hint_text"] = StaticText("OK = Stream starten  |  EXIT = zurück")
+        self["list"] = MenuList(
+            mc_entries,
+            enableWrapAround=True,
+            content=eListboxPythonMultiContent,
+        )
+        self["list"].l.setFont(0, gFont("Regular", font_sz))
+        self["list"].l.setItemHeight(item_h)
+
+        self["actions"] = ActionMap(
+            ["OkCancelActions"],
+            {
+                "ok": self.keyOk,
+                "cancel": self.keyCancel,
+            },
+            -2,
+        )
+        self.onLayoutFinish.append(self._select_initial)
+
+    def _select_initial(self):
+        try:
+            if self._init_idx > 0 and self._init_idx < len(self.channel_items):
+                self["list"].moveToIndex(self._init_idx)
+        except Exception:
+            pass
+
+    def keyOk(self):
+        cur = self["list"].getCurrent()
+        if cur and isinstance(cur[0], dict):
+            self.close(cur[0])
+
+    def keyCancel(self):
+        self.close(None)
+
+
+def open_remote_stream_or_bouquet(session, box, spec=None):
+    # Pokud vzdaleny box prave nahrava, seznam se nezobrazi - rovnou streamujeme nahravany kanal
+    rec_info = get_remote_recording_info(box)
+    is_rec_now = (
+        (isinstance(spec, dict) and spec.get("mode") == "REC")
+        or (rec_info[0] != 0)
+    )
+    if is_rec_now:
+        rec_spec = spec if (isinstance(spec, dict) and spec.get("mode") == "REC") else {
+            "mode": "REC",
+            "sname": rec_info[1],
+            "ename": rec_info[2],
+            "raw_sref": rec_info[4],
+        }
+
+        def _after_rec_notice(_res=None):
+            start_remote_box_stream(session, box, spec=rec_spec, guard_recording=False)
+
+        session.openWithCallback(
+            _after_rec_notice,
+            DarkOverlayNoticeScreen,
+            "Liste wird nicht angezeigt - Box nimmt auf!",
+            timeout=2,
+            border_color="#00ffcc33",
+            text_color="#00ffcc33",
+        )
+        return
+
+    # Jinak nacteme aktivni seznam kanalu vzdaleneho boxu a nechame uzivatele vybrat
+    state = {"done": False, "bname": "", "cur_sref": "", "items": []}
+
+    def _on_bq_loaded(_res=None):
+        if not state["items"]:
+            session.open(
+                MessageBox,
+                "Kanalliste von Box %s konnte nicht geladen werden." % box["name"],
+                MessageBox.TYPE_INFO,
+                timeout=4,
+            )
+            return
+        tag = box.get("tag", box["name"][:2].upper())
+        title_txt = "Kanalliste [%s] - %s" % (tag, state["bname"] or "Aktive Liste")
+
+        def _on_chan_picked(ch):
+            if not isinstance(ch, dict) or not ch.get("sref"):
+                return
+            ch_spec = {
+                "mode": "CHAN",
+                "raw_sref": str(ch["sref"]),
+                "sname": str(ch.get("name") or ""),
+                "ename": str(ch.get("ename") or ""),
+            }
+            start_remote_box_stream(session, box, spec=ch_spec, guard_recording=True)
+
+        session.openWithCallback(
+            _on_chan_picked,
+            RemoteBouquetScreen,
+            title_txt,
+            state["items"],
+            current_sref=state["cur_sref"],
+        )
+
+    wait_dlg = None
+    try:
+        wait_dlg = session.openWithCallback(
+            _on_bq_loaded,
+            MessageBox,
+            "Lade Kanalliste...\n(%s)" % box["name"],
+            MessageBox.TYPE_INFO,
+            enable_input=False,
+        )
+    except Exception:
+        wait_dlg = None
+
+    def _worker():
+        try:
+            bname, cur_sref, items = _fetch_remote_active_bouquet(box, timeout=4.0)
+            state["bname"] = bname
+            state["cur_sref"] = cur_sref
+            state["items"] = items
+        except Exception:
+            state["items"] = []
+        finally:
+            state["done"] = True
+
+    poll_timer = eTimer()
+    _ACTIVE_POLL_TIMERS.append(poll_timer)
+
+    def _check_done():
+        if not state["done"]:
+            return
+        try:
+            poll_timer.stop()
+        except Exception:
+            pass
+        try:
+            _ACTIVE_POLL_TIMERS.remove(poll_timer)
+        except Exception:
+            pass
+        if wait_dlg is not None:
+            try:
+                wait_dlg.close()
+                return
+            except Exception:
+                pass
+        _on_bq_loaded()
+
+    poll_timer.callback.append(_check_done)
+    poll_timer.start(150, False)
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def start_remote_box_stream(session, box, spec=None, guard_recording=False):
     state = {
         "done": False,
         "ok": False,
@@ -9535,12 +9988,24 @@ def start_remote_box_stream(session, box, spec=None):
 
     def _on_wait_closed(_res=None):
         if state["ok"] and state["url"]:
-            session.open(
+            def _on_player_closed(res=None):
+                if res == "REC_GUARD":
+                    session.open(
+                        MessageBox,
+                        "Achtung! Der Receiver hat jetzt eine Aufnahme geplant!",
+                        MessageBox.TYPE_WARNING,
+                        timeout=6,
+                    )
+
+            session.openWithCallback(
+                _on_player_closed,
                 RemoteStreamPlayerScreen,
                 state["url"],
                 state["sref"],
                 state["title"],
                 is_file_stream=state["is_file"],
+                stream_box=box,
+                guard_recording=bool(guard_recording),
             )
         else:
             mtype = MessageBox.TYPE_INFO if state["is_info"] else MessageBox.TYPE_ERROR
@@ -9566,6 +10031,22 @@ def start_remote_box_stream(session, box, spec=None):
     def _worker():
         try:
             tag = box.get("tag", box["name"][:2].upper())
+            # 0. Pokud uzivatel vybral konkretni kanal ze seznamu vzdaleneho boxu
+            if isinstance(spec, dict) and spec.get("mode") == "CHAN" and spec.get("raw_sref"):
+                ch_sref = str(spec["raw_sref"]).strip()
+                stream_url = _resolve_remote_stream_url(box, ch_sref, timeout=5)
+                detail = _format_station_event(spec.get("sname", ""), spec.get("ename", ""))
+                state["url"] = stream_url
+                state["sref"] = ch_sref
+                state["title"] = (
+                    "STREAM [%s]: %s" % (tag, detail)
+                    if detail
+                    else "STREAM [%s]" % tag
+                )
+                state["is_file"] = False
+                state["ok"] = True
+                return
+
             # 1. Pokud vzdaleny box prave nahrava, streamujeme nahravany kanal
             if isinstance(spec, dict) and spec.get("mode") == "REC" and spec.get("raw_sref"):
                 rec_sref = str(spec["raw_sref"]).strip()
@@ -9706,7 +10187,7 @@ def on_box_selected(
 
     if action == "STREAM_BOX":
         stream_box, stream_spec = payload
-        start_remote_box_stream(session, stream_box, spec=stream_spec)
+        open_remote_stream_or_bouquet(session, stream_box, spec=stream_spec)
         return
 
     if action == "DELETE":

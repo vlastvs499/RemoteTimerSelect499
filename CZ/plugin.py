@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.50 cz
+# Remote Timer Select - ver.4.51 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.50"
+PLUGIN_VERSION = "4.51"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -9725,7 +9725,7 @@ class RemoteBouquetScreen(Screen):
     def __init__(self, session, title, items, current_sref=""):
         Screen.__init__(self, session)
         self.setTitle("Seznam kanálů")
-        self.items = items or []
+        self.channel_items = items or []
         self._init_idx = 0
 
         desktop_w = 1920
@@ -9793,7 +9793,7 @@ class RemoteBouquetScreen(Screen):
         norm_cur = _normalize_sref(current_sref) if current_sref else ""
         flags = RT_HALIGN_LEFT | RT_VALIGN_CENTER
         mc_entries = []
-        for idx, ch in enumerate(self.items):
+        for idx, ch in enumerate(self.channel_items):
             is_cur = bool(norm_cur and _normalize_sref(ch.get("sref") or "") == norm_cur)
             if is_cur:
                 self._init_idx = idx
@@ -9848,7 +9848,7 @@ class RemoteBouquetScreen(Screen):
 
     def _select_initial(self):
         try:
-            if self._init_idx > 0 and self._init_idx < len(self.items):
+            if self._init_idx > 0 and self._init_idx < len(self.channel_items):
                 self["list"].moveToIndex(self._init_idx)
         except Exception:
             pass
