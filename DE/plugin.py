@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.52 de
+# Remote Timer Select - ver.4.53 de
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.52"
+PLUGIN_VERSION = "4.53"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -3625,6 +3625,8 @@ class RemoteStreamPlayerScreen(Screen):
         epg_begin=0,
         epg_end=0,
         title_prefix="",
+        bouquet_items=None,
+        bouquet_title="",
     ):
         Screen.__init__(self, session)
         self.setTitle("")
@@ -3650,6 +3652,11 @@ class RemoteStreamPlayerScreen(Screen):
         self._epg_begin = int(epg_begin or 0)
         self._epg_end = int(epg_end or 0)
         self._title_prefix = str(title_prefix or '').strip()
+        self._bouquet_items = list(bouquet_items) if bouquet_items else []
+        self._bouquet_title = str(bouquet_title or '').strip()
+        self._bouquet_open = False
+        self._bouquet_dlg = None
+        self._switch_poll_timer = None
 
         desktop_w = 1920
         desktop_h = 1080
@@ -3715,7 +3722,11 @@ class RemoteStreamPlayerScreen(Screen):
         if self.is_recording:
             self["stream_hint"] = Label("OK / INFO = Leiste  |  PLAY/PAUSE  |  LINKS/RECHTS = ±15s  |  1/3 4/6 7/9 = Sprung  |  EXIT / STOP = zurück")
         else:
-            self["stream_hint"] = Label("OK / INFO = Leiste   |   EXIT / STOP = zurück zum TV")
+            self["stream_hint"] = Label(
+                "OK / INFO = Leiste  |  PFEILE = Liste  |  EXIT / STOP = zurück zum TV"
+                if self._bouquet_items
+                else "OK / INFO = Leiste   |   EXIT / STOP = zurück zum TV"
+            )
 
         action_map_dict = {
             "ok": self.keyToggleBar,
@@ -3754,6 +3765,16 @@ class RemoteStreamPlayerScreen(Screen):
                     "6": lambda: self._queue_number_seek(1, "selfdefined_46", 60),
                     "7": lambda: self._queue_number_seek(-1, "selfdefined_79", 300),
                     "9": lambda: self._queue_number_seek(1, "selfdefined_79", 300),
+                }
+            )
+        elif self._bouquet_items and self.stream_box is not None:
+            action_contexts.append("DirectionActions")
+            action_map_dict.update(
+                {
+                    "up": self.keyOpenBouquet,
+                    "down": self.keyOpenBouquet,
+                    "left": self.keyOpenBouquet,
+                    "right": self.keyOpenBouquet,
                 }
             )
 
@@ -4054,6 +4075,13 @@ class RemoteStreamPlayerScreen(Screen):
             should_stop = False
         if should_stop:
             self._rec_guard_triggered = True
+            if self._bouquet_dlg is not None:
+                try:
+                    self._bouquet_dlg.close(None)
+                except Exception:
+                    pass
+                self._bouquet_dlg = None
+                self._bouquet_open = False
             self._restore_old_service()
             self.close("REC_GUARD")
 
@@ -4067,6 +4095,12 @@ class RemoteStreamPlayerScreen(Screen):
         self._stop_hide_timer()
         self._stop_pos_timer()
         self._stop_rec_guard_timer()
+        if self._switch_poll_timer is not None:
+            try:
+                self._switch_poll_timer.stop()
+            except Exception:
+                pass
+            self._switch_poll_timer = None
         try:
             self.session.nav.stopService()
         except Exception:
@@ -4089,6 +4123,147 @@ class RemoteStreamPlayerScreen(Screen):
             MessageBox.TYPE_INFO,
             timeout=5,
         )
+
+    def keyOpenBouquet(self):
+        if (
+            self.is_recording
+            or self._restored
+            or self._bouquet_open
+            or not self._bouquet_items
+            or self.stream_box is None
+        ):
+            return
+        self._bouquet_open = True
+        # Aktualizace EPG z lokalni cache pri znovuotevreni seznamu
+        now_epg = int(time.time())
+        for it in self._bouquet_items:
+            if not isinstance(it, dict):
+                continue
+            le_n, le_b, le_d = _lookup_local_epg_now(it.get("sref") or "", now_ts=now_epg)
+            if le_n:
+                it["ename"] = le_n
+            if le_b > 0 and le_d > 0:
+                it["ebegin"] = le_b
+                it["edur"] = le_d
+
+        def _on_bq_closed(picked):
+            self._bouquet_open = False
+            self._bouquet_dlg = None
+            if self._restored or not isinstance(picked, dict) or not picked.get("sref"):
+                return
+            new_sref = str(picked["sref"]).strip()
+            if _normalize_sref(new_sref) == _normalize_sref(self.target_sref):
+                self._show_bar()
+                return
+            self._switch_to_bouquet_channel(picked)
+
+        try:
+            self._bouquet_dlg = self.session.openWithCallback(
+                _on_bq_closed,
+                RemoteBouquetScreen,
+                self._bouquet_title,
+                self._bouquet_items,
+                current_sref=self.target_sref,
+            )
+        except Exception:
+            self._bouquet_open = False
+            self._bouquet_dlg = None
+
+    def _switch_to_bouquet_channel(self, ch):
+        if self._restored or self.stream_box is None:
+            return
+        new_sref = str(ch.get("sref") or "").strip()
+        if not new_sref:
+            return
+        ch_sname = str(ch.get("name") or "").strip()
+        ch_ename = str(ch.get("ename") or "").strip()
+        ch_eb = int(ch.get("ebegin") or 0)
+        ch_ed = int(ch.get("edur") or 0)
+        ch_ee = (ch_eb + ch_ed) if (ch_eb > 0 and ch_ed > 0) else 0
+        if not ch_ename or not ch_eb or not ch_ee:
+            le_n, le_b, le_d = _lookup_local_epg_now(new_sref)
+            if not ch_ename and le_n:
+                ch_ename = le_n
+            if (not ch_eb or not ch_ee) and le_b > 0 and le_d > 0:
+                ch_eb, ch_ee = le_b, le_b + le_d
+
+        sw_state = {"done": False, "url": "", "err": ""}
+
+        def _sw_worker():
+            try:
+                sw_state["url"] = _resolve_remote_stream_url(
+                    self.stream_box, new_sref, timeout=5
+                )
+            except Exception as e:
+                sw_state["err"] = str(e)
+            finally:
+                sw_state["done"] = True
+
+        if self._switch_poll_timer is not None:
+            try:
+                self._switch_poll_timer.stop()
+            except Exception:
+                pass
+            self._switch_poll_timer = None
+
+        sw_timer = eTimer()
+        self._switch_poll_timer = sw_timer
+
+        def _check_sw():
+            if not sw_state["done"]:
+                return
+            try:
+                sw_timer.stop()
+            except Exception:
+                pass
+            if self._switch_poll_timer is sw_timer:
+                self._switch_poll_timer = None
+            if self._restored:
+                return
+            if not sw_state["url"]:
+                if sw_state["err"]:
+                    self.session.open(
+                        MessageBox,
+                        "Stream konnte nicht umgeschaltet werden:\n%s" % sw_state["err"],
+                        MessageBox.TYPE_ERROR,
+                        timeout=4,
+                    )
+                return
+            tag = self.stream_box.get("tag", self.stream_box["name"][:2].upper())
+            detail = _format_station_event(ch_sname, ch_ename)
+            self.stream_url = sw_state["url"]
+            self.target_sref = new_sref
+            self.is_file_stream = False
+            self._title_prefix = (
+                ("STREAM [%s]: %s" % (tag, ch_sname)) if ch_sname else ("STREAM [%s]" % tag)
+            )
+            self._epg_begin = ch_eb
+            self._epg_end = ch_ee
+            self.title_txt = (
+                "STREAM [%s]: %s" % (tag, detail)
+                if detail
+                else "STREAM [%s]" % tag
+            )
+            try:
+                self["stream_title"].setText(self.title_txt)
+            except Exception:
+                pass
+            try:
+                self.session.nav.stopService()
+            except Exception:
+                pass
+            try:
+                play_ref = _build_stream_sref(
+                    self.stream_url, self.target_sref, is_file_stream=False
+                )
+                self.session.nav.playService(play_ref)
+            except Exception:
+                pass
+            self._show_bar()
+
+        sw_timer.callback.append(_check_sw)
+        sw_timer.start(100, False)
+        threading.Thread(target=_sw_worker, daemon=True).start()
 
     def keyExit(self):
         self._restore_old_service()
@@ -9943,7 +10118,7 @@ class RemoteBouquetScreen(Screen):
             )
 
         self["title_text"] = StaticText(str(title or ""))
-        self["hint_text"] = StaticText("OK = Stream starten  |  EXIT = zurück")
+        self["hint_text"] = StaticText("OK = Stream starten  |  LINKS/RECHTS = Seite  |  EXIT = zurück")
         self["list"] = MenuList(
             mc_entries,
             enableWrapAround=True,
@@ -9953,10 +10128,14 @@ class RemoteBouquetScreen(Screen):
         self["list"].l.setItemHeight(item_h)
 
         self["actions"] = ActionMap(
-            ["OkCancelActions"],
+            ["OkCancelActions", "DirectionActions"],
             {
                 "ok": self.keyOk,
                 "cancel": self.keyCancel,
+                "up": self.keyUp,
+                "down": self.keyDown,
+                "left": self.keyPageUp,
+                "right": self.keyPageDown,
             },
             -2,
         )
@@ -9966,6 +10145,30 @@ class RemoteBouquetScreen(Screen):
         try:
             if self._init_idx > 0 and self._init_idx < len(self.channel_items):
                 self["list"].moveToIndex(self._init_idx)
+        except Exception:
+            pass
+
+    def keyUp(self):
+        try:
+            self["list"].up()
+        except Exception:
+            pass
+
+    def keyDown(self):
+        try:
+            self["list"].down()
+        except Exception:
+            pass
+
+    def keyPageUp(self):
+        try:
+            self["list"].pageUp()
+        except Exception:
+            pass
+
+    def keyPageDown(self):
+        try:
+            self["list"].pageDown()
         except Exception:
             pass
 
@@ -10043,7 +10246,14 @@ def open_remote_stream_or_bouquet(session, box, spec=None):
                 "ebegin": eb,
                 "eend": (eb + ed) if (eb > 0 and ed > 0) else 0,
             }
-            start_remote_box_stream(session, box, spec=ch_spec, guard_recording=True)
+            start_remote_box_stream(
+                session,
+                box,
+                spec=ch_spec,
+                guard_recording=True,
+                bouquet_items=state["items"],
+                bouquet_title=title_txt,
+            )
 
         session.openWithCallback(
             _on_chan_picked,
@@ -10103,7 +10313,7 @@ def open_remote_stream_or_bouquet(session, box, spec=None):
     threading.Thread(target=_worker, daemon=True).start()
 
 
-def start_remote_box_stream(session, box, spec=None, guard_recording=False):
+def start_remote_box_stream(session, box, spec=None, guard_recording=False, bouquet_items=None, bouquet_title=""):
     state = {
         "done": False,
         "ok": False,
@@ -10141,6 +10351,8 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False):
                 epg_begin=state["epg_begin"],
                 epg_end=state["epg_end"],
                 title_prefix=state["title_prefix"],
+                bouquet_items=bouquet_items,
+                bouquet_title=bouquet_title,
             )
         else:
             mtype = MessageBox.TYPE_INFO if state["is_info"] else MessageBox.TYPE_ERROR
