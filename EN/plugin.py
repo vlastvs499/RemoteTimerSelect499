@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.59 en
+# Remote Timer Select - ver.4.61 en
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.59"
+PLUGIN_VERSION = "4.61"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -790,7 +790,7 @@ def _extract_timer_rel_info(timer_item):
     if not raw_fn:
         t_obj = timer_item.get("local_obj")
         if t_obj is not None:
-            raw_fn = str(getattr(t_obj, "Filename", "") or "").strip()
+            raw_fn = _get_timer_entry_filename(t_obj)
             if raw_fn.lower() == "none":
                 raw_fn = ""
 
@@ -837,6 +837,19 @@ def _extract_timer_rel_info(timer_item):
                     break
 
     return ts_path, basename, dir_part, rel_sub
+
+
+def _get_timer_entry_filename(timer_obj):
+    if timer_obj is None:
+        return ""
+    for attr in ("Filename", "PVRFilename"):
+        try:
+            val = str(getattr(timer_obj, attr, "") or "").strip()
+            if val and val.lower() != "none":
+                return val
+        except Exception:
+            pass
+    return ""
 
 
 def _find_recording_on_local_fs(timer_item, physical_only=False):
@@ -1323,7 +1336,7 @@ def _on_local_timer_state_change(timer_obj):
             return
         t_snapshot = {
             "is_local": True,
-            "filename": str(getattr(timer_obj, "Filename", "") or ""),
+            "filename": _get_timer_entry_filename(timer_obj),
             "dirname": str(getattr(timer_obj, "dirname", "") or ""),
             "name": str(getattr(timer_obj, "name", "") or ""),
             "begin": int(getattr(timer_obj, "begin", 0) or 0),
@@ -10990,9 +11003,9 @@ def open_remote_stream_box_selector(session):
                     b, rem_rec_end
                 )
                 if rem_trunc_state == "INFINITE":
-                    rem_blink = ("INF", "neúplné!")
+                    rem_blink = ("INF", "incomplete!")
                 elif rem_trunc_state == "NORMAL":
-                    rem_blink = " (neúplné!)"
+                    rem_blink = " (incomplete!)"
                 rem_status = {
                     "mode": "REC",
                     "sname": rem_rec_sname,
@@ -11370,7 +11383,7 @@ def fetch_local_timers(session):
             ):
                 state_str = "0"
             name = str(getattr(t, "name", "Untitled") or "Untitled")
-            filename = str(getattr(t, "Filename", "") or "")
+            filename = _get_timer_entry_filename(t)
             sref_obj = getattr(t, "service_ref", None)
             if sref_obj and hasattr(sref_obj, "getServiceName"):
                 sname = sref_obj.getServiceName() or "Unknown channel"
@@ -11762,7 +11775,7 @@ def _delete_local_recording_raw(timer_item):
     if not filename:
         t_obj = timer_item.get("local_obj")
         if t_obj is not None:
-            filename = str(getattr(t_obj, "Filename", "") or "")
+            filename = _get_timer_entry_filename(t_obj)
     if not filename:
         return False, "Recording file path not found"
 
@@ -12844,6 +12857,40 @@ def _is_tuner_switch_notification(args, kwargs):
         return False
 
 
+_TIMER_FILENAME_COMPAT_HOOKED = False
+
+
+class _TimerFilenameCompatDescriptor(object):
+    # Non-data deskriptor: na starsim OpenATV nerusi zapis/cteni self.Filename,
+    # na OpenATV 8.0 (kde chybi Filename a je PVRFilename) zabrani padu MovieList.pyc
+    def __get__(self, obj, objtype=None):
+        if obj is None:
+            return self
+        try:
+            val = getattr(obj, "PVRFilename", "")
+            if val is None:
+                return ""
+            return str(val)
+        except Exception:
+            return ""
+
+
+def install_recordtimer_filename_compat_hook():
+    global _TIMER_FILENAME_COMPAT_HOOKED
+    if _TIMER_FILENAME_COMPAT_HOOKED:
+        return
+    try:
+        mod = __import__("RecordTimer", fromlist=["RecordTimerEntry"])
+        cls = getattr(mod, "RecordTimerEntry", None)
+        if cls is None:
+            return
+        if not hasattr(cls, "Filename"):
+            cls.Filename = _TimerFilenameCompatDescriptor()
+        _TIMER_FILENAME_COMPAT_HOOKED = True
+    except Exception:
+        pass
+
+
 def install_notification_timeout_hook():
     global _NOTIF_HOOKED
     if _NOTIF_HOOKED:
@@ -13068,6 +13115,7 @@ def on_session_start(reason, **kwargs):
         install_live_red_stream_hook()
         install_epg_list_marks_hook()
         install_notification_timeout_hook()
+        install_recordtimer_filename_compat_hook()
         apply_plugin_enabled_state()
     elif reason == 1:
         stop_cache_timer()
