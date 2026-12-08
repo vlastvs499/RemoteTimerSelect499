@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.62 en
+# Remote Timer Select - ver.4.63 en
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.62"
+PLUGIN_VERSION = "4.63"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -1757,6 +1757,40 @@ def _lookup_local_epg_now(sref_str, now_ts=None):
     except Exception:
         pass
     return "", 0, 0
+
+
+def _lookup_local_epg_full(sref_str, now_ts=None):
+    # Vyhledani aktualniho poradu vcetne popisu a EIT z lokalniho eEPGCache
+    raw_sref = str(sref_str or "").strip()
+    if not raw_sref:
+        return "", 0, 0, "", 0
+    if now_ts is None:
+        now_ts = int(time.time())
+    cands = [raw_sref]
+    norm_sref = _normalize_sref(raw_sref)
+    if norm_sref and norm_sref not in cands:
+        cands.append(norm_sref)
+    try:
+        from enigma import eEPGCache
+
+        epg = eEPGCache.getInstance()
+        if epg is not None:
+            for cand in cands:
+                try:
+                    ev = epg.lookupEventTime(eServiceReference(cand), now_ts)
+                    if ev is not None:
+                        ename = str(ev.getEventName() or "").strip()
+                        eb = int(ev.getBeginTime() or 0)
+                        ed = int(ev.getDuration() or 0)
+                        desc = str(ev.getShortDescription() or "").strip()
+                        eit = int(ev.getEventId() or 0)
+                        if ename or (eb > 0 and ed > 0):
+                            return ename, eb, ed, desc, eit
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return "", 0, 0, "", 0
 
 
 def _format_hhmm_range(begin_ts, end_ts):
@@ -3994,6 +4028,7 @@ class RemoteStreamPlayerScreen(Screen):
         title_prefix="",
         bouquet_items=None,
         bouquet_title="",
+        is_remote_rec=False,
     ):
         Screen.__init__(self, session)
         self.setTitle("")
@@ -4002,6 +4037,8 @@ class RemoteStreamPlayerScreen(Screen):
         self.title_txt = str(title_txt or "STREAM")
         self.is_file_stream = bool(is_file_stream)
         self.is_recording = bool(is_recording)
+        self._is_remote_rec = bool(is_remote_rec and not is_recording)
+        self._remote_rec_started_m = time.monotonic() if self._is_remote_rec else 0.0
         self.old_service = None
         self._restored = False
         self._bar_visible = True
@@ -4053,8 +4090,33 @@ class RemoteStreamPlayerScreen(Screen):
             hint_y, hint_h, hint_font = bar_y + 50, 30, 17 if self.is_recording else 18
 
         inner_w = bar_w - (2 * pad_x)
-        title_w = (inner_w - time_w - 16) if time_w else inner_w
         time_x = bar_x + pad_x + inner_w - time_w
+        rec_dot_sz = 18 if is_fhd else 13
+        rec_lbl_w = 90 if is_fhd else 66
+        rec_gap = 8 if is_fhd else 6
+        rec_time_gap = 14 if is_fhd else 10
+        rec_lbl_x = time_x - rec_lbl_w - rec_time_gap
+        rec_dot_x = rec_lbl_x - rec_dot_sz - rec_gap
+        rec_dot_y = title_y + max(0, (title_h - rec_dot_sz) // 2)
+        if self.is_recording:
+            title_w = (inner_w - time_w - 16) if time_w else inner_w
+            rec_widget_xml = ""
+        else:
+            title_w = max(200, (rec_dot_x - (16 if is_fhd else 12)) - (bar_x + pad_x))
+            rec_widget_xml = (
+                '<widget name="rec_dot" position="%d,%d" size="%d,%d" backgroundColor="#00ff3333" zPosition="2" />'
+                '<widget name="rec_lbl" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ff3333" backgroundColor="#18000000" transparent="1" halign="left" valign="center" noWrap="1" zPosition="2" />'
+            ) % (
+                rec_dot_x,
+                rec_dot_y,
+                rec_dot_sz,
+                rec_dot_sz,
+                rec_lbl_x,
+                title_y,
+                rec_lbl_w,
+                title_h,
+                title_font,
+            )
         time_widget_xml = (
             '<widget name="stream_time" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffffff" backgroundColor="#18000000" transparent="1" halign="right" valign="center" noWrap="1" zPosition="2" />'
             % (time_x, title_y, time_w, title_h, title_font)
@@ -4064,6 +4126,7 @@ class RemoteStreamPlayerScreen(Screen):
             '<screen name="RemoteStreamPlayerScreen" position="0,0" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#ff000000">'
             '<widget name="bar_bg" position="%d,%d" size="%d,%d" backgroundColor="#18000000" zPosition="1" />'
             '<widget name="stream_title" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" zPosition="2" />'
+            "%s"
             "%s"
             '<widget name="stream_hint" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00cccccc" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" zPosition="2" />'
             "</screen>"
@@ -4079,6 +4142,7 @@ class RemoteStreamPlayerScreen(Screen):
             title_w,
             title_h,
             title_font,
+            rec_widget_xml,
             time_widget_xml,
             bar_x + pad_x,
             hint_y,
@@ -4089,6 +4153,9 @@ class RemoteStreamPlayerScreen(Screen):
 
         self["bar_bg"] = Label("")
         self["stream_title"] = Label(self.title_txt)
+        if not self.is_recording:
+            self["rec_dot"] = Label("")
+            self["rec_lbl"] = Label("REC")
         self["stream_time"] = Label("")
         if self.is_recording:
             self["stream_hint"] = Label("OK / INFO = bar  |  PLAY/PAUSE  |  LEFT/RIGHT = ±15s  |  1/3 4/6 7/9 = jump  |  EXIT / STOP = back")
@@ -4151,11 +4218,35 @@ class RemoteStreamPlayerScreen(Screen):
 
         self["actions"] = ActionMap(action_contexts, action_map_dict, -2)
 
+        self.onLayoutFinish.append(self._update_remote_rec_badge)
         self.onFirstExecBegin.append(self._start_stream)
         self.onClose.append(self._restore_old_service)
 
     def _bar_widgets(self):
         return ("bar_bg", "stream_title", "stream_time", "stream_hint")
+
+    def _update_remote_rec_badge(self):
+        if self.is_recording:
+            return
+        if (
+            self._is_remote_rec
+            and self.stream_box is not None
+            and (time.monotonic() - self._remote_rec_started_m) >= 15.0
+        ):
+            try:
+                if get_remote_recording_info(self.stream_box)[0] == 0:
+                    self._is_remote_rec = False
+            except Exception:
+                pass
+        show_rec = bool(self._is_remote_rec and self._bar_visible)
+        for wname in ("rec_dot", "rec_lbl"):
+            try:
+                if show_rec:
+                    self[wname].show()
+                else:
+                    self[wname].hide()
+            except Exception:
+                pass
 
     def _stop_hide_timer(self):
         if self._hide_timer is not None:
@@ -4285,6 +4376,7 @@ class RemoteStreamPlayerScreen(Screen):
                 self[wname].show()
             except Exception:
                 pass
+        self._update_remote_rec_badge()
         self._restart_hide_timer()
 
     def _hide_bar(self):
@@ -4295,6 +4387,7 @@ class RemoteStreamPlayerScreen(Screen):
                 self[wname].hide()
             except Exception:
                 pass
+        self._update_remote_rec_badge()
 
     def keyToggleBar(self):
         if self.is_recording and self._pending_seek_sec != 0:
@@ -4514,7 +4607,7 @@ class RemoteStreamPlayerScreen(Screen):
         self._stream_retry_count = 0
         self._play_current_stream(
             with_delay=False,
-            allow_retry=False,
+            allow_retry=bool(self._is_remote_rec),
         )
         if self.is_recording:
             try:
@@ -4642,7 +4735,55 @@ class RemoteStreamPlayerScreen(Screen):
         def _on_bq_closed(picked):
             self._bouquet_open = False
             self._bouquet_dlg = None
-            if self._restored or not isinstance(picked, dict) or not picked.get("sref"):
+            if self._restored:
+                return
+            if (
+                isinstance(picked, tuple)
+                and len(picked) == 2
+                and picked[0] == "REC"
+                and isinstance(picked[1], dict)
+                and picked[1].get("sref")
+            ):
+                rec_ch = picked[1]
+                # Uvolnime tuner vzdaleneho boxu a pozastavime hlidac po dobu nastaveni zaznamu
+                self._stream_gen += 1
+                self._stop_play_delay_timer()
+                self._stop_retry_check_timer()
+                self._stop_rec_guard_timer()
+                try:
+                    self.session.nav.stopService()
+                except Exception:
+                    pass
+
+                def _on_rec_cancel():
+                    if self._restored:
+                        return
+                    if self.guard_recording and self._rec_guard_timer is None:
+                        try:
+                            self._rec_guard_timer = eTimer()
+                            self._rec_guard_timer.callback.append(self._check_remote_rec_guard)
+                            self._rec_guard_timer.start(5000, False)
+                        except Exception:
+                            self._rec_guard_timer = None
+                    self._stream_retry_count = 0
+                    self._play_current_stream(with_delay=False, allow_retry=True)
+                    self._show_bar()
+
+                def _on_rec_started(rec_spec):
+                    if self._restored:
+                        return
+                    self._switch_to_recorded_channel(rec_spec)
+
+                _start_instant_rec_from_bouquet_channel(
+                    self.session,
+                    self.stream_box,
+                    rec_ch,
+                    on_rec_started=_on_rec_started,
+                    on_cancel=_on_rec_cancel,
+                )
+                return
+
+            if not isinstance(picked, dict) or not picked.get("sref"):
                 return
             new_sref = str(picked["sref"]).strip()
             if _normalize_sref(new_sref) == _normalize_sref(self.target_sref):
@@ -4763,6 +4904,110 @@ class RemoteStreamPlayerScreen(Screen):
         sw_timer.callback.append(_check_sw)
         sw_timer.start(100, False)
         threading.Thread(target=_sw_worker, daemon=True).start()
+
+    def _switch_to_recorded_channel(self, rec_spec):
+        if self._restored or self.stream_box is None or not isinstance(rec_spec, dict):
+            return
+        rec_sref = str(rec_spec.get("raw_sref") or "").strip()
+        if not rec_sref:
+            return
+        rec_sname = str(rec_spec.get("sname") or "").strip()
+        rec_ename = str(rec_spec.get("ename") or "").strip()
+        rec_eb = int(rec_spec.get("ebegin") or 0)
+        rec_ee = int(rec_spec.get("eend") or 0)
+        le_n, le_b, le_d = _lookup_local_epg_now(rec_sref)
+        if not rec_ename and le_n:
+            rec_ename = le_n
+        if le_b > 0 and le_d > 0:
+            rec_eb, rec_ee = le_b, le_b + le_d
+
+        self.guard_recording = False
+        self._stop_rec_guard_timer()
+        self._bouquet_items = []
+        self._is_remote_rec = True
+        self._remote_rec_started_m = time.monotonic()
+        try:
+            self["stream_hint"].setText("OK / INFO = bar   |   EXIT / STOP = return to TV")
+        except Exception:
+            pass
+
+        self._stream_gen += 1
+        self._stop_play_delay_timer()
+        self._stop_retry_check_timer()
+        try:
+            self.session.nav.stopService()
+        except Exception:
+            pass
+
+        sw_state = {"done": False, "url": "", "err": ""}
+
+        def _rec_sw_worker():
+            try:
+                time.sleep(0.4)
+                sw_state["url"] = _resolve_remote_stream_url(
+                    self.stream_box, rec_sref, timeout=5
+                )
+            except Exception as e:
+                sw_state["err"] = str(e)
+            finally:
+                sw_state["done"] = True
+
+        if self._switch_poll_timer is not None:
+            try:
+                self._switch_poll_timer.stop()
+            except Exception:
+                pass
+            self._switch_poll_timer = None
+
+        sw_timer = eTimer()
+        self._switch_poll_timer = sw_timer
+
+        def _check_rec_sw():
+            if not sw_state["done"]:
+                return
+            try:
+                sw_timer.stop()
+            except Exception:
+                pass
+            if self._switch_poll_timer is sw_timer:
+                self._switch_poll_timer = None
+            if self._restored:
+                return
+            if not sw_state["url"]:
+                if sw_state["err"]:
+                    self.session.open(
+                        MessageBox,
+                        "Failed to switch stream:\n%s" % sw_state["err"],
+                        MessageBox.TYPE_ERROR,
+                        timeout=4,
+                    )
+                return
+            tag = self.stream_box.get("tag", self.stream_box["name"][:2].upper())
+            detail = _format_station_event(rec_sname, rec_ename)
+            self.stream_url = sw_state["url"]
+            self.target_sref = rec_sref
+            self.is_file_stream = False
+            self._title_prefix = (
+                ("STREAM [%s]: %s" % (tag, rec_sname)) if rec_sname else ("STREAM [%s]" % tag)
+            )
+            self._epg_begin = rec_eb
+            self._epg_end = rec_ee
+            self.title_txt = (
+                "STREAM [%s]: %s" % (tag, detail)
+                if detail
+                else "STREAM [%s]" % tag
+            )
+            try:
+                self["stream_title"].setText(self.title_txt)
+            except Exception:
+                pass
+            self._stream_retry_count = 0
+            self._play_current_stream(with_delay=False, allow_retry=True)
+            self._show_bar()
+
+        sw_timer.callback.append(_check_rec_sw)
+        sw_timer.start(100, False)
+        threading.Thread(target=_rec_sw_worker, daemon=True).start()
 
     def keyExit(self):
         self._restore_old_service()
@@ -8910,6 +9155,7 @@ def send_timer_http(
     is_truncated_instant=False,
     justplay=False,
     was_infinite=False,
+    on_result_callback=None,
 ):
     now_ts = int(time.time())
     if justplay:
@@ -8938,23 +9184,43 @@ def send_timer_http(
             except Exception:
                 pass
         msg_type = MessageBox.TYPE_INFO if state["ok"] else MessageBox.TYPE_ERROR
-        timeout_sec = 6 if state["ok"] else 8
-        try:
-            session.open(MessageBox, state["msg"], msg_type, timeout=timeout_sec)
-        except Exception:
-            try:
-                from Tools import Notifications
-                Notifications.AddNotification(
-                    MessageBox, state["msg"], type=msg_type, timeout=timeout_sec
-                )
-            except Exception:
-                pass
+        timeout_sec = (3 if callable(on_result_callback) else 6) if state["ok"] else 8
         if state["ok"] and state.get("is_instant"):
             show_free_hdd_toast_async(
                 session=session,
                 box=box,
                 target_dir=state.get("remote_dir", ""),
             )
+
+        def _after_result_msg(_r=None):
+            if callable(on_result_callback):
+                try:
+                    on_result_callback(bool(state["ok"]))
+                except Exception:
+                    pass
+
+        if callable(on_result_callback):
+            try:
+                session.openWithCallback(
+                    _after_result_msg,
+                    MessageBox,
+                    state["msg"],
+                    msg_type,
+                    timeout=timeout_sec,
+                )
+            except Exception:
+                _after_result_msg()
+        else:
+            try:
+                session.open(MessageBox, state["msg"], msg_type, timeout=timeout_sec)
+            except Exception:
+                try:
+                    from Tools import Notifications
+                    Notifications.AddNotification(
+                        MessageBox, state["msg"], type=msg_type, timeout=timeout_sec
+                    )
+                except Exception:
+                    pass
 
     wait_dlg = None
     wait_txt = (
@@ -10781,7 +11047,7 @@ class RemoteBouquetScreen(Screen):
             )
 
         self["title_text"] = StaticText(str(title or ""))
-        self["hint_text"] = StaticText("OK = start stream  |  LEFT/RIGHT = page  |  EXIT = back")
+        self["hint_text"] = StaticText("OK = start stream  |  REC = instant recording  |  LEFT/RIGHT = page  |  EXIT = back")
         self["list"] = MenuList(
             mc_entries,
             enableWrapAround=True,
@@ -10791,7 +11057,13 @@ class RemoteBouquetScreen(Screen):
         self["list"].l.setItemHeight(item_h)
 
         self["actions"] = ActionMap(
-            ["OkCancelActions", "DirectionActions"],
+            [
+                "OkCancelActions",
+                "DirectionActions",
+                "InfobarInstantRecord",
+                "EPGSelectActions",
+                "MediaPlayerActions",
+            ],
             {
                 "ok": self.keyOk,
                 "cancel": self.keyCancel,
@@ -10799,6 +11071,9 @@ class RemoteBouquetScreen(Screen):
                 "down": self.keyDown,
                 "left": self.keyPageUp,
                 "right": self.keyPageDown,
+                "instantRecord": self.keyRecord,
+                "timerAdd": self.keyRecord,
+                "record": self.keyRecord,
             },
             -2,
         )
@@ -10840,8 +11115,175 @@ class RemoteBouquetScreen(Screen):
         if cur and isinstance(cur[0], dict):
             self.close(cur[0])
 
+    def keyRecord(self):
+        cur = self["list"].getCurrent()
+        if cur and isinstance(cur[0], dict):
+            self.close(("REC", cur[0]))
+
     def keyCancel(self):
         self.close(None)
+
+
+def _start_instant_rec_from_bouquet_channel(
+    session,
+    box,
+    ch,
+    on_rec_started=None,
+    on_cancel=None,
+):
+    if not isinstance(ch, dict) or not ch.get("sref") or not box:
+        if callable(on_cancel):
+            on_cancel()
+        return
+
+    ch_sref = str(ch["sref"]).strip()
+    ch_sname = str(ch.get("name") or "").strip()
+    ch_ename = str(ch.get("ename") or "").strip()
+    ch_eb = int(ch.get("ebegin") or 0)
+    ch_ed = int(ch.get("edur") or 0)
+    ch_desc = ""
+    ch_eit = 0
+
+    now_ts = int(time.time())
+    le_n, le_b, le_d, le_desc, le_eit = _lookup_local_epg_full(ch_sref, now_ts=now_ts)
+    if not ch_ename and le_n:
+        ch_ename = le_n
+    if (ch_eb <= 0 or ch_ed <= 0) and le_b > 0 and le_d > 0:
+        ch_eb, ch_ed = le_b, le_d
+    if le_desc:
+        ch_desc = le_desc
+    if le_eit:
+        ch_eit = le_eit
+
+    raw_begin = ch_eb if (ch_eb > 0 and ch_eb <= now_ts) else now_ts
+    raw_end = (ch_eb + ch_ed) if (ch_eb > 0 and ch_ed > 0) else 0
+    if raw_end <= (now_ts + 60):
+        raw_end = now_ts + 3600
+
+    timer_data = {
+        "sref": ch_sref,
+        "sname": ch_sname,
+        "raw_begin": int(raw_begin),
+        "raw_end": int(raw_end),
+        "name": ch_ename or ch_sname or "Untitled",
+        "desc": ch_desc,
+        "eit": int(ch_eit or 0),
+    }
+
+    # Prepneme vzdaleny box (pokud je zapnuty a nenahrava) na zvolenou stanici na pozadi
+    def _zap_worker():
+        try:
+            _zap_remote_box_if_awake(box, ch_sref, timeout=4)
+        except Exception:
+            pass
+
+    try:
+        threading.Thread(target=_zap_worker, daemon=True).start()
+    except Exception:
+        pass
+
+    saved_before, saved_after, saved_dir = get_box_saved_prefs(box)
+
+    def _on_margins_confirmed(margins):
+        if margins is None:
+            if callable(on_cancel):
+                on_cancel()
+            return
+        if isinstance(margins, tuple) and len(margins) == 2 and margins[0] == "ZAP_ONLY":
+            send_timer_http(
+                session,
+                box,
+                timer_data,
+                0,
+                0,
+                justplay=True,
+            )
+            if callable(on_cancel):
+                on_cancel()
+            return
+
+        m_before, m_after, is_infinite, selected_dirname = margins
+        # U okamziteho nahravani neprepisujeme ulozeny posun pred poradem pro EPG
+        save_box_prefs(box, saved_before, m_after, selected_dirname)
+
+        cur_now = int(time.time())
+        t_data = dict(timer_data)
+        if int(t_data["raw_begin"]) > cur_now:
+            t_data["raw_begin"] = cur_now
+        if int(t_data["raw_end"]) <= (cur_now + 60):
+            t_data["raw_end"] = cur_now + 3600
+
+        rec_start = cur_now
+        if is_infinite:
+            rec_end = rec_start + 86400
+        else:
+            rec_end = int(t_data["raw_end"]) + (int(m_after) * 60)
+
+        def _dispatch_send(override_ts=None):
+            final_inf = False if override_ts else bool(is_infinite)
+            final_end = int(override_ts) if override_ts else int(rec_end)
+
+            def _after_send(ok):
+                if ok and callable(on_rec_started):
+                    rec_spec = {
+                        "mode": "REC",
+                        "raw_sref": ch_sref,
+                        "sname": ch_sname,
+                        "ename": t_data["name"],
+                        "ebegin": int(t_data["raw_begin"] or 0),
+                        "eend": int(final_end),
+                    }
+                    on_rec_started(rec_spec)
+                elif (not ok) and callable(on_cancel):
+                    on_cancel()
+
+            send_timer_http(
+                session,
+                box,
+                t_data,
+                0,
+                m_after,
+                infinite=final_inf,
+                selected_dirname=selected_dirname,
+                override_end_ts=override_ts,
+                is_truncated_instant=bool(override_ts is not None),
+                was_infinite=bool(is_infinite),
+                on_result_callback=_after_send,
+            )
+
+        conflict_t = find_conflict_future_timer_for_box(
+            session, box, rec_start, rec_end, target_sref=t_data["sref"]
+        )
+        if conflict_t is not None:
+            cut_end = int(conflict_t["begin"]) - 60
+
+            def _on_warn_answer(proceed):
+                if not proceed:
+                    if callable(on_cancel):
+                        on_cancel()
+                    return
+                ov_ts = cut_end if cut_end > (rec_start + 60) else None
+                _dispatch_send(override_ts=ov_ts)
+
+            session.openWithCallback(
+                _on_warn_answer,
+                ConflictWarningScreen,
+                cut_end_ts=cut_end if cut_end > (rec_start + 60) else None,
+            )
+            return
+
+        _dispatch_send(override_ts=None)
+
+    session.openWithCallback(
+        _on_margins_confirmed,
+        RemoteTimerMarginScreen,
+        box,
+        timer_data,
+        0,
+        saved_after,
+        existing_timer=None,
+        default_dirname=saved_dir,
+    )
 
 
 def open_remote_stream_or_bouquet(session, box, spec=None):
@@ -10897,6 +11339,25 @@ def open_remote_stream_or_bouquet(session, box, spec=None):
         title_txt = "Channel list [%s] - %s" % (tag, state["bname"] or "Active list")
 
         def _on_chan_picked(ch):
+            if (
+                isinstance(ch, tuple)
+                and len(ch) == 2
+                and ch[0] == "REC"
+                and isinstance(ch[1], dict)
+                and ch[1].get("sref")
+            ):
+                _start_instant_rec_from_bouquet_channel(
+                    session,
+                    box,
+                    ch[1],
+                    on_rec_started=lambda rec_spec: start_remote_box_stream(
+                        session,
+                        box,
+                        spec=rec_spec,
+                        guard_recording=False,
+                    ),
+                )
+                return
             if not isinstance(ch, dict) or not ch.get("sref"):
                 return
             eb = int(ch.get("ebegin") or 0)
@@ -10987,6 +11448,7 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False, bouq
         "epg_begin": 0,
         "epg_end": 0,
         "is_file": False,
+        "is_remote_rec": False,
         "msg": "",
         "is_info": False,
     }
@@ -11016,6 +11478,7 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False, bouq
                 title_prefix=state["title_prefix"],
                 bouquet_items=bouquet_items,
                 bouquet_title=bouquet_title,
+                is_remote_rec=bool(state["is_remote_rec"]),
             )
         else:
             mtype = MessageBox.TYPE_INFO if state["is_info"] else MessageBox.TYPE_ERROR
@@ -11087,15 +11550,16 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False, bouq
                 detail = _format_station_event(rec_sname, rec_ename)
                 state["url"] = stream_url
                 state["sref"] = rec_sref
-                state["title_prefix"] = ("STREAM [%s] REC: %s" % (tag, rec_sname)) if rec_sname else ("STREAM [%s] REC" % tag)
+                state["title_prefix"] = ("STREAM [%s]: %s" % (tag, rec_sname)) if rec_sname else ("STREAM [%s]" % tag)
                 state["epg_begin"] = rec_eb
                 state["epg_end"] = rec_ee
                 state["title"] = (
-                    "STREAM [%s] REC: %s" % (tag, detail)
+                    "STREAM [%s]: %s" % (tag, detail)
                     if detail
-                    else "STREAM [%s] REC" % tag
+                    else "STREAM [%s]" % tag
                 )
                 state["is_file"] = False
+                state["is_remote_rec"] = True
                 state["ok"] = True
                 return
 
