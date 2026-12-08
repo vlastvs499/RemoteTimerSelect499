@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.61 de
+# Remote Timer Select - ver.4.62 de
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.61"
+PLUGIN_VERSION = "4.62"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -1323,16 +1323,335 @@ def _pull_all_remote_rec_stats_async():
         pass
 
 
+_GLOBAL_SESSION = None
+_FREE_HDD_TOAST_DLG = None
+_FREE_HDD_TOAST_SESSION = None
+_FREE_HDD_TOAST_LOCK = threading.Lock()
+_FREE_HDD_LAST_SHOWN = {}
+FREE_HDD_TOAST_TIMEOUT_MS = 4000
+FREE_HDD_DEDUP_SEC = 10.0
+
+
+def _format_short_folder_label(path_str, default_label):
+    raw = str(path_str or "").strip()
+    if not raw or raw.lower() == "none":
+        return default_label
+    clean = raw.rstrip("/")
+    if not clean:
+        return "/"
+    base = os.path.basename(clean)
+    return ("/" + base) if base else "/"
+
+
+def _format_hdd_free_size(free_bytes):
+    try:
+        sz = int(free_bytes)
+    except Exception:
+        return ""
+    if sz < 0:
+        return ""
+    tb_lim = 1024 * 1024 * 1024 * 1024
+    gb_lim = 1024 * 1024 * 1024
+    mb_lim = 1024 * 1024
+    if sz >= tb_lim:
+        return "%.2f TB" % (sz / float(tb_lim))
+    if sz >= gb_lim:
+        gb_val = sz / float(gb_lim)
+        if gb_val >= 10.0:
+            return "%.1f GB" % gb_val
+        return "%.2f GB" % gb_val
+    return "%d MB" % max(0, int(round(sz / float(mb_lim))))
+
+
+def _parse_human_size_to_bytes(size_text):
+    txt = str(size_text or "").strip().replace(",", ".")
+    if not txt:
+        return -1
+    m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(TB|TiB|GB|GiB|MB|MiB|KB|KiB|B)\b", txt, re.IGNORECASE)
+    if not m:
+        return -1
+    try:
+        val = float(m.group(1))
+        unit = m.group(2).upper()
+        mult_map = {
+            "TB": 1024 ** 4,
+            "TIB": 1024 ** 4,
+            "GB": 1024 ** 3,
+            "GIB": 1024 ** 3,
+            "MB": 1024 ** 2,
+            "MIB": 1024 ** 2,
+            "KB": 1024,
+            "KIB": 1024,
+            "B": 1,
+        }
+        return int(round(val * mult_map.get(unit, 1)))
+    except Exception:
+        return -1
+
+
+def _get_local_hdd_free_bytes(target_dir="", filename=""):
+    cands = []
+    stop_parents = set(("/", "/media", "/mnt", "/media/net"))
+
+    def _add_cand(p):
+        s = str(p or "").strip()
+        if not s or not s.startswith("/"):
+            return
+        s_clean = s.rstrip("/") or "/"
+        if s_clean in stop_parents:
+            return
+        if s_clean not in cands:
+            cands.append(s_clean)
+
+    fn = str(filename or "").strip()
+    if fn.startswith("/"):
+        _add_cand(os.path.dirname(fn))
+
+    td = str(target_dir or "").strip()
+    if td.startswith("/"):
+        cur = td.rstrip("/") or "/"
+        _add_cand(cur)
+        # Pokud cilova podslozka jeste neexistuje, zkusime nejblizsi rodicovsky adresar
+        for _ in range(4):
+            parent = os.path.dirname(cur)
+            if not parent or parent == cur or parent in stop_parents:
+                break
+            _add_cand(parent)
+            cur = parent
+
+    try:
+        for r in _get_local_hdd_roots():
+            _add_cand(r)
+    except Exception:
+        pass
+
+    for fb in ("/media/hdd/movie", "/media/hdd", "/hdd/movie", "/hdd"):
+        _add_cand(fb)
+
+    for cand in cands:
+        try:
+            if not os.path.isdir(cand):
+                continue
+            _is_net, _srv_ip, _fs, best_mp = _detect_mount_info(cand)
+            # Pokud cesta pod /media, /mnt nebo /hdd ukazuje jen na korenovou flash /, preskocime
+            if (
+                best_mp == "/"
+                and (
+                    cand.startswith("/media/")
+                    or cand.startswith("/mnt/")
+                    or cand.startswith("/hdd/")
+                    or cand in ("/media", "/mnt", "/media/hdd", "/hdd")
+                )
+            ):
+                continue
+            st = os.statvfs(cand)
+            bsize = int(getattr(st, "f_frsize", 0) or getattr(st, "f_bsize", 0) or 0)
+            total_b = int(getattr(st, "f_blocks", 0) or 0) * bsize
+            free_b = int(getattr(st, "f_bavail", 0) or 0) * bsize
+            if total_b > 0 and free_b >= 0:
+                return free_b
+        except Exception:
+            continue
+    return -1
+
+
+def _fetch_remote_hdd_free_info(box, target_dir="", timeout=8.0):
+    if not box or not box.get("ip"):
+        return -1, ""
+
+    # 1. Primarni dotaz na nas LAN sync server (rychly a presny pro cilovou slozku)
+    try:
+        qs = urllib.parse.urlencode({"dirname": str(target_dir or "")})
+        url = "http://%s:%d/rt499_hddfree?%s" % (box["ip"], HDD_DIRS_SYNC_PORT, qs)
+        with urllib.request.urlopen(url, timeout=min(timeout, 6.0)) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        if isinstance(data, dict) and data.get("ok"):
+            fb = int(data.get("free_bytes", -1))
+            ft = str(data.get("free_text") or "").strip()
+            if fb >= 0:
+                return fb, (ft or _format_hdd_free_size(fb))
+    except Exception:
+        pass
+
+    # 2. Zaloha pres OpenWebif /web/about (pokud partnersky box jeste nema 4.62)
+    try:
+        url_ab = "http://%s:%d/web/about" % (box["ip"], box["port"])
+        req = _build_request(box, url_ab)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            xml_data = resp.read()
+        root = ET.fromstring(xml_data)
+        hdd_nodes = list(root.findall(".//e2hdd")) + list(root.findall(".//e2hddinfo"))
+        for node in hdd_nodes:
+            free_raw = _xml_text(node, "e2free", "").strip()
+            if not free_raw or free_raw.lower() in ("none", "unknown", "0", "0 mb", "0 gb"):
+                continue
+            fb = _parse_human_size_to_bytes(free_raw)
+            if fb >= 0:
+                return fb, _format_hdd_free_size(fb)
+            return -1, free_raw
+    except Exception:
+        pass
+    return -1, ""
+
+
+def _get_active_session(explicit_session=None):
+    if explicit_session is not None:
+        return explicit_session
+    if _GLOBAL_SESSION is not None:
+        return _GLOBAL_SESSION
+    try:
+        ib_mod = __import__("Screens.InfoBar", fromlist=["InfoBar"])
+        ib_cls = getattr(ib_mod, "InfoBar", None)
+        ib_inst = getattr(ib_cls, "instance", None) if ib_cls is not None else None
+        if ib_inst is not None and getattr(ib_inst, "session", None) is not None:
+            return ib_inst.session
+    except Exception:
+        pass
+    return None
+
+
+def _is_box_in_standby():
+    try:
+        st_mod = __import__("Screens.Standby", fromlist=["inStandby"])
+        return getattr(st_mod, "inStandby", None) is not None
+    except Exception:
+        return False
+
+
+def _cleanup_free_hdd_toast():
+    global _FREE_HDD_TOAST_DLG, _FREE_HDD_TOAST_SESSION
+    dlg = _FREE_HDD_TOAST_DLG
+    _FREE_HDD_TOAST_DLG = None
+    _FREE_HDD_TOAST_SESSION = None
+    if dlg is not None:
+        try:
+            dlg.hide_toast()
+        except Exception:
+            pass
+
+
+def _display_free_hdd_toast(session, free_bytes, free_text):
+    global _FREE_HDD_TOAST_DLG, _FREE_HDD_TOAST_SESSION
+    if not free_text or is_plugin_disabled() or _is_box_in_standby():
+        return
+    sess = _get_active_session(session)
+    if sess is None:
+        return
+    try:
+        if _FREE_HDD_TOAST_DLG is None or _FREE_HDD_TOAST_SESSION is not sess:
+            _FREE_HDD_TOAST_DLG = sess.instantiateDialog(FreeHddToastScreen)
+            _FREE_HDD_TOAST_SESSION = sess
+        color_key = "white"
+        if isinstance(free_bytes, int) and free_bytes >= 0:
+            gb_lim = 1024 * 1024 * 1024
+            if free_bytes < (5 * gb_lim):
+                color_key = "red"
+            elif free_bytes < (20 * gb_lim):
+                color_key = "yellow"
+        _FREE_HDD_TOAST_DLG.show_toast(
+            "Free HDD: %s" % free_text,
+            color_key=color_key,
+            timeout_ms=FREE_HDD_TOAST_TIMEOUT_MS,
+        )
+    except Exception:
+        _FREE_HDD_TOAST_DLG = None
+        _FREE_HDD_TOAST_SESSION = None
+
+
+def show_free_hdd_toast_async(session=None, box=None, target_dir="", filename=""):
+    if is_plugin_disabled() or _is_box_in_standby():
+        return
+    sess = _get_active_session(session)
+    if sess is None:
+        return
+
+    dedup_key = (
+        ("BOX:%s:%d" % (box["ip"], int(box.get("port", 80))))
+        if (isinstance(box, dict) and box.get("ip"))
+        else "LOCAL"
+    )
+    now_m = time.monotonic()
+    with _FREE_HDD_TOAST_LOCK:
+        last_m = float(_FREE_HDD_LAST_SHOWN.get(dedup_key, 0.0) or 0.0)
+        if (now_m - last_m) < FREE_HDD_DEDUP_SEC:
+            return
+        _FREE_HDD_LAST_SHOWN[dedup_key] = now_m
+
+    state = {
+        "done": False,
+        "free_bytes": -1,
+        "free_text": "",
+        "started_m": now_m,
+    }
+
+    def _worker():
+        try:
+            if isinstance(box, dict) and box.get("ip"):
+                fb, ft = _fetch_remote_hdd_free_info(box, target_dir=target_dir, timeout=10.0)
+                state["free_bytes"] = fb
+                state["free_text"] = ft
+            else:
+                fb = _get_local_hdd_free_bytes(target_dir=target_dir, filename=filename)
+                state["free_bytes"] = fb
+                state["free_text"] = _format_hdd_free_size(fb) if fb >= 0 else ""
+        except Exception:
+            state["free_bytes"] = -1
+            state["free_text"] = ""
+        finally:
+            state["done"] = True
+
+    poll_timer = eTimer()
+    _ACTIVE_POLL_TIMERS.append(poll_timer)
+
+    def _check_done():
+        if not state["done"] and (time.monotonic() - state["started_m"]) < 20.0:
+            return
+        try:
+            poll_timer.stop()
+        except Exception:
+            pass
+        try:
+            _ACTIVE_POLL_TIMERS.remove(poll_timer)
+        except Exception:
+            pass
+        if state["done"] and state["free_text"]:
+            _display_free_hdd_toast(sess, state["free_bytes"], state["free_text"])
+
+    try:
+        poll_timer.callback.append(_check_done)
+        poll_timer.start(200, False)
+        threading.Thread(target=_worker, daemon=True).start()
+    except Exception:
+        try:
+            poll_timer.stop()
+        except Exception:
+            pass
+        try:
+            _ACTIVE_POLL_TIMERS.remove(poll_timer)
+        except Exception:
+            pass
+
+
 def _on_local_timer_state_change(timer_obj):
-    # Pri dokonceni zaznamu (state == 3) je HDD jeste roztoceny -> ihned zmerime a rozesleme
+    # Pri zahajeni zaznamu (state == 2) zobrazime asynchronne Free HDD,
+    # pri dokonceni (state == 3) zmerime a rozesleme statistiku zaznamu
     try:
         if is_plugin_disabled():
-            return
-        if int(getattr(timer_obj, "state", 0)) != 3:
             return
         if bool(getattr(timer_obj, "justplay", False)):
             return
         if bool(getattr(timer_obj, "disabled", False)):
+            return
+        t_state = int(getattr(timer_obj, "state", 0))
+        if t_state == 2:
+            show_free_hdd_toast_async(
+                session=None,
+                box=None,
+                target_dir=str(getattr(timer_obj, "dirname", "") or ""),
+                filename=_get_timer_entry_filename(timer_obj),
+            )
+            return
+        if t_state != 3:
             return
         t_snapshot = {
             "is_local": True,
@@ -1624,6 +1943,25 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
             with _REC_STATS_LOCK:
                 payload = {"stats": dict(REC_STATS_CACHE)}
             self._send_json(200, payload)
+            return
+
+        if parsed.path == "/rt499_hddfree":
+            sender_ip = self.client_address[0] if self.client_address else ""
+            if not _is_private_lan_ip(sender_ip):
+                self.send_response(403)
+                self.end_headers()
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            q_dir = (qs.get("dirname") or [""])[0]
+            fb = _get_local_hdd_free_bytes(target_dir=q_dir)
+            self._send_json(
+                200,
+                {
+                    "ok": bool(fb >= 0),
+                    "free_bytes": int(fb),
+                    "free_text": _format_hdd_free_size(fb) if fb >= 0 else "",
+                },
+            )
             return
 
         if parsed.path == "/rt499_version":
@@ -5412,6 +5750,115 @@ def _move_timer_to_box_raw(session, timer_item, target_box):
     return True, "OK", ""
 
 
+class FreeHddToastScreen(Screen):
+    # Plovouci oznameni volneho mista na HDD v pravem hornim rohu (neblokuje ovladac)
+    def __init__(self, session):
+        Screen.__init__(self, session)
+        self.setTitle("")
+        self._hide_timer = None
+
+        desktop_w = 1920
+        desktop_h = 1080
+        try:
+            sz = getDesktop(0).size()
+            desktop_w = sz.width()
+            desktop_h = sz.height()
+        except Exception:
+            pass
+
+        is_fhd = desktop_w >= 1920
+        if is_fhd:
+            box_w = 430
+            box_h = 68
+            margin_r = 44
+            margin_t = 36
+            pad_x = 16
+            font_sz = 32
+            border = 2
+        else:
+            box_w = 300
+            box_h = 48
+            margin_r = 30
+            margin_t = 24
+            pad_x = 12
+            font_sz = 22
+            border = 2
+
+        pos_x = max(10, desktop_w - box_w - margin_r)
+        pos_y = margin_t
+        inner_w = box_w - (2 * border)
+        inner_h = box_h - (2 * border)
+        lbl_w = max(80, box_w - (2 * pad_x))
+        lbl_h = max(24, box_h - (2 * border))
+
+        self.skin = (
+            '<screen name="FreeHddToastScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" zPosition="10" backgroundColor="#0044aaff">'
+            '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#14000000" zPosition="1" />'
+            '<widget source="hdd_white" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffffff" backgroundColor="#14000000" transparent="1" halign="center" valign="center" noWrap="1" zPosition="2" />'
+            '<widget source="hdd_yellow" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffdd33" backgroundColor="#14000000" transparent="1" halign="center" valign="center" noWrap="1" zPosition="2" />'
+            '<widget source="hdd_red" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ff5555" backgroundColor="#14000000" transparent="1" halign="center" valign="center" noWrap="1" zPosition="2" />'
+            "</screen>"
+        ) % (
+            pos_x,
+            pos_y,
+            box_w,
+            box_h,
+            border,
+            border,
+            inner_w,
+            inner_h,
+            pad_x,
+            border,
+            lbl_w,
+            lbl_h,
+            font_sz,
+            pad_x,
+            border,
+            lbl_w,
+            lbl_h,
+            font_sz,
+            pad_x,
+            border,
+            lbl_w,
+            lbl_h,
+            font_sz,
+        )
+
+        self["hdd_white"] = StaticText("")
+        self["hdd_yellow"] = StaticText("")
+        self["hdd_red"] = StaticText("")
+        self.onClose.append(self._stop_hide_timer)
+
+    def _stop_hide_timer(self):
+        if self._hide_timer is not None:
+            try:
+                self._hide_timer.stop()
+            except Exception:
+                pass
+            self._hide_timer = None
+
+    def show_toast(self, text, color_key="white", timeout_ms=4000):
+        self._stop_hide_timer()
+        txt = str(text or "")
+        try:
+            self["hdd_white"].setText(txt if color_key == "white" else "")
+            self["hdd_yellow"].setText(txt if color_key == "yellow" else "")
+            self["hdd_red"].setText(txt if color_key == "red" else "")
+            self.show()
+            self._hide_timer = eTimer()
+            self._hide_timer.callback.append(self.hide_toast)
+            self._hide_timer.start(int(timeout_ms or 4000), True)
+        except Exception:
+            pass
+
+    def hide_toast(self):
+        self._stop_hide_timer()
+        try:
+            self.hide()
+        except Exception:
+            pass
+
+
 class DarkOverlayNoticeScreen(Screen):
     # Prekryvne upozorneni na plne cernem podkladu bez zavirani seznamu casovacu pod nim
     def __init__(
@@ -8407,7 +8854,7 @@ def add_local_timer(
             if justplay:
                 msg = "Umschalttimer hinzugefügt auf diesem Receiver:\n%s" % timer_data["name"]
             else:
-                dir_info = local_dir if local_dir else "Standard"
+                dir_info = _format_short_folder_label(local_dir, "Standard")
                 if override_end_ts is not None:
                     dt_e = datetime.fromtimestamp(end)
                     margin_info = "gekürzt bis %d:%02d" % (dt_e.hour, dt_e.minute)
@@ -8415,12 +8862,20 @@ def add_local_timer(
                     margin_info = "-%d Min. / endlos (\u221e)" % margin_before_min
                 else:
                     margin_info = "-%d / +%d Min." % (margin_before_min, margin_after_min)
-                msg = "Timer hinzugefügt auf diesem Receiver (%s):\n%s\nPfad: %s" % (
+                msg = "Timer hinzugefügt auf diesem Receiver (%s):\n%s\nOrdner: %s" % (
                     margin_info,
                     timer_data["name"],
                     dir_info,
                 )
             session.open(MessageBox, msg, MessageBox.TYPE_INFO, timeout=5)
+            cur_after = int(time.time())
+            if (not justplay) and (int(begin) <= (cur_after + 15)) and (cur_after < int(end)):
+                show_free_hdd_toast_async(
+                    session=session,
+                    box=None,
+                    target_dir=local_dir or "",
+                    filename=_get_timer_entry_filename(entry),
+                )
         else:
             conflict_names = []
             try:
@@ -8474,7 +8929,7 @@ def send_timer_http(
         else:
             end = int(timer_data["raw_end"]) + (int(margin_after_min) * 60)
 
-    state = {"done": False, "ok": False, "msg": ""}
+    state = {"done": False, "ok": False, "msg": "", "is_instant": False, "remote_dir": ""}
 
     def _show_result(_res=None):
         if state["ok"] and callable(on_changed_callback):
@@ -8494,6 +8949,12 @@ def send_timer_http(
                 )
             except Exception:
                 pass
+        if state["ok"] and state.get("is_instant"):
+            show_free_hdd_toast_async(
+                session=session,
+                box=box,
+                target_dir=state.get("remote_dir", ""),
+            )
 
     wait_dlg = None
     wait_txt = (
@@ -8554,6 +9015,9 @@ def send_timer_http(
                 if is_truncated_instant and not justplay:
                     mark_truncated_instant_rec(box, end, is_infinite=was_infinite)
                 cur_ts = int(time.time())
+                is_inst_rec = (not justplay) and (int(begin) <= (cur_ts + 15)) and (cur_ts < int(end))
+                state["is_instant"] = bool(is_inst_rec)
+                state["remote_dir"] = str(remote_dir or "")
                 init_state = "2" if (int(begin) <= cur_ts < int(end)) else "0"
                 with _CACHE_LOCK:
                     REMOTE_TIMER_CACHE.append(
@@ -8586,7 +9050,7 @@ def send_timer_http(
                         statetext,
                     )
                 else:
-                    dir_info = remote_dir if remote_dir else "Standard"
+                    dir_info = _format_short_folder_label(remote_dir, "Standard")
                     if override_end_ts is not None:
                         dt_e = datetime.fromtimestamp(end)
                         margin_info = "gekürzt bis %d:%02d" % (dt_e.hour, dt_e.minute)
@@ -8595,7 +9059,7 @@ def send_timer_http(
                     else:
                         margin_info = "-%d / +%d Min." % (margin_before_min, margin_after_min)
                     state["ok"] = True
-                    state["msg"] = "Timer hinzugefügt auf %s (%s):\n%s\nPfad: %s\n\n(%s)" % (
+                    state["msg"] = "Timer hinzugefügt auf %s (%s):\n%s\nOrdner: %s\n\n(%s)" % (
                         box["name"],
                         margin_info,
                         timer_data["name"],
@@ -13109,7 +13573,10 @@ def apply_plugin_enabled_state():
 
 
 def on_session_start(reason, **kwargs):
+    global _GLOBAL_SESSION
     if reason == 0:
+        if kwargs.get("session") is not None:
+            _GLOBAL_SESSION = kwargs.get("session")
         install_epg_hook()
         install_live_rec_hook()
         install_live_red_stream_hook()
@@ -13118,6 +13585,8 @@ def on_session_start(reason, **kwargs):
         install_recordtimer_filename_compat_hook()
         apply_plugin_enabled_state()
     elif reason == 1:
+        _GLOBAL_SESSION = None
+        _cleanup_free_hdd_toast()
         stop_cache_timer()
         stop_hdd_dir_services()
         stop_lan_sync_server()
