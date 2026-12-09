@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.68 cz
+# Remote Timer Select - ver.4.69 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.68"
+PLUGIN_VERSION = "4.69"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -5480,6 +5480,18 @@ def _state_color(state_txt):
     return colors.get(state_txt, None)
 
 
+def _is_infinite_timer(timer_item):
+    if not isinstance(timer_item, dict):
+        return False
+    if timer_item.get("disabled") == "1":
+        return False
+    if timer_item.get("state") not in ("0", "1", "2"):
+        return False
+    b_ts = int(timer_item.get("begin") or 0)
+    e_ts = int(timer_item.get("end") or 0)
+    return b_ts > 0 and e_ts > b_ts and (e_ts - b_ts) >= 82800
+
+
 def _is_infinite_recording(timer_item):
     if not isinstance(timer_item, dict):
         return False
@@ -5532,9 +5544,18 @@ def _build_banner_entry(payload, text, is_fhd, item_h, color=0x00FFCC33):
 
 def _build_timer_entry(timer_item, is_fhd, item_h, blink_step=0, measure_fn=None):
     flags = RT_HALIGN_LEFT | RT_VALIGN_CENTER
-    time_txt = timer_item["time_txt"]
     is_inf = _is_infinite_recording(timer_item)
+    is_inf_any = _is_infinite_timer(timer_item)
     trunc_state = _get_truncated_recording_state(timer_item)
+    if is_inf_any or trunc_state == "INFINITE":
+        time_txt = _format_time_range(
+            int(timer_item.get("begin") or 0),
+            int(timer_item.get("end") or 0),
+            blink_step=blink_step,
+            force_infinite=True,
+        )
+    else:
+        time_txt = timer_item["time_txt"]
     blink_alt = (int(blink_step) % 2) == 1
     if blink_alt and _is_duplicate_waiting(timer_item):
         state_txt = "[Double]"
@@ -5575,8 +5596,15 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_step=0, measure_fn=None
         elif trunc_state == "NORMAL":
             if blink_alt:
                 show_incomplete = True
-        elif is_inf and blink_alt:
-            show_inf_symbol = True
+        elif is_inf_any:
+            if _is_duplicate_waiting(timer_item) and timer_item.get("state") in ("0", "1"):
+                phase = int(blink_step) % 3
+                if phase == 1:
+                    show_inf_symbol = True
+                elif phase == 2:
+                    state_txt = "[Double]"
+            elif blink_alt:
+                show_inf_symbol = True
 
     if show_inf_symbol:
         fallback_w = 176 if is_fhd else 126
@@ -6866,7 +6894,7 @@ class CombinedTimersScreen(Screen):
         has_blink_row = any(
             row_type == "TIMER"
             and (
-                _is_infinite_recording(payload)
+                _is_infinite_timer(payload)
                 or _is_duplicate_waiting(payload)
                 or _get_truncated_recording_state(payload) is not None
             )
@@ -12735,11 +12763,22 @@ def _is_finished_or_failed(timer_item, now_ts):
     return False
 
 
-def _format_time_range(begin_ts, end_ts):
+def _format_time_range(begin_ts, end_ts, blink_step=None, force_infinite=False):
     try:
         dt_begin = datetime.fromtimestamp(begin_ts)
-        if begin_ts > 0 and end_ts > begin_ts and (end_ts - begin_ts) >= 82800:
-            return "%s-  \u221e" % dt_begin.strftime("%d.%m %H:%M")
+        is_inf = begin_ts > 0 and end_ts > begin_ts and ((end_ts - begin_ts) >= 82800 or force_infinite)
+        if is_inf:
+            prefix = "%s-" % dt_begin.strftime("%d.%m %H:%M")
+            if blink_step is None:
+                return prefix + "  \u221e"
+            phase3 = int(blink_step) % 3
+            if phase3 == 0:
+                dt_end = datetime.fromtimestamp(end_ts)
+                return prefix + dt_end.strftime("%H:%M")
+            if phase3 == 1:
+                dt_end = datetime.fromtimestamp(end_ts)
+                return prefix + dt_end.strftime("%d.%m")
+            return prefix + "  \u221e"
         dt_end = datetime.fromtimestamp(end_ts)
         return "%s-%s" % (dt_begin.strftime("%d.%m %H:%M"), dt_end.strftime("%H:%M"))
     except Exception:
@@ -14499,9 +14538,93 @@ def apply_plugin_enabled_state():
             stop_hdd_dir_services()
 
 
+_SESSION_BOOT_TS = 0
+_BOOT_RESUMED_TIMER_CHECK = None
+
+
+def _stop_boot_resumed_timer_check():
+    global _BOOT_RESUMED_TIMER_CHECK
+    if _BOOT_RESUMED_TIMER_CHECK is not None:
+        try:
+            _BOOT_RESUMED_TIMER_CHECK.stop()
+        except Exception:
+            pass
+        _BOOT_RESUMED_TIMER_CHECK = None
+
+
+def _sync_resumed_infinite_timers_on_boot():
+    # Po restartu Enigma2 posune cas zahajeni (begin) pokracujiciho nekonecneho zaznamu na cas restartu
+    boot_ts = int(_SESSION_BOOT_TS or 0)
+    if boot_ts <= 0:
+        return False
+    try:
+        nav = getattr(NavigationInstance, "instance", None)
+        rec_timer = getattr(nav, "RecordTimer", None) if nav is not None else None
+        if rec_timer is None:
+            return False
+        updated_any = False
+        for t in list(getattr(rec_timer, "timer_list", [])):
+            try:
+                if getattr(t, "disabled", False) or getattr(t, "justplay", False):
+                    continue
+                st_val = int(getattr(t, "state", 0) or 0)
+                if st_val not in (1, 2):
+                    continue
+                b_ts = int(getattr(t, "begin", 0) or 0)
+                e_ts = int(getattr(t, "end", 0) or 0)
+                if b_ts <= 0 or e_ts <= b_ts:
+                    continue
+                # Zaznam musel zacit pred touto relaci Enigma2 (tj. prezil restart)
+                if b_ts >= (boot_ts - 10):
+                    continue
+                orig_dur = e_ts - b_ts
+                raw_tags = _tags_to_list(getattr(t, "tags", None))
+                is_trunc_inf = (
+                    (TRUNC_TAG_INF in raw_tags)
+                    or (get_truncated_instant_rec_state(None, e_ts) == "INFINITE")
+                )
+                is_inf = (orig_dur >= 82800) or is_trunc_inf
+                if not is_inf:
+                    continue
+
+                new_begin = int(boot_ts)
+                if is_trunc_inf and e_ts > (new_begin + 60):
+                    new_end = int(e_ts)
+                    if (new_end - new_begin) < 82800 and TRUNC_TAG_INF not in raw_tags:
+                        new_tags = list(raw_tags) + [TRUNC_TAG_INF]
+                        if isinstance(getattr(t, "tags", None), str):
+                            t.tags = " ".join(new_tags)
+                        else:
+                            t.tags = new_tags
+                else:
+                    span = orig_dur if orig_dur >= 82800 else 86400
+                    new_end = int(new_begin + span)
+
+                t.begin = int(new_begin)
+                t.end = int(new_end)
+                updated_any = True
+            except Exception:
+                continue
+
+        if updated_any:
+            try:
+                if hasattr(rec_timer, "saveTimer"):
+                    rec_timer.saveTimer()
+            except Exception:
+                pass
+            try:
+                sync_timer_cache_async()
+            except Exception:
+                pass
+        return updated_any
+    except Exception:
+        return False
+
+
 def on_session_start(reason, **kwargs):
-    global _GLOBAL_SESSION
+    global _GLOBAL_SESSION, _SESSION_BOOT_TS, _BOOT_RESUMED_TIMER_CHECK
     if reason == 0:
+        _SESSION_BOOT_TS = int(time.time())
         if kwargs.get("session") is not None:
             _GLOBAL_SESSION = kwargs.get("session")
         install_epg_hook()
@@ -14510,9 +14633,23 @@ def on_session_start(reason, **kwargs):
         install_epg_list_marks_hook()
         install_notification_timeout_hook()
         install_recordtimer_filename_compat_hook()
+        _sync_resumed_infinite_timers_on_boot()
+        _stop_boot_resumed_timer_check()
+        try:
+            def _delayed_boot_timer_sync():
+                global _BOOT_RESUMED_TIMER_CHECK
+                _BOOT_RESUMED_TIMER_CHECK = None
+                _sync_resumed_infinite_timers_on_boot()
+
+            _BOOT_RESUMED_TIMER_CHECK = eTimer()
+            _BOOT_RESUMED_TIMER_CHECK.callback.append(_delayed_boot_timer_sync)
+            _BOOT_RESUMED_TIMER_CHECK.start(3000, True)
+        except Exception:
+            _BOOT_RESUMED_TIMER_CHECK = None
         apply_plugin_enabled_state()
     elif reason == 1:
         _GLOBAL_SESSION = None
+        _stop_boot_resumed_timer_check()
         _cleanup_free_hdd_toast()
         stop_box_health_monitor()
         stop_cache_timer()
