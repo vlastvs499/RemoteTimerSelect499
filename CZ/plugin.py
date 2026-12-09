@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.71 cz
+# Remote Timer Select - ver.4.72 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.71"
+PLUGIN_VERSION = "4.72"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4532,6 +4532,10 @@ class RemoteStreamPlayerScreen(Screen):
         self._bouquet_open = False
         self._bouquet_dlg = None
         self._switch_poll_timer = None
+        self._switch_gen = 0
+        self._zap_debounce_timer = None
+        self._pending_zap_idx = None
+        self._pending_zap_ch = None
         self._play_delay_timer = None
         self._retry_check_timer = None
         self._stream_retry_count = 0
@@ -4632,13 +4636,13 @@ class RemoteStreamPlayerScreen(Screen):
             self["stream_hint"] = Label("OK / INFO = lišta  |  PLAY/PAUZA  |  VLEVO/VPRAVO = ±15s  |  1/3 4/6 7/9 = skok  |  EXIT / STOP = zpět")
         else:
             self["stream_hint"] = Label(
-                "OK / INFO = lišta  |  ŠIPKY = seznam  |  EXIT / STOP = návrat na TV"
+                "INFO = lišta  |  OK = seznam  |  P+/P- = kanál  |  EXIT / STOP = návrat na TV"
                 if self._bouquet_items
                 else "OK / INFO = lišta   |   EXIT / STOP = návrat na TV"
             )
 
         action_map_dict = {
-            "ok": self.keyToggleBar,
+            "ok": self.keyOk,
             "info": self.keyToggleBar,
             "cancel": self.keyExit,
             "stop": self.keyExit,
@@ -4676,14 +4680,12 @@ class RemoteStreamPlayerScreen(Screen):
                     "9": lambda: self._queue_number_seek(1, "selfdefined_79", 300),
                 }
             )
-        elif self._bouquet_items and self.stream_box is not None:
-            action_contexts.append("DirectionActions")
+        else:
+            action_contexts.append("ChannelSelectBaseActions")
             action_map_dict.update(
                 {
-                    "up": self.keyOpenBouquet,
-                    "down": self.keyOpenBouquet,
-                    "left": self.keyOpenBouquet,
-                    "right": self.keyOpenBouquet,
+                    "nextBouquet": self.keyChannelNext,
+                    "prevBouquet": self.keyChannelPrev,
                 }
             )
 
@@ -4820,6 +4822,33 @@ class RemoteStreamPlayerScreen(Screen):
     def _update_live_epg_info(self):
         if self.is_recording:
             return
+        if isinstance(self._pending_zap_ch, dict) and self._pending_zap_ch.get("sref") and self.stream_box is not None:
+            ch = self._pending_zap_ch
+            ch_sref = str(ch.get("sref") or "").strip()
+            ch_sname = str(ch.get("name") or "").strip()
+            ch_ename = str(ch.get("ename") or "").strip()
+            ch_eb = int(ch.get("ebegin") or 0)
+            ch_ed = int(ch.get("edur") or 0)
+            ev_name, ev_b, ev_d = _lookup_local_epg_now(ch_sref)
+            if ev_name:
+                ch_ename = ev_name
+            if ev_b > 0 and ev_d > 0:
+                ch_eb, ch_ed = ev_b, ev_d
+            ch_ee = (ch_eb + ch_ed) if (ch_eb > 0 and ch_ed > 0) else 0
+            time_txt = _format_hhmm_range(ch_eb, ch_ee) if (ch_eb > 0 and ch_ee > ch_eb) else ""
+            tag = self.stream_box.get("tag", self.stream_box["name"][:2].upper())
+            detail = _format_station_event(ch_sname, ch_ename)
+            title_txt = ("STREAM [%s]: %s" % (tag, detail)) if detail else ("STREAM [%s]" % tag)
+            try:
+                self["stream_time"].setText(time_txt)
+            except Exception:
+                pass
+            try:
+                self["stream_title"].setText(title_txt)
+            except Exception:
+                pass
+            return
+
         ev_name, ev_b, ev_d = _lookup_local_epg_now(self.target_sref)
         ev_e = (ev_b + ev_d) if (ev_b > 0 and ev_d > 0) else 0
         if ev_b > 0 and ev_e > ev_b:
@@ -4835,6 +4864,11 @@ class RemoteStreamPlayerScreen(Screen):
         if ev_name and self._title_prefix:
             try:
                 self["stream_title"].setText("%s - %s" % (self._title_prefix, ev_name))
+            except Exception:
+                pass
+        elif self.title_txt:
+            try:
+                self["stream_title"].setText(self.title_txt)
             except Exception:
                 pass
 
@@ -4859,6 +4893,112 @@ class RemoteStreamPlayerScreen(Screen):
             except Exception:
                 pass
         self._update_remote_rec_badge()
+
+    def _stop_zap_debounce_timer(self):
+        if self._zap_debounce_timer is not None:
+            try:
+                self._zap_debounce_timer.stop()
+            except Exception:
+                pass
+            self._zap_debounce_timer = None
+
+    def _find_current_bouquet_index(self):
+        if not self._bouquet_items:
+            return -1
+        if (
+            self._pending_zap_idx is not None
+            and 0 <= self._pending_zap_idx < len(self._bouquet_items)
+        ):
+            return self._pending_zap_idx
+        norm_cur = _normalize_sref(self.target_sref)
+        if norm_cur:
+            for idx, ch in enumerate(self._bouquet_items):
+                if isinstance(ch, dict) and _normalize_sref(ch.get("sref") or "") == norm_cur:
+                    return idx
+        return 0
+
+    def _zap_bouquet_relative(self, delta):
+        if self.is_recording or self._restored or self._bouquet_open:
+            return
+        is_rec_stream = bool(self._is_remote_rec)
+        if not is_rec_stream and not self._bouquet_items and self.stream_box is not None:
+            try:
+                if get_remote_recording_info(self.stream_box)[0] != 0:
+                    is_rec_stream = True
+            except Exception:
+                pass
+        if is_rec_stream:
+            try:
+                self.session.open(
+                    DarkOverlayNoticeScreen,
+                    "Nelze přepínat - stream z kanálu při REC.",
+                    timeout=3,
+                    border_color="#00ffcc33",
+                    text_color="#00ffcc33",
+                )
+            except Exception:
+                pass
+            return
+
+        if not self._bouquet_items or self.stream_box is None:
+            return
+
+        n_items = len(self._bouquet_items)
+        if n_items <= 1:
+            self._show_bar()
+            return
+
+        base_idx = self._find_current_bouquet_index()
+        if base_idx < 0:
+            base_idx = 0
+        next_idx = (base_idx + int(delta)) % n_items
+        ch = self._bouquet_items[next_idx]
+        if not isinstance(ch, dict) or not ch.get("sref"):
+            return
+
+        self._pending_zap_idx = next_idx
+        self._pending_zap_ch = ch
+        self._show_bar()
+
+        self._stop_zap_debounce_timer()
+        try:
+            self._zap_debounce_timer = eTimer()
+            self._zap_debounce_timer.callback.append(self._commit_pending_zap)
+            self._zap_debounce_timer.start(450, True)
+        except Exception:
+            self._zap_debounce_timer = None
+            self._commit_pending_zap()
+
+    def _commit_pending_zap(self):
+        self._stop_zap_debounce_timer()
+        ch = self._pending_zap_ch
+        self._pending_zap_ch = None
+        self._pending_zap_idx = None
+        if self._restored or not isinstance(ch, dict) or not ch.get("sref"):
+            return
+        if _normalize_sref(ch["sref"]) == _normalize_sref(self.target_sref):
+            self._show_bar()
+            return
+        self._switch_to_bouquet_channel(ch)
+
+    def keyChannelNext(self):
+        # P+ prepina smerem na konec seznamu (+1)
+        self._zap_bouquet_relative(1)
+
+    def keyChannelPrev(self):
+        # P- prepina smerem na zacatek seznamu (-1)
+        self._zap_bouquet_relative(-1)
+
+    def keyOk(self):
+        if (
+            not self.is_recording
+            and not self._is_remote_rec
+            and self._bouquet_items
+            and self.stream_box is not None
+        ):
+            self.keyOpenBouquet()
+            return
+        self.keyToggleBar()
 
     def keyToggleBar(self):
         if self.is_recording and self._pending_seek_sec != 0:
@@ -5145,6 +5285,10 @@ class RemoteStreamPlayerScreen(Screen):
         self._restored = True
         self._stream_gen += 1
         self._pending_seek_sec = 0
+        self._switch_gen += 1
+        self._stop_zap_debounce_timer()
+        self._pending_zap_idx = None
+        self._pending_zap_ch = None
         self._stop_play_delay_timer()
         self._stop_retry_check_timer()
         self._stop_seek_commit_timer()
@@ -5190,6 +5334,14 @@ class RemoteStreamPlayerScreen(Screen):
             or self.stream_box is None
         ):
             return
+        self._stop_zap_debounce_timer()
+        preview_sref = (
+            str(self._pending_zap_ch.get("sref") or "").strip()
+            if isinstance(self._pending_zap_ch, dict)
+            else ""
+        )
+        self._pending_zap_idx = None
+        self._pending_zap_ch = None
         self._bouquet_open = True
         # Aktualizace EPG z lokalni cache pri znovuotevreni seznamu
         now_epg = int(time.time())
@@ -5268,7 +5420,7 @@ class RemoteStreamPlayerScreen(Screen):
                 RemoteBouquetScreen,
                 self._bouquet_title,
                 self._bouquet_items,
-                current_sref=self.target_sref,
+                current_sref=(preview_sref or self.target_sref),
             )
         except Exception:
             self._bouquet_open = False
@@ -5292,8 +5444,34 @@ class RemoteStreamPlayerScreen(Screen):
             if (not ch_eb or not ch_ee) and le_b > 0 and le_d > 0:
                 ch_eb, ch_ee = le_b, le_b + le_d
 
+        # Okamzite aktualizujeme cilovy kanal a listu (aby rychle P+/P- navazalo spravne)
+        tag_now = self.stream_box.get("tag", self.stream_box["name"][:2].upper())
+        detail_now = _format_station_event(ch_sname, ch_ename)
+        self.target_sref = new_sref
+        self.is_file_stream = False
+        self._title_prefix = (
+            ("STREAM [%s]: %s" % (tag_now, ch_sname)) if ch_sname else ("STREAM [%s]" % tag_now)
+        )
+        self._epg_begin = ch_eb
+        self._epg_end = ch_ee
+        self.title_txt = (
+            "STREAM [%s]: %s" % (tag_now, detail_now)
+            if detail_now
+            else "STREAM [%s]" % tag_now
+        )
+        try:
+            self["stream_title"].setText(self.title_txt)
+        except Exception:
+            pass
+        self._show_bar()
+
         # Nejprve okamzite ukoncime stary stream, aby vzdaleny box uvolnil tuner jeste pred /web/zap
+        self._switch_gen += 1
+        my_sw_gen = self._switch_gen
         self._stream_gen += 1
+        self._stop_zap_debounce_timer()
+        self._pending_zap_idx = None
+        self._pending_zap_ch = None
         self._stop_play_delay_timer()
         self._stop_retry_check_timer()
         try:
@@ -5338,7 +5516,7 @@ class RemoteStreamPlayerScreen(Screen):
                 pass
             if self._switch_poll_timer is sw_timer:
                 self._switch_poll_timer = None
-            if self._restored:
+            if self._restored or my_sw_gen != self._switch_gen:
                 return
             if not sw_state["url"]:
                 if sw_state["err"]:
@@ -5392,6 +5570,10 @@ class RemoteStreamPlayerScreen(Screen):
         if le_b > 0 and le_d > 0:
             rec_eb, rec_ee = le_b, le_b + le_d
 
+        self._switch_gen += 1
+        self._stop_zap_debounce_timer()
+        self._pending_zap_idx = None
+        self._pending_zap_ch = None
         self.guard_recording = False
         self._stop_rec_guard_timer()
         self._bouquet_items = []
