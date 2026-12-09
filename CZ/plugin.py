@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.69 cz
+# Remote Timer Select - ver.4.70 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.69"
+PLUGIN_VERSION = "4.70"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -3481,24 +3481,36 @@ class BoxSelectorScreen(Screen):
             lx1, ok_w, tri_x, lx_stream, stream_w, gx_sq, lx_zap, zap_w, bx_sq, bx_lbl, blue_lbl_w = (30, 126, 214, 234, 96, 388, 411, 174, 643, 666, 141)
         tri_y = legend_y + (legend_h - tri_h) // 2
         by_sq = legend_y + (legend_h - blue_sq_sz) // 2
-        play_tri_xml = _build_play_triangle_xml(tri_x, tri_y, tri_w, tri_h, color="#00ffffff")
-        legend_widget_xml = (
-            '<widget source="legend_ok" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
-            "%s"
-            '<widget source="legend_stream" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
-            '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#0055ff55" />'
-            '<widget source="legend_zap" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
-            '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#002277ff" />'
-            '<widget source="legend_blue" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
-        ) % (
-            lx1, legend_y, ok_w, legend_h, legend_font,
-            play_tri_xml,
-            lx_stream, legend_y, stream_w, legend_h, legend_font,
-            gx_sq, by_sq, green_sq_sz, green_sq_sz,
-            lx_zap, legend_y, zap_w, legend_h, legend_font,
-            bx_sq, by_sq, blue_sq_sz, blue_sq_sz,
-            bx_lbl, legend_y, blue_lbl_w, legend_h, legend_font,
-        )
+        if self.stream_only:
+            ok_w_stream = 340 if is_fhd else 240
+            legend_widget_xml = (
+                '<widget source="legend_ok" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+                '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#002277ff" />'
+                '<widget source="legend_blue" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+            ) % (
+                lx1, legend_y, ok_w_stream, legend_h, legend_font,
+                bx_sq, by_sq, blue_sq_sz, blue_sq_sz,
+                bx_lbl, legend_y, blue_lbl_w, legend_h, legend_font,
+            )
+        else:
+            play_tri_xml = _build_play_triangle_xml(tri_x, tri_y, tri_w, tri_h, color="#00ffffff")
+            legend_widget_xml = (
+                '<widget source="legend_ok" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+                "%s"
+                '<widget source="legend_stream" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+                '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#0055ff55" />'
+                '<widget source="legend_zap" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+                '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#002277ff" />'
+                '<widget source="legend_blue" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+            ) % (
+                lx1, legend_y, ok_w, legend_h, legend_font,
+                play_tri_xml,
+                lx_stream, legend_y, stream_w, legend_h, legend_font,
+                gx_sq, by_sq, green_sq_sz, green_sq_sz,
+                lx_zap, legend_y, zap_w, legend_h, legend_font,
+                bx_sq, by_sq, blue_sq_sz, blue_sq_sz,
+                bx_lbl, legend_y, blue_lbl_w, legend_h, legend_font,
+            )
 
         self.skin = (
             '<screen name="BoxSelectorScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#18000000">'
@@ -3548,9 +3560,10 @@ class BoxSelectorScreen(Screen):
         )
 
         self["title_text"] = StaticText(title)
-        self["legend_ok"] = StaticText("OK = stream" if self.stream_only else "OK = nahrát")
-        self["legend_zap"] = StaticText("= pouze přepnout")
-        self["legend_stream"] = StaticText("= stream")
+        self["legend_ok"] = StaticText("OK = playlist" if self.stream_only else "OK = nahrát")
+        if not self.stream_only:
+            self["legend_zap"] = StaticText("= pouze přepnout")
+            self["legend_stream"] = StaticText("= stream")
         self["legend_blue"] = StaticText("Update plugin")
         self["status_red"] = StaticText("")
         self["status_yellow"] = StaticText("")
@@ -3596,15 +3609,16 @@ class BoxSelectorScreen(Screen):
             },
             -3,
         )
-        self["play_actions"] = ActionMap(
-            ["MediaPlayerActions", "InfobarSeekActions"],
-            {
-                "play": self.keyPlay,
-                "playpauseService": self.keyPlay,
-                "unPauseService": self.keyPlay,
-            },
-            -2,
-        )
+        if not self.stream_only:
+            self["play_actions"] = ActionMap(
+                ["MediaPlayerActions", "InfobarSeekActions"],
+                {
+                    "play": self.keyPlay,
+                    "playpauseService": self.keyPlay,
+                    "unPauseService": self.keyPlay,
+                },
+                -2,
+            )
 
         self._sync_timers_for_current_items()
         self._start_remote_play_fetch()
@@ -4423,6 +4437,8 @@ class BoxSelectorScreen(Screen):
             self.close((left_txt, ("ZAP_BOX", payload)))
 
     def keyPlay(self):
+        if self.stream_only:
+            return
         if self.focus_cancel and self.cancel_timers:
             t = self.cancel_timers[self.cancel_idx]
             if not t.get("is_local") and t.get("box"):
