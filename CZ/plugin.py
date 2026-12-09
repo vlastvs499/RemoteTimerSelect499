@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.72 cz
+# Remote Timer Select - ver.4.73 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.72"
+PLUGIN_VERSION = "4.73"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4636,7 +4636,7 @@ class RemoteStreamPlayerScreen(Screen):
             self["stream_hint"] = Label("OK / INFO = lišta  |  PLAY/PAUZA  |  VLEVO/VPRAVO = ±15s  |  1/3 4/6 7/9 = skok  |  EXIT / STOP = zpět")
         else:
             self["stream_hint"] = Label(
-                "INFO = lišta  |  OK = seznam  |  P+/P- = kanál  |  EXIT / STOP = návrat na TV"
+                "INFO = lišta  |  OK / ŠIPKY = seznam  |  P+/P- = kanál  |  EXIT / STOP = návrat na TV"
                 if self._bouquet_items
                 else "OK / INFO = lišta   |   EXIT / STOP = návrat na TV"
             )
@@ -4688,6 +4688,16 @@ class RemoteStreamPlayerScreen(Screen):
                     "prevBouquet": self.keyChannelPrev,
                 }
             )
+            if self._bouquet_items and self.stream_box is not None:
+                action_contexts.append("DirectionActions")
+                action_map_dict.update(
+                    {
+                        "up": self.keyOpenBouquet,
+                        "down": self.keyOpenBouquet,
+                        "left": self.keyOpenBouquet,
+                        "right": self.keyOpenBouquet,
+                    }
+                )
 
         self["actions"] = ActionMap(action_contexts, action_map_dict, -2)
 
