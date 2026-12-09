@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.70 cz
+# Remote Timer Select - ver.4.71 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.70"
+PLUGIN_VERSION = "4.71"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -6774,6 +6774,188 @@ class DarkOverlayNoticeScreen(Screen):
         self.close(None)
 
 
+class DeleteTimerActionScreen(Screen):
+    # Prekryvna volba smazani casovace (pripadne i zaznamu) nad seznamem vsech casovacu
+    def __init__(self, session, timer_name, is_recording=False):
+        Screen.__init__(self, session)
+        self.setTitle("")
+        self.is_recording = bool(is_recording)
+
+        desktop_w = 1920
+        desktop_h = 1080
+        try:
+            sz = getDesktop(0).size()
+            desktop_w = sz.width()
+            desktop_h = sz.height()
+        except Exception:
+            pass
+
+        is_fhd = desktop_w >= 1920
+        if is_fhd:
+            box_w = 880
+            pad_x, pad_y = 32, 22
+            border = 3
+            warn_h = 46 if self.is_recording else 0
+            warn_gap = 8 if self.is_recording else 0
+            title_h = 44
+            title_gap = 18
+            item_h = 62
+            list_h = item_h * 2
+            hint_gap = 16
+            hint_h = 34
+            warn_font = 32
+            title_font = 28
+            item_font = 34
+            hint_font = 24
+        else:
+            box_w = 620
+            pad_x, pad_y = 22, 16
+            border = 2
+            warn_h = 34 if self.is_recording else 0
+            warn_gap = 6 if self.is_recording else 0
+            title_h = 32
+            title_gap = 12
+            item_h = 44
+            list_h = item_h * 2
+            hint_gap = 12
+            hint_h = 26
+            warn_font = 22
+            title_font = 20
+            item_font = 24
+            hint_font = 17
+
+        warn_y = pad_y
+        title_y = warn_y + warn_h + warn_gap
+        list_y = title_y + title_h + title_gap
+        hint_y = list_y + list_h + hint_gap
+        box_h = hint_y + hint_h + pad_y
+
+        pos_x = max(0, (desktop_w - box_w) // 2)
+        pos_y = max(0, (desktop_h - box_h) // 2)
+        inner_w = box_w - (2 * border)
+        inner_h = box_h - (2 * border)
+        content_w = max(120, box_w - (2 * pad_x))
+        border_color = "#00ff5555" if self.is_recording else "#00666666"
+
+        warn_xml = ""
+        if self.is_recording:
+            warn_xml = (
+                '<widget source="warn_lbl" render="Label" position="%d,%d" size="%d,%d" '
+                'font="Regular;%d" foregroundColor="#00ff5555" backgroundColor="#00000000" '
+                'halign="center" valign="center" noWrap="1" zPosition="2" />'
+            ) % (pad_x, warn_y, content_w, warn_h, warn_font)
+
+        self.skin = (
+            '<screen name="DeleteTimerActionScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="%s">'
+            '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#00000000" zPosition="1" />'
+            "%s"
+            '<widget source="title_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" backgroundColor="#00000000" halign="center" valign="center" noWrap="1" zPosition="2" />'
+            '<widget name="list" position="%d,%d" size="%d,%d" font="Regular;%d" itemHeight="%d" backgroundColor="#00000000" transparent="1" scrollbarMode="showNever" enableWrapAround="1" zPosition="2" />'
+            '<widget source="hint_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#00000000" halign="center" valign="center" noWrap="1" zPosition="2" />'
+            "</screen>"
+        ) % (
+            pos_x,
+            pos_y,
+            box_w,
+            box_h,
+            border_color,
+            border,
+            border,
+            inner_w,
+            inner_h,
+            warn_xml,
+            pad_x,
+            title_y,
+            content_w,
+            title_h,
+            title_font,
+            pad_x,
+            list_y,
+            content_w,
+            list_h,
+            item_font,
+            item_h,
+            pad_x,
+            hint_y,
+            content_w,
+            hint_h,
+            hint_font,
+        )
+
+        if self.is_recording:
+            self["warn_lbl"] = StaticText("Pozor, REC bude zastaven!")
+        self["title_lbl"] = StaticText(str(timer_name or ""))
+        self["hint_lbl"] = StaticText("OK = potvrdit   |   EXIT = zrušit")
+
+        flags = RT_HALIGN_CENTER | RT_VALIGN_CENTER
+        mc_entries = [
+            [
+                "TIMER_ONLY",
+                MultiContentEntryText(
+                    pos=(8, 0),
+                    size=(content_w - 16, item_h),
+                    font=0,
+                    flags=flags,
+                    text="Smazat časovač",
+                    color=0x00FFFFFF,
+                    color_sel=0x00FFFFFF,
+                ),
+            ],
+            [
+                "TIMER_AND_REC",
+                MultiContentEntryText(
+                    pos=(8, 0),
+                    size=(content_w - 16, item_h),
+                    font=0,
+                    flags=flags,
+                    text="Smazat časovač i záznam",
+                    color=0x00FF7777,
+                    color_sel=0x00FFAAAA,
+                ),
+            ],
+        ]
+        self["list"] = MenuList(
+            mc_entries,
+            enableWrapAround=True,
+            content=eListboxPythonMultiContent,
+        )
+        self["list"].l.setFont(0, gFont("Regular", item_font))
+        self["list"].l.setItemHeight(item_h)
+
+        self["actions"] = ActionMap(
+            ["OkCancelActions", "DirectionActions"],
+            {
+                "ok": self.keyOk,
+                "cancel": self.keyCancel,
+                "up": self.keyUp,
+                "down": self.keyDown,
+            },
+            -2,
+        )
+
+    def keyUp(self):
+        try:
+            self["list"].up()
+        except Exception:
+            pass
+
+    def keyDown(self):
+        try:
+            self["list"].down()
+        except Exception:
+            pass
+
+    def keyOk(self):
+        cur = self["list"].getCurrent()
+        if cur:
+            self.close(cur[0])
+        else:
+            self.close(None)
+
+    def keyCancel(self):
+        self.close(None)
+
+
 class CombinedTimersScreen(Screen):
     def __init__(self, session, title, rows_spec):
         Screen.__init__(self, session)
@@ -6793,6 +6975,8 @@ class CombinedTimersScreen(Screen):
         self._rec_info_pending_timer_item = None
         self._rec_info_debounce_timer = None
         self._rec_info_poll_timer = None
+        self._delete_in_progress = False
+        self._delete_op_timers = []
 
         desktop_w = 1920
         try:
@@ -7004,6 +7188,7 @@ class CombinedTimersScreen(Screen):
         self._closing = True
         self._stop_blink_timer()
         self._stop_rec_info_timers()
+        self._stop_delete_op_timers()
 
     def _stop_rec_info_debounce(self):
         if self._rec_info_debounce_timer is not None:
@@ -7314,21 +7499,15 @@ class CombinedTimersScreen(Screen):
             self["list"].moveToIndex(target_idx)
         self._update_selected_path()
 
-    def keyRed(self):
-        cur = self["list"].getCurrent()
-        if not cur or not isinstance(cur[0], dict):
-            return
-        t_item = cur[0]
-        if _is_timer_recording_now(t_item):
-            self._show_dark_notice(
-                "Probíhající záznam nelze smazat. Nejprve záznam zastavte (REC)!",
-                timeout=4,
-                border_color="#00ffcc33",
-                text_color="#00ffcc33",
-            )
-            return
+    def _stop_delete_op_timers(self):
+        for tm in list(self._delete_op_timers):
+            try:
+                tm.stop()
+            except Exception:
+                pass
+        self._delete_op_timers = []
 
-        cur_idx = self["list"].getSelectedIndex()
+    def _delete_waiting_timer_now(self, t_item, cur_idx):
         if t_item.get("is_local"):
             ok, statetext = _delete_local_timer_raw(self.session, t_item)
             if ok:
@@ -7392,6 +7571,290 @@ class CombinedTimersScreen(Screen):
                 border_color="#00ff5555",
                 text_color="#00ff7777",
             )
+
+    def _run_async_delete_flow(self, t_item, cur_idx, was_recording, delete_recording):
+        if self._delete_in_progress or self._closing:
+            return
+        self._delete_in_progress = True
+        orig_end = int(t_item.get("end") or 0)
+        rec_snap = dict(t_item)
+
+        if was_recording:
+            wait_tpl = "Zastavuji REC, mažu časovač i záznam...\n%s" if delete_recording else "Zastavuji REC a mažu časovač...\n%s"
+        else:
+            wait_tpl = "Mažu časovač i záznam...\n%s"
+        wait_txt = wait_tpl % t_item["name"]
+
+        state = {
+            "done": False,
+            "timer_deleted": False,
+            "ok": False,
+            "msg": "",
+            "is_err": False,
+        }
+
+        def _finish_ui(_res=None):
+            self._delete_in_progress = False
+            if self._closing:
+                return
+            if state["timer_deleted"]:
+                _remove_rec_stats_for_timers([t_item])
+                sync_timer_cache_async()
+                self._remove_row_in_place(t_item, cur_idx)
+            if state["msg"]:
+                self._show_dark_notice(
+                    state["msg"],
+                    timeout=5 if state["is_err"] else 3,
+                    border_color="#00ff5555" if state["is_err"] else "#00666666",
+                    text_color="#00ff7777" if state["is_err"] else "#00ffffff",
+                )
+
+        wait_dlg = None
+        try:
+            wait_dlg = self.session.openWithCallback(
+                _finish_ui,
+                MessageBox,
+                wait_txt,
+                MessageBox.TYPE_INFO,
+                enable_input=False,
+            )
+        except Exception:
+            wait_dlg = None
+
+        def _close_wait_and_finish():
+            if wait_dlg is not None:
+                try:
+                    wait_dlg.close()
+                    return
+                except Exception:
+                    pass
+            _finish_ui()
+
+        def _start_bg_file_delete():
+            def _file_worker():
+                try:
+                    if was_recording:
+                        time.sleep(0.9)
+                    ok_rec, rec_txt = _delete_recording_for_timer(rec_snap)
+                    if ok_rec:
+                        state["ok"] = True
+                        state["is_err"] = False
+                        state["msg"] = (
+                            "REC zastaven, časovač i záznam smazány:\n%s" if was_recording else "Časovač i záznam smazány:\n%s"
+                        ) % t_item["name"]
+                    else:
+                        state["ok"] = False
+                        state["is_err"] = True
+                        state["msg"] = "Časovač smazán, ale smazání záznamu selhalo:\n%s" % rec_txt
+                except Exception as e:
+                    state["ok"] = False
+                    state["is_err"] = True
+                    state["msg"] = "Časovač smazán, ale smazání záznamu selhalo:\n%s" % str(e)
+                finally:
+                    state["done"] = True
+
+            poll_tm = eTimer()
+            self._delete_op_timers.append(poll_tm)
+
+            def _check_file_done():
+                if not state["done"]:
+                    return
+                try:
+                    poll_tm.stop()
+                except Exception:
+                    pass
+                try:
+                    self._delete_op_timers.remove(poll_tm)
+                except Exception:
+                    pass
+                _close_wait_and_finish()
+
+            poll_tm.callback.append(_check_file_done)
+            poll_tm.start(120, False)
+            threading.Thread(target=_file_worker, daemon=True).start()
+
+        # 1. Lokalni casovac: RecordTimer operace musi bezet v hlavnim GUI vlakne
+        if t_item.get("is_local"):
+            t_obj = t_item.get("local_obj")
+            if t_obj is not None:
+                cur_fn = _get_timer_entry_filename(t_obj)
+                if cur_fn:
+                    rec_snap["filename"] = cur_fn
+
+            def _after_local_stop():
+                if t_obj is not None:
+                    cur_fn2 = _get_timer_entry_filename(t_obj)
+                    if cur_fn2:
+                        rec_snap["filename"] = cur_fn2
+                ok_del, del_txt = _delete_local_timer_raw(self.session, t_item)
+                clear_truncated_instant_rec(None, orig_end)
+                if not ok_del:
+                    state["timer_deleted"] = False
+                    state["ok"] = False
+                    state["is_err"] = True
+                    state["msg"] = "Chyba při mazání lokálního časovače:\n%s" % del_txt
+                    state["done"] = True
+                    _close_wait_and_finish()
+                    return
+                state["timer_deleted"] = True
+                if not delete_recording:
+                    state["ok"] = True
+                    state["is_err"] = False
+                    state["msg"] = (
+                        "REC zastaven, časovač smazán:\n%s" if was_recording else "Mažu časovač:\n%s"
+                    ) % t_item["name"]
+                    state["done"] = True
+                    _close_wait_and_finish()
+                    return
+                _start_bg_file_delete()
+
+            if was_recording:
+                ok_stop, stop_txt = _stop_local_timer_raw(self.session, t_item)
+                if not ok_stop:
+                    state["ok"] = False
+                    state["is_err"] = True
+                    state["msg"] = "Chyba při zastavení lokálního záznamu:\n%s" % stop_txt
+                    state["done"] = True
+                    _close_wait_and_finish()
+                    return
+                delay_tm = eTimer()
+                self._delete_op_timers.append(delay_tm)
+
+                def _on_stop_settled():
+                    try:
+                        delay_tm.stop()
+                    except Exception:
+                        pass
+                    try:
+                        self._delete_op_timers.remove(delay_tm)
+                    except Exception:
+                        pass
+                    _after_local_stop()
+
+                delay_tm.callback.append(_on_stop_settled)
+                delay_tm.start(450, True)
+            else:
+                _after_local_stop()
+            return
+
+        # 2. Vzdaleny casovac: kompletni stop + smazani casovace (+ smazani souboru) ve vlakne na pozadi
+        box = t_item.get("box")
+        if not box:
+            self._delete_in_progress = False
+            _close_wait_and_finish()
+            return
+
+        def _remote_worker():
+            try:
+                if was_recording:
+                    ok_del, del_txt, found_fn = _stop_and_delete_remote_timer_raw(box, t_item)
+                    if found_fn and not rec_snap.get("filename"):
+                        rec_snap["filename"] = found_fn
+                    if not ok_del:
+                        state["ok"] = False
+                        state["is_err"] = True
+                        state["msg"] = "Box %s odmítl zastavit a smazat časovač:\n%s" % (box["name"], del_txt)
+                        return
+                else:
+                    ok_del, del_txt = _delete_single_timer_raw(box, t_item)
+                    if not ok_del:
+                        state["ok"] = False
+                        state["is_err"] = True
+                        state["msg"] = "Box %s odmítl smazat časovač:\n%s" % (box["name"], del_txt)
+                        return
+
+                state["timer_deleted"] = True
+                if not delete_recording:
+                    state["ok"] = True
+                    state["is_err"] = False
+                    state["msg"] = (
+                        "REC zastaven, časovač smazán:\n%s" if was_recording else "Mažu časovač:\n%s"
+                    ) % t_item["name"]
+                    return
+
+                if was_recording:
+                    time.sleep(0.9)
+                ok_rec, rec_txt = _delete_recording_for_timer(rec_snap)
+                if ok_rec:
+                    state["ok"] = True
+                    state["is_err"] = False
+                    state["msg"] = (
+                        "REC zastaven, časovač i záznam smazány:\n%s" if was_recording else "Časovač i záznam smazány:\n%s"
+                    ) % t_item["name"]
+                else:
+                    state["ok"] = False
+                    state["is_err"] = True
+                    state["msg"] = "Časovač smazán, ale smazání záznamu selhalo:\n%s" % rec_txt
+            except urllib.error.HTTPError as e:
+                state["ok"] = False
+                state["is_err"] = True
+                state["msg"] = "HTTP chyba při mazání na %s: %s" % (box["name"], e.code)
+            except urllib.error.URLError as e:
+                state["ok"] = False
+                state["is_err"] = True
+                state["msg"] = "Nelze se připojit k %s:\n%s" % (box["name"], e.reason)
+            except Exception as e:
+                state["ok"] = False
+                state["is_err"] = True
+                state["msg"] = "Chyba při mazání (%s):\n%s" % (box["name"], str(e))
+            finally:
+                state["done"] = True
+
+        poll_tm = eTimer()
+        self._delete_op_timers.append(poll_tm)
+
+        def _check_remote_done():
+            if not state["done"]:
+                return
+            try:
+                poll_tm.stop()
+            except Exception:
+                pass
+            try:
+                self._delete_op_timers.remove(poll_tm)
+            except Exception:
+                pass
+            _close_wait_and_finish()
+
+        poll_tm.callback.append(_check_remote_done)
+        poll_tm.start(120, False)
+        threading.Thread(target=_remote_worker, daemon=True).start()
+
+    def keyRed(self):
+        if self._delete_in_progress:
+            return
+        cur = self["list"].getCurrent()
+        if not cur or not isinstance(cur[0], dict):
+            return
+        t_item = cur[0]
+        cur_idx = self["list"].getSelectedIndex()
+        is_rec = _is_timer_recording_now(t_item)
+        is_fin = _is_timer_finished_recording(t_item)
+
+        if is_rec or is_fin:
+            def _on_delete_choice(choice):
+                if choice not in ("TIMER_ONLY", "TIMER_AND_REC"):
+                    return
+                del_rec = (choice == "TIMER_AND_REC")
+                if (not is_rec) and (not del_rec):
+                    self._delete_waiting_timer_now(t_item, cur_idx)
+                    return
+                self._run_async_delete_flow(
+                    t_item,
+                    cur_idx,
+                    was_recording=is_rec,
+                    delete_recording=del_rec,
+                )
+
+            self.session.openWithCallback(
+                _on_delete_choice,
+                DeleteTimerActionScreen,
+                t_item.get("name", ""),
+                is_recording=is_rec,
+            )
+            return
+
+        self._delete_waiting_timer_now(t_item, cur_idx)
 
     def keyGreen(self):
         cur = self["list"].getCurrent()
@@ -13259,28 +13722,36 @@ def _find_remote_movie_sref(box, timer_item):
         ts_path = filename if filename.endswith(".ts") else (filename + ".ts")
         return "1:0:0:0:0:0:0:0:0:0:" + ts_path
 
-    # Zaloha: dohledani nahravky pres /web/movielist podle nazvu a casu
-    try:
-        url = "http://%s:%d/web/movielist" % (box["ip"], box["port"])
-        req = _build_request(box, url)
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            xml_data = resp.read()
-        root = ET.fromstring(xml_data)
-        target_name = (timer_item.get("name") or "").strip().lower()
-        target_begin = int(timer_item.get("begin") or 0)
-        for movie in root.findall("e2movie"):
-            m_sref = _xml_text(movie, "e2servicereference")
-            m_title = _xml_text(movie, "e2title").lower()
-            m_time_str = _xml_text(movie, "e2time", "0")
-            try:
-                m_time = int(float(m_time_str))
-            except Exception:
-                m_time = 0
-            if m_sref and target_name and m_title == target_name:
-                if target_begin == 0 or abs(m_time - target_begin) < 1800:
-                    return m_sref
-    except Exception:
-        pass
+    # Zaloha: dohledani nahravky pres /web/movielist (nejprve cilova podslozka, pak vychozi)
+    cand_urls = []
+    t_dir = str(timer_item.get("dirname") or "").strip()
+    if t_dir.startswith("/"):
+        cand_urls.append(
+            "http://%s:%d/web/movielist?%s"
+            % (box["ip"], box["port"], urllib.parse.urlencode({"dirname": t_dir}))
+        )
+    cand_urls.append("http://%s:%d/web/movielist" % (box["ip"], box["port"]))
+    target_name = (timer_item.get("name") or "").strip().lower()
+    target_begin = int(timer_item.get("begin") or 0)
+    for url in cand_urls:
+        try:
+            req = _build_request(box, url)
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                xml_data = resp.read()
+            root = ET.fromstring(xml_data)
+            for movie in root.findall("e2movie"):
+                m_sref = _xml_text(movie, "e2servicereference")
+                m_title = _xml_text(movie, "e2title").lower()
+                m_time_str = _xml_text(movie, "e2time", "0")
+                try:
+                    m_time = int(float(m_time_str))
+                except Exception:
+                    m_time = 0
+                if m_sref and target_name and m_title == target_name:
+                    if target_begin == 0 or abs(m_time - target_begin) < 1800:
+                        return m_sref
+        except Exception:
+            pass
     return ""
 
 
@@ -13299,6 +13770,160 @@ def _delete_remote_recording_raw(box, timer_item):
     state_ok = _xml_text(root, "e2state").lower() == "true"
     statetext = _xml_text(root, "e2statetext", "Bez odpovědi")
     return state_ok, statetext
+
+
+def _stop_and_delete_remote_timer_raw(box, timer_item):
+    # Nejprve ciste zastavi bezici zaznam na vzdalenem boxu, pote smaze samotny casovac
+    now_ts = int(time.time())
+    orig_begin = int(timer_item.get("begin") or 0)
+    orig_end = int(timer_item.get("end") or 0)
+    new_end = max(orig_begin + 1, now_ts - 1)
+
+    url_base = "http://%s:%d/web/timerchange?" % (box["ip"], box["port"])
+    params = {
+        "sRef": timer_item["sref"],
+        "begin": str(orig_begin),
+        "end": str(new_end),
+        "name": timer_item["name"],
+        "description": "",
+        "channelOld": timer_item["sref"],
+        "beginOld": str(orig_begin),
+        "endOld": str(orig_end),
+        "disabled": "0",
+        "justplay": "0",
+        "afterevent": "0",
+        "deleteOldOnSave": "1",
+    }
+    if timer_item.get("dirname"):
+        params["dirname"] = timer_item["dirname"]
+    url = url_base + urllib.parse.urlencode(params)
+    req = _build_request(box, url)
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        xml_data = resp.read()
+    root = ET.fromstring(xml_data)
+    stop_ok = _xml_text(root, "e2state").lower() == "true"
+    stop_txt = _xml_text(root, "e2statetext", "Bez odpovědi")
+    if not stop_ok:
+        return False, stop_txt, ""
+
+    # Kratka pauza na ciste ukonceni zaznamu a presun casovace na vzdalenem boxu
+    time.sleep(0.6)
+
+    found_filename = str(timer_item.get("filename") or "").strip()
+
+    # 1. Smazani s novym casem konce (new_end), ktery nastavil /web/timerchange
+    stopped_item = dict(timer_item)
+    stopped_item["end"] = new_end
+    del_ok, del_txt = _delete_single_timer_raw(box, stopped_item)
+    if del_ok:
+        clear_truncated_instant_rec(box, orig_end)
+        clear_truncated_instant_rec(box, new_end)
+        return True, del_txt, found_filename
+
+    # 2. Zaloha: smazani s puvodnim casem konce
+    if orig_end != new_end:
+        del_ok2, del_txt2 = _delete_single_timer_raw(box, timer_item)
+        if del_ok2:
+            clear_truncated_instant_rec(box, orig_end)
+            clear_truncated_instant_rec(box, new_end)
+            return True, del_txt2, found_filename
+
+    # 3. Zaloha: dohledani presneho zaznamu v /web/timerlist podle sRef a casu zahajeni
+    try:
+        rem_list = fetch_remote_timers(box, timeout=4)
+        norm_sref = _normalize_sref(timer_item.get("sref") or "")
+        target_name = str(timer_item.get("name") or "").strip()
+        for rt in rem_list:
+            if _normalize_sref(rt.get("sref") or "") != norm_sref:
+                continue
+            if abs(int(rt.get("begin") or 0) - orig_begin) > 10:
+                continue
+            if target_name and str(rt.get("name") or "").strip() != target_name:
+                continue
+            if rt.get("filename") and not found_filename:
+                found_filename = str(rt.get("filename") or "").strip()
+            del_ok3, del_txt3 = _delete_single_timer_raw(box, rt)
+            if del_ok3:
+                clear_truncated_instant_rec(box, orig_end)
+                clear_truncated_instant_rec(box, new_end)
+                return True, del_txt3, found_filename
+    except Exception:
+        pass
+
+    return False, del_txt, found_filename
+
+
+def _delete_local_ts_files_threadsafe(ts_path):
+    if not ts_path or not str(ts_path).startswith("/"):
+        return False
+    p = str(ts_path)
+    if not p.endswith(".ts"):
+        p = p + ".ts"
+    base_no_ext = p[:-3]
+    removed_any = False
+    for ext in (".ts", ".ts.meta", ".ts.cuts", ".ts.ap", ".ts.sc", ".eit"):
+        fpath = base_no_ext + ext
+        try:
+            if os.path.exists(fpath):
+                os.remove(fpath)
+                removed_any = True
+        except Exception:
+            pass
+    return removed_any
+
+
+def _delete_recording_for_timer(timer_item):
+    # 1. Lokalni HDD nebo pripojeny sitovy mount (vcetne podslozek a zalohy pres .ts.meta)
+    try:
+        local_ts, _is_net, _srv_ip = _find_recording_on_local_fs(
+            timer_item, physical_only=False
+        )
+        if local_ts and _delete_local_ts_files_threadsafe(local_ts):
+            return True, "Nahrávka smazána"
+    except Exception:
+        pass
+
+    # 2. Prime smazani podle zname cesty souboru (pokud existuje na lokalnim FS)
+    fn = str(timer_item.get("filename") or "").strip()
+    if fn.startswith("/"):
+        if _delete_local_ts_files_threadsafe(fn):
+            return True, "Nahrávka smazána"
+
+    # 3. Vyhledani souboru na vzdalenem HDD serveru (/rt499_findrec) a smazani pres /web/moviedelete
+    try:
+        mode, found_path, target_box, _dur, _sz = _resolve_recording_source_full(
+            timer_item, need_stats=False
+        )
+        if mode == "LOCAL" and found_path:
+            if _delete_local_ts_files_threadsafe(found_path):
+                return True, "Nahrávka smazána"
+        elif mode == "REMOTE" and found_path and target_box:
+            ts_p = found_path if found_path.endswith(".ts") else (found_path + ".ts")
+            url_base = "http://%s:%d/web/moviedelete?" % (target_box["ip"], target_box["port"])
+            url = url_base + urllib.parse.urlencode({"sRef": "1:0:0:0:0:0:0:0:0:0:" + ts_p})
+            req = _build_request(target_box, url)
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                xml_data = resp.read()
+            root = ET.fromstring(xml_data)
+            state_ok = _xml_text(root, "e2state").lower() == "true"
+            statetext = _xml_text(root, "e2statetext", "Bez odpovědi")
+            if state_ok:
+                return True, statetext
+    except Exception:
+        pass
+
+    # 4. Zaloha pres OpenWebif /web/moviedelete primo na boxu casovace
+    box = timer_item.get("box") if not timer_item.get("is_local") else None
+    if box:
+        try:
+            ok_r, txt_r = _delete_remote_recording_raw(box, timer_item)
+            if ok_r:
+                return True, txt_r
+            return False, txt_r
+        except Exception as e:
+            return False, str(e)
+
+    return False, "Soubor nahrávky nenalezen na disku"
 
 
 def stop_any_timer(session, timer_item, delete_after=False):
