@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.63 en
+# Remote Timer Select - ver.4.64 en
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.63"
+PLUGIN_VERSION = "4.64"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -1389,7 +1389,58 @@ def _parse_human_size_to_bytes(size_text):
         return -1
 
 
-def _get_local_hdd_free_bytes(target_dir="", filename=""):
+_VIRTUAL_STORAGE_FS = set(
+    (
+        "tmpfs",
+        "devtmpfs",
+        "ramfs",
+        "autofs",
+        "squashfs",
+        "proc",
+        "sysfs",
+        "devpts",
+        "cgroup",
+        "cgroup2",
+        "overlay",
+        "debugfs",
+        "tracefs",
+        "securityfs",
+        "pstore",
+        "mqueue",
+        "hugetlbfs",
+        "configfs",
+        "fusectl",
+        "binfmt_misc",
+        "rpc_pipefs",
+        "nfsd",
+    )
+)
+_MIN_HDD_TOTAL_BYTES = 256 * 1024 * 1024
+
+
+def _list_real_storage_mounts(mounts_file="/proc/mounts"):
+    mounts = []
+    try:
+        with open(mounts_file, "r") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                m_mp = parts[1].replace("\040", " ").rstrip("/")
+                m_fs = parts[2].lower()
+                if not m_mp or m_fs in _VIRTUAL_STORAGE_FS:
+                    continue
+                if m_mp in ("/", "/media", "/mnt", "/media/net"):
+                    continue
+                if m_mp.startswith("/media/") or m_mp.startswith("/mnt/") or m_mp.startswith("/hdd"):
+                    if m_mp not in mounts:
+                        mounts.append(m_mp)
+    except Exception:
+        pass
+    return mounts
+
+
+def _get_local_hdd_free_bytes(target_dir="", filename="", mounts_file="/proc/mounts"):
     cands = []
     stop_parents = set(("/", "/media", "/mnt", "/media/net"))
 
@@ -1425,30 +1476,44 @@ def _get_local_hdd_free_bytes(target_dir="", filename=""):
     except Exception:
         pass
 
+    try:
+        with _HDD_DIRS_LOCK:
+            for r in HDD_DIRS_CACHE.get("local_roots", []):
+                _add_cand(r)
+    except Exception:
+        pass
+
     for fb in ("/media/hdd/movie", "/media/hdd", "/hdd/movie", "/hdd"):
         _add_cand(fb)
 
+    for mp in _list_real_storage_mounts(mounts_file=mounts_file):
+        _add_cand(mp)
+
     for cand in cands:
         try:
+            # Nejprve isdir (pripadne probudi autofs mount) a pak realpath pro symlinky
             if not os.path.isdir(cand):
                 continue
-            _is_net, _srv_ip, _fs, best_mp = _detect_mount_info(cand)
-            # Pokud cesta pod /media, /mnt nebo /hdd ukazuje jen na korenovou flash /, preskocime
-            if (
-                best_mp == "/"
-                and (
-                    cand.startswith("/media/")
-                    or cand.startswith("/mnt/")
-                    or cand.startswith("/hdd/")
-                    or cand in ("/media", "/mnt", "/media/hdd", "/hdd")
-                )
-            ):
+            try:
+                real_cand = os.path.realpath(cand)
+            except Exception:
+                real_cand = cand
+            _is_net, _srv_ip, m_fs, best_mp = _detect_mount_info(real_cand, mounts_file=mounts_file)
+            # Preskocime virtualni FS (hlavne OpenATV tmpfs 64k na /media) a korenovou flash /
+            if m_fs in _VIRTUAL_STORAGE_FS:
                 continue
-            st = os.statvfs(cand)
+            if best_mp in ("/", "/media/", "/mnt/", "/media/net/"):
+                continue
+            st = os.statvfs(real_cand)
             bsize = int(getattr(st, "f_frsize", 0) or getattr(st, "f_bsize", 0) or 0)
             total_b = int(getattr(st, "f_blocks", 0) or 0) * bsize
-            free_b = int(getattr(st, "f_bavail", 0) or 0) * bsize
-            if total_b > 0 and free_b >= 0:
+            if total_b < _MIN_HDD_TOTAL_BYTES:
+                continue
+            bavail_b = int(getattr(st, "f_bavail", 0) or 0) * bsize
+            bfree_b = int(getattr(st, "f_bfree", 0) or 0) * bsize
+            # Bezne zobrazime f_bavail (shodne s df -h), v 5% root rezerve ext4 pouzijeme f_bfree
+            free_b = bavail_b if bavail_b > 0 else bfree_b
+            if free_b >= 0:
                 return free_b
         except Exception:
             continue
@@ -1468,12 +1533,14 @@ def _fetch_remote_hdd_free_info(box, target_dir="", timeout=8.0):
         if isinstance(data, dict) and data.get("ok"):
             fb = int(data.get("free_bytes", -1))
             ft = str(data.get("free_text") or "").strip()
-            if fb >= 0:
+            has_verified_flag = bool(data.get("verified"))
+            # Ochrana proti starsimu pluginu (4.62/4.63), ktery zmeril 64 KB tmpfs na /media
+            if fb >= 0 and (has_verified_flag or fb > (1024 * 1024)):
                 return fb, (ft or _format_hdd_free_size(fb))
     except Exception:
         pass
 
-    # 2. Zaloha pres OpenWebif /web/about (pokud partnersky box jeste nema 4.62)
+    # 2. Zaloha pres OpenWebif /web/about (pokud partnersky box jeste nema 4.64)
     try:
         url_ab = "http://%s:%d/web/about" % (box["ip"], box["port"])
         req = _build_request(box, url_ab)
@@ -1992,6 +2059,7 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": bool(fb >= 0),
+                    "verified": True,
                     "free_bytes": int(fb),
                     "free_text": _format_hdd_free_size(fb) if fb >= 0 else "",
                 },
