@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.66 de
+# Remote Timer Select - ver.4.67 de
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.66"
+PLUGIN_VERSION = "4.67"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -87,9 +87,6 @@ _LIVE_REC_HOOKED = False
 _NOTIF_HOOKED = False
 _BYPASS_LIVE_REC = False
 _CACHE_TIMER = None
-_STARTUP_SYNC_TIMER = None
-REMOTE_PLAY_RETRY_MAX = 8
-REMOTE_PLAY_RETRY_MS = 5000
 _CACHE_LOCK = threading.Lock()
 _ACTIVE_POLL_TIMERS = []
 REMOTE_TIMER_CACHE = []
@@ -1963,6 +1960,307 @@ def _get_local_active_bouquet_payload():
     }
 
 
+# Lehke sledovani dostupnosti vzdalenych boxu v RAM (mimo GUI okno REC)
+_BOX_HEALTH_LOCK = threading.Lock()
+_BOX_HEALTH_STATE = {}
+_BOX_HEALTH_REV = 0
+_BOX_HEALTH_STOP = threading.Event()
+_BOX_HEALTH_WAKE = threading.Event()
+_BOX_HEALTH_THREAD = None
+_BOX_HELLO_THREAD = None
+BOX_TCP_PROBE_TIMEOUT = 0.5
+BOX_OFFLINE_BACKOFF_STEPS = (5.0, 10.0, 20.0, 60.0)
+BOX_ONLINE_RECHECK_SEC = 45.0
+BOX_PLAY_CACHE_TTL_SEC = 8.0
+
+
+def _tcp_probe_host(ip, port, timeout=BOX_TCP_PROBE_TIMEOUT):
+    host = str(ip or "").strip()
+    if not host:
+        return False
+    try:
+        p = int(port)
+    except Exception:
+        return False
+    sock = None
+    try:
+        # Pro prime IPv4 adresy obchazime DNS getaddrinfo, aby nikdy neblokovalo
+        try:
+            socket.inet_aton(host)
+            is_ipv4 = True
+        except Exception:
+            is_ipv4 = False
+        if is_ipv4:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(float(timeout))
+            sock.connect((host, p))
+        else:
+            sock = socket.create_connection((host, p), timeout=float(timeout))
+        return True
+    except Exception:
+        return False
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+
+def _tcp_probe_box(box, timeout=BOX_TCP_PROBE_TIMEOUT):
+    if not isinstance(box, dict):
+        return False
+    return _tcp_probe_host(box.get("ip", ""), box.get("port", 80), timeout=timeout)
+
+
+def _get_box_health_rev():
+    return _BOX_HEALTH_REV
+
+
+def _is_box_known_offline(box):
+    if not isinstance(box, dict):
+        return False
+    rk = _box_rec_key(box)
+    with _BOX_HEALTH_LOCK:
+        st = _BOX_HEALTH_STATE.get(rk)
+        return bool(st is not None and st.get("online") is False)
+
+
+def _get_cached_box_play_state(box):
+    if not isinstance(box, dict):
+        return None, None, 0.0
+    rk = _box_rec_key(box)
+    with _BOX_HEALTH_LOCK:
+        st = _BOX_HEALTH_STATE.get(rk)
+        if not st:
+            return None, None, 0.0
+        return st.get("online"), st.get("play_state"), float(st.get("play_at", 0.0) or 0.0)
+
+
+def _record_box_health_result(box, is_online, play_state=None):
+    global _BOX_HEALTH_REV
+    if not isinstance(box, dict):
+        return
+    rk = _box_rec_key(box)
+    now_m = time.monotonic()
+    with _BOX_HEALTH_LOCK:
+        cur = _BOX_HEALTH_STATE.get(rk)
+        prev_online = cur.get("online") if cur else None
+        prev_play = cur.get("play_state") if cur else None
+        if is_online:
+            next_play = play_state if play_state is not None else (
+                None if prev_play and prev_play[0] == "OFFLINE" else prev_play
+            )
+            play_at = now_m if play_state is not None else (
+                float(cur.get("play_at", 0.0) or 0.0) if (cur and next_play is not None) else 0.0
+            )
+            _BOX_HEALTH_STATE[rk] = {
+                "online": True,
+                "checked_at": now_m,
+                "fail_count": 0,
+                "next_check_at": now_m + BOX_ONLINE_RECHECK_SEC,
+                "play_state": next_play,
+                "play_at": play_at,
+                "need_refresh": False,
+            }
+            if prev_online is not True or next_play != prev_play:
+                _BOX_HEALTH_REV += 1
+        else:
+            prev_fails = int(cur.get("fail_count", 0) or 0) if cur else 0
+            new_fails = prev_fails + 1
+            step_idx = min(new_fails - 1, len(BOX_OFFLINE_BACKOFF_STEPS) - 1)
+            delay = BOX_OFFLINE_BACKOFF_STEPS[step_idx]
+            off_play = ("OFFLINE", "", "")
+            _BOX_HEALTH_STATE[rk] = {
+                "online": False,
+                "checked_at": now_m,
+                "fail_count": new_fails,
+                "next_check_at": now_m + delay,
+                "play_state": off_play,
+                "play_at": now_m,
+                "need_refresh": False,
+            }
+            if prev_online is not False or prev_play != off_play:
+                _BOX_HEALTH_REV += 1
+
+
+def _mark_box_online_by_ip(sender_ip):
+    global _BOX_HEALTH_REV
+    ip_s = str(sender_ip or "").strip()
+    if not ip_s:
+        return
+    now_m = time.monotonic()
+    matched = False
+    try:
+        boxes = get_active_boxes()
+    except Exception:
+        boxes = []
+    with _BOX_HEALTH_LOCK:
+        for b in boxes:
+            if str(b.get("ip", "")).strip() != ip_s:
+                continue
+            rk = _box_rec_key(b)
+            cur = _BOX_HEALTH_STATE.get(rk)
+            prev_play = cur.get("play_state") if cur else None
+            clean_play = None if (prev_play and prev_play[0] == "OFFLINE") else prev_play
+            _BOX_HEALTH_STATE[rk] = {
+                "online": True,
+                "checked_at": now_m,
+                "fail_count": 0,
+                "next_check_at": 0.0,
+                "play_state": clean_play,
+                "play_at": 0.0 if clean_play is None else float(cur.get("play_at", 0.0) or 0.0),
+                "need_refresh": True,
+            }
+            matched = True
+        if matched:
+            _BOX_HEALTH_REV += 1
+    if matched:
+        _BOX_HEALTH_WAKE.set()
+
+
+def _announce_hello_to_peers_async():
+    global _BOX_HELLO_THREAD
+    if is_plugin_disabled():
+        return
+
+    def _worker():
+        body = json.dumps({"version": str(PLUGIN_VERSION)}).encode("utf-8")
+        # 2 kratke vlny po startu (+3s a +12s), aby se chytly i pomaleji startujici boxy
+        for wait_s in (3.0, 9.0):
+            if _BOX_HEALTH_STOP.wait(wait_s):
+                return
+            if is_plugin_disabled():
+                return
+            try:
+                boxes = get_active_boxes()
+            except Exception:
+                boxes = []
+            for b in boxes:
+                if _BOX_HEALTH_STOP.is_set() or is_plugin_disabled():
+                    return
+                ip_s = str(b.get("ip", "")).strip()
+                if not ip_s:
+                    continue
+                if not _tcp_probe_host(ip_s, HDD_DIRS_SYNC_PORT, timeout=BOX_TCP_PROBE_TIMEOUT):
+                    continue
+                try:
+                    url = "http://%s:%d/rt499_hello" % (ip_s, HDD_DIRS_SYNC_PORT)
+                    req = urllib.request.Request(
+                        url,
+                        data=body,
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=1.5) as resp:
+                        resp.read(64)
+                except Exception:
+                    pass
+
+    try:
+        th = threading.Thread(target=_worker, daemon=True)
+        _BOX_HELLO_THREAD = th
+        th.start()
+    except Exception:
+        pass
+
+
+def _box_health_monitor_loop():
+    # Jedno spolecne klidne vlakno na pozadi pro kontrolu dostupnosti boxu
+    if _BOX_HEALTH_STOP.wait(1.5):
+        return
+    while not _BOX_HEALTH_STOP.is_set():
+        if is_plugin_disabled():
+            if _BOX_HEALTH_STOP.wait(5.0):
+                break
+            continue
+        try:
+            boxes = get_active_boxes()
+        except Exception:
+            boxes = []
+
+        now_m = time.monotonic()
+        next_wake = now_m + 15.0
+
+        if boxes:
+            active_keys = set(_box_rec_key(b) for b in boxes)
+            with _BOX_HEALTH_LOCK:
+                for old_k in list(_BOX_HEALTH_STATE.keys()):
+                    if old_k not in active_keys:
+                        _BOX_HEALTH_STATE.pop(old_k, None)
+
+            for b in boxes:
+                if _BOX_HEALTH_STOP.is_set() or is_plugin_disabled():
+                    break
+                rk = _box_rec_key(b)
+                with _BOX_HEALTH_LOCK:
+                    cur = _BOX_HEALTH_STATE.get(rk)
+                    due_at = float(cur.get("next_check_at", 0.0) or 0.0) if cur else 0.0
+                    was_online = cur.get("online") if cur else None
+                    need_refresh = bool(cur.get("need_refresh", False)) if cur else True
+                if now_m < due_at:
+                    if due_at < next_wake:
+                        next_wake = due_at
+                    continue
+
+                reachable = _tcp_probe_box(b, timeout=BOX_TCP_PROBE_TIMEOUT)
+                if not reachable:
+                    _record_box_health_result(b, False)
+                else:
+                    if was_online is not True or need_refresh:
+                        # Box prave najel nebo se ohlasil pres /rt499_hello -> dotahneme stav i casovace
+                        try:
+                            play_res = fetch_remote_current_play(b, timeout=2.0, skip_tcp_probe=True)
+                        except Exception:
+                            play_res = ("NONE", "", "")
+                        if play_res[0] == "OFFLINE":
+                            _record_box_health_result(b, False)
+                        else:
+                            _record_box_health_result(b, True, play_state=play_res)
+                            try:
+                                box_items = _fetch_remote_box_cache_items(b, timeout=2.5)
+                                _update_remote_timer_cache_for_box(b, box_items)
+                            except Exception:
+                                pass
+                    else:
+                        _record_box_health_result(b, True)
+
+                with _BOX_HEALTH_LOCK:
+                    cur2 = _BOX_HEALTH_STATE.get(rk)
+                    if cur2:
+                        d2 = float(cur2.get("next_check_at", now_m + 15.0) or (now_m + 15.0))
+                        if d2 < next_wake:
+                            next_wake = d2
+
+        wait_sec = max(1.0, min(15.0, next_wake - time.monotonic()))
+        _BOX_HEALTH_WAKE.wait(wait_sec)
+        _BOX_HEALTH_WAKE.clear()
+
+
+def start_box_health_monitor():
+    global _BOX_HEALTH_THREAD
+    if is_plugin_disabled():
+        stop_box_health_monitor()
+        return
+    _BOX_HEALTH_STOP.clear()
+    if _BOX_HEALTH_THREAD is None or not _BOX_HEALTH_THREAD.is_alive():
+        try:
+            _BOX_HEALTH_THREAD = threading.Thread(target=_box_health_monitor_loop, daemon=True)
+            _BOX_HEALTH_THREAD.start()
+        except Exception:
+            _BOX_HEALTH_THREAD = None
+    _BOX_HEALTH_WAKE.set()
+    _announce_hello_to_peers_async()
+
+
+def stop_box_health_monitor():
+    global _BOX_HEALTH_THREAD, _BOX_HELLO_THREAD
+    _BOX_HEALTH_STOP.set()
+    _BOX_HEALTH_WAKE.set()
+    _BOX_HEALTH_THREAD = None
+    _BOX_HELLO_THREAD = None
+
+
 class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         return
@@ -2104,7 +2402,7 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         req_path = self.path.split("?", 1)[0]
-        if req_path not in ("/rt499_dirs", "/rt499_recstats", "/rt499_update", "/rt499_sync_timers"):
+        if req_path not in ("/rt499_dirs", "/rt499_recstats", "/rt499_update", "/rt499_sync_timers", "/rt499_hello"):
             self.send_response(404)
             self.end_headers()
             return
@@ -2122,6 +2420,17 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
             clen = int(self.headers.get("Content-Length", "0"))
         except Exception:
             clen = 0
+        if req_path == "/rt499_hello":
+            if clen > 0 and clen <= 4096:
+                try:
+                    self.rfile.read(clen)
+                except Exception:
+                    pass
+            _mark_box_online_by_ip(sender_ip)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"OK")
+            return
         max_len = 262144 if req_path == "/rt499_recstats" else 65536
         if clen <= 0 or clen > max_len:
             self.send_response(400)
@@ -3046,9 +3355,8 @@ class BoxSelectorScreen(Screen):
         self._remote_play_results = {}
         self._play_requested = set()
         self._play_box_map = {}
-        self._play_retry_counts = {}
-        self._play_retry_queue = set()
-        self._play_retry_timer = None
+        self._seen_health_rev = _get_box_health_rev()
+        self._health_watch_timer = None
         self._play_lock = threading.Lock()
         self._play_pending = 0
         self._play_poll_timer = None
@@ -3301,6 +3609,7 @@ class BoxSelectorScreen(Screen):
         self._sync_timers_for_current_items()
         self._start_remote_play_fetch()
         self._start_live_timer_refresh()
+        self._start_health_watch_timer()
         self.onClose.append(self._on_screen_close)
         self.onLayoutFinish.append(self._hide_measure_lbl)
         self.onLayoutFinish.append(self._apply_initial_selection)
@@ -3359,13 +3668,49 @@ class BoxSelectorScreen(Screen):
                 pass
             self._play_poll_timer = None
 
-    def _stop_play_retry_timer(self):
-        if self._play_retry_timer is not None:
+    def _start_health_watch_timer(self):
+        if self._health_watch_timer is not None or self._closing:
+            return
+        if not self._play_box_map:
+            return
+        try:
+            self._health_watch_timer = eTimer()
+            self._health_watch_timer.callback.append(self._check_box_health_rev)
+            self._health_watch_timer.start(2000, False)
+        except Exception:
+            self._health_watch_timer = None
+
+    def _stop_health_watch_timer(self):
+        if self._health_watch_timer is not None:
             try:
-                self._play_retry_timer.stop()
+                self._health_watch_timer.stop()
             except Exception:
                 pass
-            self._play_retry_timer = None
+            self._health_watch_timer = None
+
+    def _check_box_health_rev(self):
+        if self._closing:
+            self._stop_health_watch_timer()
+            return
+        cur_rev = _get_box_health_rev()
+        if cur_rev == self._seen_health_rev:
+            return
+        self._seen_health_rev = cur_rev
+        changed = False
+        for rk, b_cfg in list(self._play_box_map.items()):
+            is_on, cached_ps, _p_at = _get_cached_box_play_state(b_cfg)
+            if is_on is False:
+                new_res = ("OFFLINE", "", "")
+            elif cached_ps is not None:
+                new_res = cached_ps
+            else:
+                continue
+            with self._play_lock:
+                if self._remote_play_results.get(rk) != new_res:
+                    self._remote_play_results[rk] = new_res
+                    changed = True
+        if changed:
+            self._update_status_bar()
 
     def _stop_rec_status_timer(self):
         if self._rec_status_timer is not None:
@@ -3400,7 +3745,7 @@ class BoxSelectorScreen(Screen):
         self._stop_live_poll_timer()
         self._stop_blink_timer()
         self._stop_play_poll_timer()
-        self._stop_play_retry_timer()
+        self._stop_health_watch_timer()
         self._stop_rec_status_timer()
 
     def _stop_live_poll_timer(self):
@@ -3480,12 +3825,16 @@ class BoxSelectorScreen(Screen):
         if need_start_threads:
             def _worker(box_cfg):
                 updated = False
-                try:
-                    box_items = _fetch_remote_box_cache_items(box_cfg, timeout=2.0)
-                    _update_remote_timer_cache_for_box(box_cfg, box_items)
-                    updated = True
-                except Exception:
-                    updated = False
+                if not _is_box_known_offline(box_cfg):
+                    if _tcp_probe_box(box_cfg, timeout=BOX_TCP_PROBE_TIMEOUT):
+                        try:
+                            box_items = _fetch_remote_box_cache_items(box_cfg, timeout=2.0)
+                            _update_remote_timer_cache_for_box(box_cfg, box_items)
+                            updated = True
+                        except Exception:
+                            updated = False
+                    else:
+                        _record_box_health_result(box_cfg, False)
                 with ctx["lock"]:
                     if updated:
                         ctx["dirty"] = True
@@ -3616,40 +3965,55 @@ class BoxSelectorScreen(Screen):
         self._start_remote_play_fetch()
         self._update_focus()
 
-    def _launch_remote_play_workers(self, remote_boxes):
-        if not remote_boxes or self._closing:
+    def _start_remote_play_fetch(self):
+        remote_boxes = []
+        seen_keys = set()
+        now_m = time.monotonic()
+        for it in self.base_items:
+            spec = it[5] if len(it) >= 6 else None
+            if isinstance(spec, dict) and spec.get("mode") == "PLAY_REMOTE":
+                b = spec.get("box")
+                if b:
+                    rk = _box_rec_key(b)
+                    self._play_box_map[rk] = b
+                    if rk not in seen_keys and rk not in self._play_requested:
+                        seen_keys.add(rk)
+                        self._play_requested.add(rk)
+                        is_on, cached_ps, play_at = _get_cached_box_play_state(b)
+                        if is_on is False:
+                            # Zname offline z RAM cache - zadny sitovy dotaz ani cekani v okne REC
+                            with self._play_lock:
+                                self._remote_play_results[rk] = ("OFFLINE", "", "")
+                            continue
+                        if (
+                            is_on is True
+                            and cached_ps is not None
+                            and (now_m - play_at) < BOX_PLAY_CACHE_TTL_SEC
+                        ):
+                            with self._play_lock:
+                                self._remote_play_results[rk] = cached_ps
+                            continue
+                        remote_boxes.append((rk, b))
+
+        if not remote_boxes:
             return
+
         with self._play_lock:
             self._play_pending += len(remote_boxes)
 
         def _worker(r_key, box_cfg):
             try:
-                res = fetch_remote_current_play(box_cfg, timeout=2.5)
+                res = fetch_remote_current_play(box_cfg, timeout=2.0)
             except Exception:
                 res = ("OFFLINE", "", "")
-            recovered_online = False
+            if res[0] == "OFFLINE":
+                _record_box_health_result(box_cfg, False)
+            else:
+                _record_box_health_result(box_cfg, True, play_state=res)
             with self._play_lock:
-                if res[0] == "OFFLINE":
-                    retries_done = int(self._play_retry_counts.get(r_key, 0) or 0)
-                    if retries_done < REMOTE_PLAY_RETRY_MAX:
-                        # Box jeste muze najizdet - zopakujeme dotaz po 5s (max 8x)
-                        self._remote_play_results[r_key] = ("RETRY", "", "")
-                        self._play_retry_queue.add(r_key)
-                    else:
-                        self._remote_play_results[r_key] = ("OFFLINE", "", "")
-                        self._play_retry_queue.discard(r_key)
-                else:
-                    if int(self._play_retry_counts.get(r_key, 0) or 0) > 0:
-                        recovered_online = True
-                    self._remote_play_results[r_key] = res
-                    self._play_retry_queue.discard(r_key)
+                self._remote_play_results[r_key] = res
                 self._play_pending = max(0, self._play_pending - 1)
                 self._play_dirty = True
-            if recovered_online:
-                try:
-                    sync_timer_cache_async()
-                except Exception:
-                    pass
 
         if self._play_poll_timer is None:
             try:
@@ -3665,71 +4029,22 @@ class BoxSelectorScreen(Screen):
             except Exception:
                 with self._play_lock:
                     self._remote_play_results[rk] = ("OFFLINE", "", "")
-                    self._play_retry_queue.discard(rk)
                     self._play_pending = max(0, self._play_pending - 1)
                     self._play_dirty = True
-
-    def _start_remote_play_fetch(self):
-        remote_boxes = []
-        seen_keys = set()
-        for it in self.base_items:
-            spec = it[5] if len(it) >= 6 else None
-            if isinstance(spec, dict) and spec.get("mode") == "PLAY_REMOTE":
-                b = spec.get("box")
-                if b:
-                    rk = _box_rec_key(b)
-                    self._play_box_map[rk] = b
-                    if rk not in seen_keys and rk not in self._play_requested:
-                        seen_keys.add(rk)
-                        self._play_requested.add(rk)
-                        remote_boxes.append((rk, b))
-        self._launch_remote_play_workers(remote_boxes)
-
-    def _run_remote_play_retries(self):
-        self._stop_play_retry_timer()
-        if self._closing:
-            return
-        retry_boxes = []
-        with self._play_lock:
-            queued = list(self._play_retry_queue)
-            self._play_retry_queue.clear()
-            for rk in queued:
-                cnt = int(self._play_retry_counts.get(rk, 0) or 0)
-                if cnt >= REMOTE_PLAY_RETRY_MAX:
-                    self._remote_play_results[rk] = ("OFFLINE", "", "")
-                    self._play_dirty = True
-                    continue
-                b_cfg = self._play_box_map.get(rk)
-                if b_cfg is not None:
-                    self._play_retry_counts[rk] = cnt + 1
-                    retry_boxes.append((rk, b_cfg))
-        if retry_boxes:
-            self._launch_remote_play_workers(retry_boxes)
-        else:
-            self._update_status_bar()
 
     def _poll_remote_play(self):
         dirty = False
         done = False
-        has_retries = False
         with self._play_lock:
             if self._play_dirty:
                 dirty = True
                 self._play_dirty = False
             if self._play_pending <= 0:
                 done = True
-                has_retries = bool(self._play_retry_queue)
         if dirty:
             self._update_status_bar()
         if done:
             self._stop_play_poll_timer()
-            if has_retries and not self._closing and self._play_retry_timer is None:
-                try:
-                    self._play_retry_timer = eTimer()
-                    self._play_retry_timer.callback.append(self._run_remote_play_retries)
-                    self._play_retry_timer.start(REMOTE_PLAY_RETRY_MS, True)
-                except Exception:
-                    self._play_retry_timer = None
 
     def _set_status_bar(self, color_key, text):
         txt = str(text or "")
@@ -3816,8 +4131,6 @@ class BoxSelectorScreen(Screen):
                     kind, sname, ename = res
                     if kind == "STANDBY":
                         self._set_status_bar("gray", "Standby")
-                    elif kind == "RETRY":
-                        self._set_status_bar("gray", "Play: ...")
                     elif kind == "OFFLINE":
                         self._set_status_bar("gray", "Offline")
                     elif kind == "PLAY":
@@ -8519,6 +8832,10 @@ def _sync_timer_cache_worker():
     new_items = []
     new_locations = {}
     for box in get_active_boxes():
+        if not _tcp_probe_box(box, timeout=BOX_TCP_PROBE_TIMEOUT):
+            _record_box_health_result(box, False)
+            continue
+        _record_box_health_result(box, True)
         try:
             url = "http://%s:%d/web/timerlist" % (box["ip"], box["port"])
             req = _build_request(box, url)
@@ -8812,7 +9129,9 @@ def get_local_current_play(session):
     return ("NONE", "", "")
 
 
-def fetch_remote_current_play(box, timeout=2.5):
+def fetch_remote_current_play(box, timeout=2.5, skip_tcp_probe=False):
+    if not skip_tcp_probe and not _tcp_probe_box(box, timeout=BOX_TCP_PROBE_TIMEOUT):
+        return ("OFFLINE", "", "")
     try:
         url_ps = "http://%s:%d/web/powerstate" % (box["ip"], box["port"])
         req_ps = _build_request(box, url_ps)
@@ -14136,23 +14455,17 @@ def install_epg_list_marks_hook():
 
 
 def stop_cache_timer():
-    global _CACHE_TIMER, _STARTUP_SYNC_TIMER
+    global _CACHE_TIMER
     if _CACHE_TIMER is not None:
         try:
             _CACHE_TIMER.stop()
         except Exception:
             pass
         _CACHE_TIMER = None
-    if _STARTUP_SYNC_TIMER is not None:
-        try:
-            _STARTUP_SYNC_TIMER.stop()
-        except Exception:
-            pass
-        _STARTUP_SYNC_TIMER = None
 
 
 def start_cache_timer():
-    global _CACHE_TIMER, _STARTUP_SYNC_TIMER
+    global _CACHE_TIMER
     if is_plugin_disabled():
         stop_cache_timer()
         return
@@ -14163,22 +14476,11 @@ def start_cache_timer():
             _CACHE_TIMER.start(CACHE_REFRESH_SEC * 1000, False)
         except Exception:
             pass
-    if _STARTUP_SYNC_TIMER is None:
-        try:
-            def _delayed_startup_sync():
-                global _STARTUP_SYNC_TIMER
-                _STARTUP_SYNC_TIMER = None
-                sync_timer_cache_async()
-
-            _STARTUP_SYNC_TIMER = eTimer()
-            _STARTUP_SYNC_TIMER.callback.append(_delayed_startup_sync)
-            _STARTUP_SYNC_TIMER.start(45000, True)
-        except Exception:
-            _STARTUP_SYNC_TIMER = None
 
 
 def apply_plugin_enabled_state():
     if is_plugin_disabled():
+        stop_box_health_monitor()
         stop_cache_timer()
         stop_hdd_dir_services()
         stop_lan_sync_server()
@@ -14188,6 +14490,7 @@ def apply_plugin_enabled_state():
         sync_timer_cache_async()
         start_cache_timer()
         start_lan_sync_server()
+        start_box_health_monitor()
         install_rec_stats_timer_hook()
         _pull_all_remote_rec_stats_async()
         if is_hdd_folder_picker_enabled():
@@ -14211,6 +14514,7 @@ def on_session_start(reason, **kwargs):
     elif reason == 1:
         _GLOBAL_SESSION = None
         _cleanup_free_hdd_toast()
+        stop_box_health_monitor()
         stop_cache_timer()
         stop_hdd_dir_services()
         stop_lan_sync_server()
