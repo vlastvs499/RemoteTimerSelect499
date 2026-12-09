@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.67 en
+# Remote Timer Select - ver.4.68 en
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.67"
+PLUGIN_VERSION = "4.68"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -1328,7 +1328,7 @@ _FREE_HDD_TOAST_DLG = None
 _FREE_HDD_TOAST_SESSION = None
 _FREE_HDD_TOAST_LOCK = threading.Lock()
 _FREE_HDD_LAST_SHOWN = {}
-FREE_HDD_TOAST_TIMEOUT_MS = 4000
+FREE_HDD_TOAST_TIMEOUT_MS = 8000
 FREE_HDD_DEDUP_SEC = 10.0
 
 
@@ -6537,7 +6537,7 @@ class FreeHddToastScreen(Screen):
                 pass
             self._hide_timer = None
 
-    def show_toast(self, text, color_key="white", timeout_ms=4000):
+    def show_toast(self, text, color_key="white", timeout_ms=8000):
         self._stop_hide_timer()
         txt = str(text or "")
         try:
@@ -6547,7 +6547,7 @@ class FreeHddToastScreen(Screen):
             self.show()
             self._hide_timer = eTimer()
             self._hide_timer.callback.append(self.hide_toast)
-            self._hide_timer.start(int(timeout_ms or 4000), True)
+            self._hide_timer.start(int(timeout_ms or 8000), True)
         except Exception:
             pass
 
