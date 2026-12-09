@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.64 de
+# Remote Timer Select - ver.4.65 de
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.64"
+PLUGIN_VERSION = "4.65"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -87,6 +87,9 @@ _LIVE_REC_HOOKED = False
 _NOTIF_HOOKED = False
 _BYPASS_LIVE_REC = False
 _CACHE_TIMER = None
+_STARTUP_SYNC_TIMER = None
+REMOTE_PLAY_RETRY_MAX = 5
+REMOTE_PLAY_RETRY_MS = 3000
 _CACHE_LOCK = threading.Lock()
 _ACTIVE_POLL_TIMERS = []
 REMOTE_TIMER_CACHE = []
@@ -3042,6 +3045,10 @@ class BoxSelectorScreen(Screen):
         self._blink_timer = None
         self._remote_play_results = {}
         self._play_requested = set()
+        self._play_box_map = {}
+        self._play_retry_counts = {}
+        self._play_retry_queue = set()
+        self._play_retry_timer = None
         self._play_lock = threading.Lock()
         self._play_pending = 0
         self._play_poll_timer = None
@@ -3352,6 +3359,14 @@ class BoxSelectorScreen(Screen):
                 pass
             self._play_poll_timer = None
 
+    def _stop_play_retry_timer(self):
+        if self._play_retry_timer is not None:
+            try:
+                self._play_retry_timer.stop()
+            except Exception:
+                pass
+            self._play_retry_timer = None
+
     def _stop_rec_status_timer(self):
         if self._rec_status_timer is not None:
             try:
@@ -3385,6 +3400,7 @@ class BoxSelectorScreen(Screen):
         self._stop_live_poll_timer()
         self._stop_blink_timer()
         self._stop_play_poll_timer()
+        self._stop_play_retry_timer()
         self._stop_rec_status_timer()
 
     def _stop_live_poll_timer(self):
@@ -3600,20 +3616,8 @@ class BoxSelectorScreen(Screen):
         self._start_remote_play_fetch()
         self._update_focus()
 
-    def _start_remote_play_fetch(self):
-        remote_boxes = []
-        seen_keys = set()
-        for it in self.base_items:
-            spec = it[5] if len(it) >= 6 else None
-            if isinstance(spec, dict) and spec.get("mode") == "PLAY_REMOTE":
-                b = spec.get("box")
-                if b:
-                    rk = _box_rec_key(b)
-                    if rk not in seen_keys and rk not in self._play_requested:
-                        seen_keys.add(rk)
-                        self._play_requested.add(rk)
-                        remote_boxes.append((rk, b))
-        if not remote_boxes:
+    def _launch_remote_play_workers(self, remote_boxes):
+        if not remote_boxes or self._closing:
             return
         with self._play_lock:
             self._play_pending += len(remote_boxes)
@@ -3623,10 +3627,29 @@ class BoxSelectorScreen(Screen):
                 res = fetch_remote_current_play(box_cfg, timeout=2.5)
             except Exception:
                 res = ("OFFLINE", "", "")
+            recovered_online = False
             with self._play_lock:
-                self._remote_play_results[r_key] = res
-                self._play_pending -= 1
+                if res[0] == "OFFLINE":
+                    retries_done = int(self._play_retry_counts.get(r_key, 0) or 0)
+                    if retries_done < REMOTE_PLAY_RETRY_MAX:
+                        # Box jeste muze najizdet - zopakujeme dotaz po 3s (max 5x)
+                        self._remote_play_results[r_key] = ("RETRY", "", "")
+                        self._play_retry_queue.add(r_key)
+                    else:
+                        self._remote_play_results[r_key] = ("OFFLINE", "", "")
+                        self._play_retry_queue.discard(r_key)
+                else:
+                    if int(self._play_retry_counts.get(r_key, 0) or 0) > 0:
+                        recovered_online = True
+                    self._remote_play_results[r_key] = res
+                    self._play_retry_queue.discard(r_key)
+                self._play_pending = max(0, self._play_pending - 1)
                 self._play_dirty = True
+            if recovered_online:
+                try:
+                    sync_timer_cache_async()
+                except Exception:
+                    pass
 
         if self._play_poll_timer is None:
             try:
@@ -3642,22 +3665,71 @@ class BoxSelectorScreen(Screen):
             except Exception:
                 with self._play_lock:
                     self._remote_play_results[rk] = ("OFFLINE", "", "")
-                    self._play_pending -= 1
+                    self._play_retry_queue.discard(rk)
+                    self._play_pending = max(0, self._play_pending - 1)
                     self._play_dirty = True
+
+    def _start_remote_play_fetch(self):
+        remote_boxes = []
+        seen_keys = set()
+        for it in self.base_items:
+            spec = it[5] if len(it) >= 6 else None
+            if isinstance(spec, dict) and spec.get("mode") == "PLAY_REMOTE":
+                b = spec.get("box")
+                if b:
+                    rk = _box_rec_key(b)
+                    self._play_box_map[rk] = b
+                    if rk not in seen_keys and rk not in self._play_requested:
+                        seen_keys.add(rk)
+                        self._play_requested.add(rk)
+                        remote_boxes.append((rk, b))
+        self._launch_remote_play_workers(remote_boxes)
+
+    def _run_remote_play_retries(self):
+        self._stop_play_retry_timer()
+        if self._closing:
+            return
+        retry_boxes = []
+        with self._play_lock:
+            queued = list(self._play_retry_queue)
+            self._play_retry_queue.clear()
+            for rk in queued:
+                cnt = int(self._play_retry_counts.get(rk, 0) or 0)
+                if cnt >= REMOTE_PLAY_RETRY_MAX:
+                    self._remote_play_results[rk] = ("OFFLINE", "", "")
+                    self._play_dirty = True
+                    continue
+                b_cfg = self._play_box_map.get(rk)
+                if b_cfg is not None:
+                    self._play_retry_counts[rk] = cnt + 1
+                    retry_boxes.append((rk, b_cfg))
+        if retry_boxes:
+            self._launch_remote_play_workers(retry_boxes)
+        else:
+            self._update_status_bar()
 
     def _poll_remote_play(self):
         dirty = False
         done = False
+        has_retries = False
         with self._play_lock:
             if self._play_dirty:
                 dirty = True
                 self._play_dirty = False
             if self._play_pending <= 0:
                 done = True
+                has_retries = bool(self._play_retry_queue)
         if dirty:
             self._update_status_bar()
         if done:
             self._stop_play_poll_timer()
+            if has_retries and not self._closing and self._play_retry_timer is None:
+                try:
+                    self._play_retry_timer = eTimer()
+                    self._play_retry_timer.callback.append(self._run_remote_play_retries)
+                    self._play_retry_timer.start(REMOTE_PLAY_RETRY_MS, True)
+                except Exception:
+                    self._play_retry_timer = None
 
     def _set_status_bar(self, color_key, text):
         txt = str(text or "")
@@ -3744,6 +3816,8 @@ class BoxSelectorScreen(Screen):
                     kind, sname, ename = res
                     if kind == "STANDBY":
                         self._set_status_bar("gray", "Standby")
+                    elif kind == "RETRY":
+                        self._set_status_bar("gray", "Play: ...")
                     elif kind == "OFFLINE":
                         self._set_status_bar("gray", "Offline")
                     elif kind == "PLAY":
@@ -8771,7 +8845,8 @@ def fetch_remote_current_play(box, timeout=2.5):
             return ("PLAY", sname, ename)
         return ("NONE", "", "")
     except Exception:
-        return ("OFFLINE", "", "")
+        # /web/powerstate uz odpovedel, box je online (jen jeste nedokoncil start EPG/sluzby)
+        return ("NONE", "", "")
 
 
 def find_conflict_future_timer_for_box(session, box, rec_start, rec_end, target_sref=""):
@@ -14061,28 +14136,45 @@ def install_epg_list_marks_hook():
 
 
 def stop_cache_timer():
-    global _CACHE_TIMER
+    global _CACHE_TIMER, _STARTUP_SYNC_TIMER
     if _CACHE_TIMER is not None:
         try:
             _CACHE_TIMER.stop()
         except Exception:
             pass
         _CACHE_TIMER = None
+    if _STARTUP_SYNC_TIMER is not None:
+        try:
+            _STARTUP_SYNC_TIMER.stop()
+        except Exception:
+            pass
+        _STARTUP_SYNC_TIMER = None
 
 
 def start_cache_timer():
-    global _CACHE_TIMER
+    global _CACHE_TIMER, _STARTUP_SYNC_TIMER
     if is_plugin_disabled():
         stop_cache_timer()
         return
-    if _CACHE_TIMER is not None:
-        return
-    try:
-        _CACHE_TIMER = eTimer()
-        _CACHE_TIMER.callback.append(sync_timer_cache_async)
-        _CACHE_TIMER.start(CACHE_REFRESH_SEC * 1000, False)
-    except Exception:
-        pass
+    if _CACHE_TIMER is None:
+        try:
+            _CACHE_TIMER = eTimer()
+            _CACHE_TIMER.callback.append(sync_timer_cache_async)
+            _CACHE_TIMER.start(CACHE_REFRESH_SEC * 1000, False)
+        except Exception:
+            pass
+    if _STARTUP_SYNC_TIMER is None:
+        try:
+            def _delayed_startup_sync():
+                global _STARTUP_SYNC_TIMER
+                _STARTUP_SYNC_TIMER = None
+                sync_timer_cache_async()
+
+            _STARTUP_SYNC_TIMER = eTimer()
+            _STARTUP_SYNC_TIMER.callback.append(_delayed_startup_sync)
+            _STARTUP_SYNC_TIMER.start(30000, True)
+        except Exception:
+            _STARTUP_SYNC_TIMER = None
 
 
 def apply_plugin_enabled_state():
