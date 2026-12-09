@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.65 de
+# Remote Timer Select - ver.4.66 de
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.65"
+PLUGIN_VERSION = "4.66"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -88,8 +88,8 @@ _NOTIF_HOOKED = False
 _BYPASS_LIVE_REC = False
 _CACHE_TIMER = None
 _STARTUP_SYNC_TIMER = None
-REMOTE_PLAY_RETRY_MAX = 5
-REMOTE_PLAY_RETRY_MS = 3000
+REMOTE_PLAY_RETRY_MAX = 8
+REMOTE_PLAY_RETRY_MS = 5000
 _CACHE_LOCK = threading.Lock()
 _ACTIVE_POLL_TIMERS = []
 REMOTE_TIMER_CACHE = []
@@ -3632,7 +3632,7 @@ class BoxSelectorScreen(Screen):
                 if res[0] == "OFFLINE":
                     retries_done = int(self._play_retry_counts.get(r_key, 0) or 0)
                     if retries_done < REMOTE_PLAY_RETRY_MAX:
-                        # Box jeste muze najizdet - zopakujeme dotaz po 3s (max 5x)
+                        # Box jeste muze najizdet - zopakujeme dotaz po 5s (max 8x)
                         self._remote_play_results[r_key] = ("RETRY", "", "")
                         self._play_retry_queue.add(r_key)
                     else:
@@ -14172,7 +14172,7 @@ def start_cache_timer():
 
             _STARTUP_SYNC_TIMER = eTimer()
             _STARTUP_SYNC_TIMER.callback.append(_delayed_startup_sync)
-            _STARTUP_SYNC_TIMER.start(30000, True)
+            _STARTUP_SYNC_TIMER.start(45000, True)
         except Exception:
             _STARTUP_SYNC_TIMER = None
 
