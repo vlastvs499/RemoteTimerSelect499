@@ -11,7 +11,7 @@
 ## Key Features
 
 ### Live Streaming from Remote Receivers
-* **One-Button Stream Launcher:** Press the **Red button** directly from the normal live TV screen to open the box selector (`Select remote boxes for stream:`), or press **`PLAY`** after REC inside in the receiver selector.
+* **One-Button Stream Launcher:** Press the **Red button** directly from the normal live TV screen to open the box selector (`Select remote boxes for stream:`), or press **`PLAY`** after REC on the selected box row.
 * Option to change the recording (REC) box even during an active recording: Switch new box to REC channel → Start REC on new box → Stop REC on old box → Update in All Timers → Save the first part of the recording. All with a single button in All Timers.
 * **Remote Channel List & EPG Browsing:** Selecting a remote box loads its currently active channel bouquet along with live EPG data. While watching a stream, press any **arrow key** to reopen the channel list and zap between remote channels.
 * **Ongoing Recording Playback & Guard:** If the target box is currently recording, the plugin automatically streams the recorded channel and monitors upcoming timers to warn you before a scheduled recording needs the tuner.
