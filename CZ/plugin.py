@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.73 cz
+# Remote Timer Select - ver.4.74 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.73"
+PLUGIN_VERSION = "4.74"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -5724,14 +5724,14 @@ def _get_truncated_recording_state(timer_item):
     return get_truncated_instant_rec_state(t_box, timer_item.get("end", 0))
 
 
-def _is_duplicate_waiting(timer_item):
+def _is_duplicate_active(timer_item):
     if not isinstance(timer_item, dict):
         return False
     if not timer_item.get("is_duplicate"):
         return False
     if timer_item.get("disabled") == "1":
         return False
-    return timer_item.get("state") in ("0", "1")
+    return timer_item.get("state") in ("0", "1", "2")
 
 
 def _build_banner_entry(payload, text, is_fhd, item_h, color=0x00FFCC33):
@@ -5752,9 +5752,9 @@ def _build_banner_entry(payload, text, is_fhd, item_h, color=0x00FFCC33):
 
 def _build_timer_entry(timer_item, is_fhd, item_h, blink_step=0, measure_fn=None):
     flags = RT_HALIGN_LEFT | RT_VALIGN_CENTER
-    is_inf = _is_infinite_recording(timer_item)
     is_inf_any = _is_infinite_timer(timer_item)
     trunc_state = _get_truncated_recording_state(timer_item)
+    is_dup = _is_duplicate_active(timer_item)
     if is_inf_any or trunc_state == "INFINITE":
         time_txt = _format_time_range(
             int(timer_item.get("begin") or 0),
@@ -5764,18 +5764,12 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_step=0, measure_fn=None
         )
     else:
         time_txt = timer_item["time_txt"]
-    blink_alt = (int(blink_step) % 2) == 1
-    if blink_alt and _is_duplicate_waiting(timer_item):
-        state_txt = "[Double]"
-    else:
-        state_txt = "[%s]" % timer_item["state_txt"] if timer_item.get("state_txt") else ""
-    tag_txt = (
-        "[%s] D" % timer_item["tag"]
-        if timer_item.get("is_duplicate")
-        else "[%s]" % timer_item["tag"]
-    )
+
+    base_state = str(timer_item.get("state_txt") or "")
+    tag_txt = "[%s]" % timer_item["tag"]
     detail_txt = "%s  |  %s" % (timer_item["sname"], timer_item["name"])
-    st_color = _state_color(timer_item.get("state_txt", ""))
+    st_color = _state_color(base_state)
+    yellow_col = 0x00FFDD33
 
     # Poradi sloupcu: 1. Datum a cas, 2. Stav, 3. Znacka prijimace, 4. Kanal | Nazev poradu
     if is_fhd:
@@ -5789,36 +5783,28 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_step=0, measure_fn=None
         col3_x, col3_w = 430, 110
         col4_x, col4_w = 545, 640
 
-    # Zkracene nekonecne nahravani: cervene [Nahrava] -> cervene [nekonecno] -> zlute [Neuplne]
-    # Zkracene bezne nahravani: cervene [Nahrava] -> zlute [Neuplne]
-    # Nezkracene nekonecne nahravani: cervene [Nahrava] -> cervene [nekonecno]
-    show_inf_symbol = False
-    show_incomplete = False
-    if timer_item.get("state_txt"):
-        if trunc_state == "INFINITE":
-            phase = int(blink_step) % 3
-            if phase == 1:
-                show_inf_symbol = True
-            elif phase == 2:
-                show_incomplete = True
-        elif trunc_state == "NORMAL":
-            if blink_alt:
-                show_incomplete = True
-        elif is_inf_any:
-            if _is_duplicate_waiting(timer_item) and timer_item.get("state") in ("0", "1"):
-                phase = int(blink_step) % 3
-                if phase == 1:
-                    show_inf_symbol = True
-                elif phase == 2:
-                    state_txt = "[Double]"
-            elif blink_alt:
-                show_inf_symbol = True
+    # Sestaveni fazi blikani ve sloupci stavu (zavorky maji vzdy barvu stavu a pevnou sirku podle nejdelsiho slova)
+    phases = []
+    if base_state:
+        phases.append((base_state, st_color))
+        if trunc_state == "INFINITE" or is_inf_any:
+            phases.append(("∞", st_color))
+        if trunc_state in ("INFINITE", "NORMAL"):
+            phases.append(("Neúplné", yellow_col))
+        if is_dup:
+            phases.append(("Double", yellow_col))
 
-    if show_inf_symbol:
-        fallback_w = 176 if is_fhd else 126
-        full_label = "[%s]" % timer_item["state_txt"]
-        measured_w = measure_fn(full_label, fallback_w) if callable(measure_fn) else fallback_w
-        box_w = min(col2_w, measured_w + (2 if is_fhd else 1))
+    if len(phases) > 1:
+        cur_text, cur_color = phases[int(blink_step) % len(phases)]
+        max_w = 0
+        char_fb = 22 if is_fhd else 16
+        for p_txt, _p_col in phases:
+            full_lbl = "[%s]" % p_txt
+            fb_w = len(full_lbl) * char_fb
+            mw = measure_fn(full_lbl, fb_w) if callable(measure_fn) else fb_w
+            if mw > max_w:
+                max_w = mw
+        box_w = min(col2_w, max_w + (4 if is_fhd else 2))
         state_entries = [
             MultiContentEntryText(
                 pos=(col2_x, 0),
@@ -5827,14 +5813,16 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_step=0, measure_fn=None
                 flags=RT_HALIGN_LEFT | RT_VALIGN_CENTER,
                 text="[",
                 color=st_color,
+                color_sel=st_color,
             ),
             MultiContentEntryText(
                 pos=(col2_x, 0),
                 size=(box_w, item_h),
                 font=0,
                 flags=RT_HALIGN_CENTER | RT_VALIGN_CENTER,
-                text="∞",
-                color=st_color,
+                text=cur_text,
+                color=cur_color,
+                color_sel=cur_color,
             ),
             MultiContentEntryText(
                 pos=(col2_x, 0),
@@ -5843,21 +5831,11 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_step=0, measure_fn=None
                 flags=RT_HALIGN_RIGHT | RT_VALIGN_CENTER,
                 text="]",
                 color=st_color,
+                color_sel=st_color,
             ),
         ]
-    elif show_incomplete:
-        state_entries = [
-            MultiContentEntryText(
-                pos=(col2_x, 0),
-                size=(col2_w, item_h),
-                font=0,
-                flags=flags,
-                text="[Neúplné]",
-                color=0x00FFDD33,
-                color_sel=0x00FFDD33,
-            )
-        ]
     else:
+        state_txt = ("[%s]" % base_state) if base_state else ""
         state_entries = [
             MultiContentEntryText(
                 pos=(col2_x, 0),
@@ -5866,6 +5844,7 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_step=0, measure_fn=None
                 flags=flags,
                 text=state_txt,
                 color=st_color,
+                color_sel=st_color,
             )
         ]
 
@@ -5898,7 +5877,6 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_step=0, measure_fn=None
             ),
         ]
     )
-
 
 class _SimpleEpgEvent:
     # Lehky wrapper EPG udalosti kompatibilni s open_box_selector
@@ -7287,7 +7265,7 @@ class CombinedTimersScreen(Screen):
             row_type == "TIMER"
             and (
                 _is_infinite_timer(payload)
-                or _is_duplicate_waiting(payload)
+                or _is_duplicate_active(payload)
                 or _get_truncated_recording_state(payload) is not None
             )
             for row_type, payload, _text in rows_spec
@@ -7554,13 +7532,20 @@ class CombinedTimersScreen(Screen):
             self["measure_lbl"].hide()
         except Exception:
             pass
+        if self._blink_timer is not None:
+            try:
+                idx = self["list"].getSelectedIndex()
+                self["list"].setList(self._build_entries(blink_step=self._blink_step))
+                if idx is not None and idx >= 0:
+                    self["list"].moveToIndex(idx)
+            except Exception:
+                pass
 
     def _measure_text(self, text, fallback_w):
         key = str(text)
         cached = self._width_cache.get(key)
         if cached is not None:
             return cached
-        width = int(fallback_w)
         try:
             lbl = self["measure_lbl"]
             if lbl is not None and lbl.instance is not None:
@@ -7570,11 +7555,11 @@ class CombinedTimersScreen(Screen):
                 lbl.setText("")
                 w = int(sz.width())
                 if w > 0:
-                    width = w
+                    self._width_cache[key] = w
+                    return w
         except Exception:
             pass
-        self._width_cache[key] = width
-        return width
+        return int(fallback_w)
 
     def _build_entries(self, blink_step=0):
         mc_entries = []
@@ -7600,7 +7585,7 @@ class CombinedTimersScreen(Screen):
 
     def _toggle_blink(self):
         try:
-            self._blink_step = (self._blink_step + 1) % 6
+            self._blink_step = (self._blink_step + 1) % 12
             idx = self["list"].getSelectedIndex()
             self["list"].setList(self._build_entries(blink_step=self._blink_step))
             if idx is not None and idx >= 0:
