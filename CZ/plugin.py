@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.75 cz
+# Remote Timer Select - ver.4.76 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.75"
+PLUGIN_VERSION = "4.76"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4517,8 +4517,6 @@ class RemoteStreamPlayerScreen(Screen):
         self._eof_overrun_ticks = 0
         self._eof_stall_ticks = 0
         self._last_play_pos_s = -1
-        self._last_seek_mono = 0.0
-        self._last_seek_delta = 0
         self._event_tracker = None
         self._bar_visible = True
         self._paused = False
@@ -4667,19 +4665,28 @@ class RemoteStreamPlayerScreen(Screen):
             "InfobarInstantRecord",
         ]
         if self.is_recording:
-            action_contexts.extend(["DirectionActions", "InfobarSeekActions", "NumberActions"])
+            # Oddelena ActionMap (-3) pro smerove sipky vcetne *Up, aby InfobarSeekActions neodpalil druhy skok pri uvolneni klavesy
+            self["dir_actions"] = ActionMap(
+                ["DirectionActions"],
+                {
+                    "left": lambda: self._seek_relative(-30),
+                    "right": lambda: self._seek_relative(30),
+                    "down": lambda: self._seek_relative(-60),
+                    "up": lambda: self._seek_relative(60),
+                    "leftUp": self._noop,
+                    "rightUp": self._noop,
+                    "upUp": self._noop,
+                    "downUp": self._noop,
+                },
+                -3,
+            )
+            action_contexts.extend(["InfobarSeekActions", "NumberActions"])
             action_map_dict.update(
                 {
                     "play": self.keyTogglePause,
                     "playpauseService": self.keyTogglePause,
                     "pauseService": self.keyTogglePause,
                     "unPauseService": self.keyTogglePause,
-                    "left": lambda: self._seek_relative(-30),
-                    "right": lambda: self._seek_relative(30),
-                    "down": lambda: self._seek_relative(-60),
-                    "up": lambda: self._seek_relative(60),
-                    "seekBack": lambda: self._seek_relative(-30),
-                    "seekFwd": lambda: self._seek_relative(30),
                     "1": lambda: self._queue_number_seek(-1, "selfdefined_13", 15),
                     "3": lambda: self._queue_number_seek(1, "selfdefined_13", 15),
                     "4": lambda: self._queue_number_seek(-1, "selfdefined_46", 60),
@@ -5156,16 +5163,13 @@ class RemoteStreamPlayerScreen(Screen):
             self._do_seek_now(total)
         self._show_bar()
 
+    def _noop(self):
+        pass
+
     def _seek_relative(self, delta_sec):
         if not self.is_recording:
             return
-        # Ochrana proti dvojitemu spusteni ze stejneho stisku (DirectionActions + InfobarSeekActions)
-        now_m = time.monotonic()
         d = int(delta_sec or 0)
-        if d != 0 and d == self._last_seek_delta and (now_m - self._last_seek_mono) < 0.12:
-            return
-        self._last_seek_mono = now_m
-        self._last_seek_delta = d
         self._eof_overrun_ticks = 0
         self._eof_stall_ticks = 0
         if self._pending_seek_sec != 0:
