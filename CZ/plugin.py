@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.74 cz
+# Remote Timer Select - ver.4.75 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.74"
+PLUGIN_VERSION = "4.75"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4512,6 +4512,14 @@ class RemoteStreamPlayerScreen(Screen):
         self._remote_rec_started_m = time.monotonic() if self._is_remote_rec else 0.0
         self.old_service = None
         self._restored = False
+        self._playback_started = False
+        self._eof_handled = False
+        self._eof_overrun_ticks = 0
+        self._eof_stall_ticks = 0
+        self._last_play_pos_s = -1
+        self._last_seek_mono = 0.0
+        self._last_seek_delta = 0
+        self._event_tracker = None
         self._bar_visible = True
         self._paused = False
         self._hide_timer = None
@@ -4633,7 +4641,7 @@ class RemoteStreamPlayerScreen(Screen):
             self["rec_lbl"] = Label("REC")
         self["stream_time"] = Label("")
         if self.is_recording:
-            self["stream_hint"] = Label("OK / INFO = lišta  |  PLAY/PAUZA  |  VLEVO/VPRAVO = ±15s  |  1/3 4/6 7/9 = skok  |  EXIT / STOP = zpět")
+            self["stream_hint"] = Label("OK/INFO = lišta | PLAY/PAUZA | VLEVO/VPRAVO = ±30s | NAHORU/DOLŮ = ±1m | 1/3 4/6 7/9 | EXIT = zpět")
         else:
             self["stream_hint"] = Label(
                 "INFO = lišta  |  OK / ŠIPKY = seznam  |  P+/P- = kanál  |  EXIT / STOP = návrat na TV"
@@ -4666,12 +4674,12 @@ class RemoteStreamPlayerScreen(Screen):
                     "playpauseService": self.keyTogglePause,
                     "pauseService": self.keyTogglePause,
                     "unPauseService": self.keyTogglePause,
-                    "left": lambda: self._seek_relative(-15),
-                    "right": lambda: self._seek_relative(15),
+                    "left": lambda: self._seek_relative(-30),
+                    "right": lambda: self._seek_relative(30),
                     "down": lambda: self._seek_relative(-60),
                     "up": lambda: self._seek_relative(60),
-                    "seekBack": lambda: self._seek_relative(-15),
-                    "seekFwd": lambda: self._seek_relative(15),
+                    "seekBack": lambda: self._seek_relative(-30),
+                    "seekFwd": lambda: self._seek_relative(30),
                     "1": lambda: self._queue_number_seek(-1, "selfdefined_13", 15),
                     "3": lambda: self._queue_number_seek(1, "selfdefined_13", 15),
                     "4": lambda: self._queue_number_seek(-1, "selfdefined_46", 60),
@@ -4700,6 +4708,20 @@ class RemoteStreamPlayerScreen(Screen):
                 )
 
         self["actions"] = ActionMap(action_contexts, action_map_dict, -2)
+
+        if self.is_recording:
+            try:
+                from Components.ServiceEventTracker import ServiceEventTracker
+                from enigma import iPlayableService
+
+                self._event_tracker = ServiceEventTracker(
+                    screen=self,
+                    eventmap={
+                        iPlayableService.evEOF: self._on_recording_eof,
+                    },
+                )
+            except Exception:
+                self._event_tracker = None
 
         self.onLayoutFinish.append(self._update_remote_rec_badge)
         self.onFirstExecBegin.append(self._start_stream)
@@ -4801,10 +4823,24 @@ class RemoteStreamPlayerScreen(Screen):
             return "%d:%02d:%02d" % (h, m, sec)
         return "%02d:%02d" % (m, sec)
 
-    def _update_play_time(self):
-        if not self.is_recording or not self._bar_visible:
+    def _on_recording_eof(self):
+        if (
+            not self.is_recording
+            or not self._playback_started
+            or self._restored
+            or self._eof_handled
+        ):
             return
-        txt = ""
+        self._eof_handled = True
+        self._stop_pos_timer()
+        self._restore_old_service()
+        self.close()
+
+    def _update_play_time(self):
+        if not self.is_recording or self._restored or self._eof_handled:
+            return
+        pos_s = -1
+        len_s = -1
         try:
             cur_srv = self.session.nav.getCurrentService()
             seek = cur_srv.seek() if cur_srv else None
@@ -4813,12 +4849,45 @@ class RemoteStreamPlayerScreen(Screen):
                 len_r = seek.getLength()
                 pos_s = (pos_r[1] // 90000) if (pos_r and pos_r[0] == 0 and pos_r[1] >= 0) else -1
                 len_s = (len_r[1] // 90000) if (len_r and len_r[0] == 0 and len_r[1] > 0) else -1
-                if pos_s >= 0 and len_s > 0:
-                    txt = "%s / %s" % (self._format_pts_sec(pos_s), self._format_pts_sec(len_s))
-                elif pos_s >= 0:
-                    txt = self._format_pts_sec(pos_s)
         except Exception:
-            txt = ""
+            pos_s = -1
+            len_s = -1
+
+        # Pojistka proti dohrani zaznamu bez udalosti evEOF (napr. HTTP stream nebo .ts bez .ap)
+        if (
+            self._playback_started
+            and not self._paused
+            and self._pending_seek_sec == 0
+            and len_s > 5
+            and pos_s >= 0
+        ):
+            if pos_s > len_s:
+                self._eof_overrun_ticks += 1
+            else:
+                self._eof_overrun_ticks = 0
+            if pos_s >= (len_s - 2) and pos_s == self._last_play_pos_s:
+                self._eof_stall_ticks += 1
+            else:
+                self._eof_stall_ticks = 0
+            self._last_play_pos_s = pos_s
+            if self._eof_overrun_ticks >= 2 or self._eof_stall_ticks >= 3:
+                self._on_recording_eof()
+                return
+        else:
+            self._eof_overrun_ticks = 0
+            self._eof_stall_ticks = 0
+            if pos_s >= 0:
+                self._last_play_pos_s = pos_s
+
+        if not self._bar_visible:
+            return
+
+        txt = ""
+        if pos_s >= 0 and len_s > 0:
+            disp_pos = min(pos_s, len_s)
+            txt = "%s / %s" % (self._format_pts_sec(disp_pos), self._format_pts_sec(len_s))
+        elif pos_s >= 0:
+            txt = self._format_pts_sec(pos_s)
         if self._pending_seek_sec != 0:
             jump_badge = "[%s]  " % self._format_jump_delta(self._pending_seek_sec)
             txt = jump_badge + txt
@@ -5090,9 +5159,18 @@ class RemoteStreamPlayerScreen(Screen):
     def _seek_relative(self, delta_sec):
         if not self.is_recording:
             return
+        # Ochrana proti dvojitemu spusteni ze stejneho stisku (DirectionActions + InfobarSeekActions)
+        now_m = time.monotonic()
+        d = int(delta_sec or 0)
+        if d != 0 and d == self._last_seek_delta and (now_m - self._last_seek_mono) < 0.12:
+            return
+        self._last_seek_mono = now_m
+        self._last_seek_delta = d
+        self._eof_overrun_ticks = 0
+        self._eof_stall_ticks = 0
         if self._pending_seek_sec != 0:
             self._commit_pending_seek()
-        self._do_seek_now(delta_sec)
+        self._do_seek_now(d)
         self._show_bar()
 
     def _stop_play_delay_timer(self):
@@ -5174,6 +5252,10 @@ class RemoteStreamPlayerScreen(Screen):
                     is_file_stream=self.is_file_stream,
                 )
                 self.session.nav.playService(play_ref)
+                self._playback_started = True
+                self._eof_overrun_ticks = 0
+                self._eof_stall_ticks = 0
+                self._last_play_pos_s = -1
                 if str(self.stream_url or "").startswith(("http://", "https://")):
                     cur_srv = self.session.nav.getCurrentService()
                     streamed = cur_srv.streamed() if cur_srv is not None else None
