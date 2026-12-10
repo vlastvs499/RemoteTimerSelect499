@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.76 cz
+# Remote Timer Select - ver.4.77 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.76"
+PLUGIN_VERSION = "4.77"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -6750,6 +6750,264 @@ def _move_timer_to_box_raw(session, timer_item, target_box):
     return True, "OK", ""
 
 
+def _plan_handover_times(target_timers, new_begin, orig_end, is_infinite):
+    # Naplanuje konec pokracovani zaznamu na cilovem boxu a overi kolize casovacu.
+    # Vraci trojici (status, planned_end, was_truncated), kde status je "OK", "BUSY" nebo "ENDED".
+    nb = int(new_begin or 0)
+    oe_orig = int(orig_end or 0)
+    if nb <= 0:
+        return "ENDED", 0, False
+
+    active_list = []
+    for ot in (target_timers or []):
+        if not isinstance(ot, dict):
+            continue
+        if ot.get("disabled") == "1":
+            continue
+        st = str(ot.get("state") or "")
+        if st == "3":
+            continue
+        ob = int(ot.get("begin") or 0)
+        oe = int(ot.get("end") or 0)
+        if ob <= 0 or oe <= ob:
+            continue
+        if st != "2" and oe <= nb:
+            continue
+        active_list.append((st, ob, oe))
+
+    # Pokud cilovy box prave nahrava nebo ma casovac zasahujici do okamziku startu -> vzdy kolize
+    for st, ob, oe in active_list:
+        if st == "2" or (ob <= nb < oe):
+            return "BUSY", 0, False
+
+    if is_infinite:
+        desired_end = nb + 86400
+        earliest_future = None
+        for _st, ob, _oe in active_list:
+            if ob > nb and ob < desired_end:
+                if earliest_future is None or ob < earliest_future:
+                    earliest_future = ob
+        if earliest_future is None:
+            return "OK", desired_end, False
+        cut_end = earliest_future - 60
+        if cut_end <= (nb + 60):
+            return "BUSY", 0, False
+        return "OK", cut_end, True
+
+    if oe_orig <= (nb + 15):
+        return "ENDED", 0, False
+    for _st, ob, oe in active_list:
+        if ob < oe_orig and oe > nb:
+            return "BUSY", 0, False
+    return "OK", oe_orig, False
+
+
+def _strip_to_movie_root(dir_path):
+    np = _normalize_dir_path(dir_path)
+    if not np:
+        return ""
+    low = np.lower()
+    pos = low.rfind("/movie/")
+    if pos >= 0:
+        return _normalize_dir_path(np[:pos + 7])
+    return np
+
+
+def _resolve_same_folder_for_target_box(timer_item, target_box):
+    # Prelozi puvodni slozku zaznamu na odpovidajici cestu na cilovem boxu (stejna fyzicka slozka)
+    _ts, _bn, dir_part, rel_sub = _extract_timer_rel_info(timer_item)
+    orig_dir = _normalize_dir_path(timer_item.get("dirname") or dir_part or "")
+
+    if target_box is None:
+        local_roots = []
+        for r in _get_local_hdd_roots():
+            nr = _normalize_dir_path(r)
+            if nr and nr not in local_roots:
+                local_roots.append(nr)
+        with _HDD_DIRS_LOCK:
+            for r in HDD_DIRS_CACHE.get("local_roots", []):
+                nr = _normalize_dir_path(r)
+                if nr and nr not in local_roots:
+                    local_roots.append(nr)
+            cached_dirs = list(HDD_DIRS_CACHE.get("local_dirs", []))
+
+        if orig_dir and os.path.isdir(orig_dir):
+            _in, _si, m_fs, best_mp = _detect_mount_info(orig_dir)
+            if m_fs not in _VIRTUAL_STORAGE_FS and best_mp not in ("/", "/media/", "/mnt/", "/media/net/"):
+                return orig_dir
+
+        if rel_sub:
+            for r in local_roots:
+                cand = _normalize_dir_path(r + rel_sub)
+                if cand and os.path.isdir(cand):
+                    return cand
+            suffix = "/" + rel_sub
+            suffix_low = suffix.lower()
+            for cd in cached_dirs:
+                ncd = _normalize_dir_path(cd)
+                if ncd.endswith(suffix) and os.path.isdir(ncd):
+                    return ncd
+            for cd in cached_dirs:
+                ncd = _normalize_dir_path(cd)
+                if ncd.lower().endswith(suffix_low) and os.path.isdir(ncd):
+                    return ncd
+            for r in local_roots:
+                if os.path.isdir(r):
+                    cand = _normalize_dir_path(r + rel_sub)
+                    try:
+                        os.makedirs(cand, exist_ok=True)
+                        if os.path.isdir(cand):
+                            return cand
+                    except Exception:
+                        pass
+        else:
+            for r in local_roots:
+                if os.path.isdir(r):
+                    return r
+
+        return local_roots[0] if local_roots else (orig_dir or None)
+
+    # Cilovy box je vzdaleny
+    ip_s = str(target_box.get("ip") or "").strip()
+    rem_roots = []
+    rem_dirs = []
+    with _HDD_DIRS_LOCK:
+        rem_entry = HDD_DIRS_CACHE.get("remote", {}).get(ip_s)
+        if isinstance(rem_entry, dict):
+            rem_roots.extend(rem_entry.get("roots", []))
+            rem_dirs.extend(rem_entry.get("dirs", []))
+    rem_locs = list(get_cached_remote_locations(target_box) or [])
+    if not rem_dirs and not rem_locs:
+        try:
+            rem_locs = list(fetch_remote_locations_list(target_box, timeout=4) or [])
+        except Exception:
+            rem_locs = []
+    rem_roots = _sanitize_dir_list(rem_roots, max_items=20)
+    rem_dirs = _sanitize_dir_list(rem_dirs, max_items=HDD_DIRS_MAX_COUNT)
+    rem_locs = _sanitize_dir_list(rem_locs, max_items=40)
+
+    all_rem = []
+    for d in rem_dirs + rem_locs:
+        if d not in all_rem:
+            all_rem.append(d)
+
+    if orig_dir and orig_dir in all_rem:
+        return orig_dir
+
+    if rel_sub:
+        suffix = "/" + rel_sub
+        suffix_low = suffix.lower()
+        for d in all_rem:
+            if d.endswith(suffix):
+                return d
+        for d in all_rem:
+            if d.lower().endswith(suffix_low):
+                return d
+        base_root = ""
+        if rem_roots:
+            base_root = rem_roots[0]
+        elif rem_locs:
+            base_root = _strip_to_movie_root(rem_locs[0])
+        else:
+            try:
+                base_root = _strip_to_movie_root(fetch_remote_dirname(target_box, timeout=4))
+            except Exception:
+                base_root = ""
+        if base_root:
+            return _normalize_dir_path(base_root + rel_sub)
+        return orig_dir or None
+
+    # Puvodni slozka byla primo koren movie/ -> vybereme koren movie/ na cilovem boxu
+    if rem_roots:
+        return rem_roots[0]
+    for d in all_rem:
+        if d.lower().endswith("/movie/"):
+            return d
+    if rem_locs:
+        mr = _strip_to_movie_root(rem_locs[0])
+        if mr:
+            return mr
+    try:
+        fd = _normalize_dir_path(fetch_remote_dirname(target_box, timeout=4))
+        if fd:
+            return _strip_to_movie_root(fd) or fd
+    except Exception:
+        pass
+    return orig_dir or None
+
+
+def _add_local_timer_for_handover(session, timer_item, new_begin, new_end, target_dir, new_tags):
+    try:
+        from RecordTimer import AFTEREVENT, RecordTimerEntry
+        from ServiceReference import ServiceReference
+
+        sref = str(timer_item.get("sref") or "")
+        name = str(timer_item.get("name") or "")
+        desc = str(timer_item.get("desc") or "")
+        eit = int(timer_item.get("eit") or 0)
+        after_ev = getattr(AFTEREVENT, "AUTO", 3)
+        entry = RecordTimerEntry(
+            ServiceReference(sref),
+            int(new_begin),
+            int(new_end),
+            name,
+            desc,
+            eit,
+            disabled=False,
+            justplay=False,
+            afterEvent=after_ev,
+            dirname=target_dir if target_dir else None,
+            tags=list(new_tags or []),
+        )
+        rec_timer = getattr(session.nav, "RecordTimer", None)
+        if rec_timer is None:
+            return False, "ERR", "RecordTimer unavailable"
+        conflicts = rec_timer.record(entry)
+        if conflicts is not None:
+            return False, "BUSY", ""
+        return True, "OK", ""
+    except Exception as e:
+        return False, "ERR", str(e)
+
+
+def _add_remote_timer_for_handover(target_box, timer_item, new_begin, new_end, target_dir, new_tags):
+    try:
+        url_base = "http://%s:%d/web/timeradd?" % (target_box["ip"], target_box["port"])
+        params = {
+            "sRef": str(timer_item.get("sref") or ""),
+            "begin": str(int(new_begin)),
+            "end": str(int(new_end)),
+            "name": str(timer_item.get("name") or ""),
+            "description": str(timer_item.get("desc") or ""),
+            "eit": str(int(timer_item.get("eit") or 0)),
+            "disabled": "0",
+            "justplay": "0",
+            "afterevent": "3",
+        }
+        tags_str = " ".join(new_tags or [])
+        if tags_str:
+            params["tags"] = tags_str
+        if target_dir:
+            params["dirname"] = target_dir
+        url = url_base + urllib.parse.urlencode(params)
+        req = _build_request(target_box, url)
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            xml_data = resp.read()
+        root = ET.fromstring(xml_data)
+        state_ok = _xml_text(root, "e2state").lower() == "true"
+        statetext = _xml_text(root, "e2statetext", "Bez odpovědi")
+        if not state_ok:
+            low = str(statetext or "").lower()
+            if "conflict" in low or "konflikt" in low or "overlap" in low or "koliz" in low:
+                return False, "BUSY", ""
+            return False, "ERR", statetext
+        return True, "OK", ""
+    except urllib.error.URLError as e:
+        return False, "OFFLINE", str(e.reason)
+    except Exception as e:
+        return False, "ERR", str(e)
+
+
 class FreeHddToastScreen(Screen):
     # Plovouci oznameni volneho mista na HDD v pravem hornim rohu (neblokuje ovladac)
     def __init__(self, session):
@@ -7233,6 +7491,8 @@ class CombinedTimersScreen(Screen):
         self._rec_info_poll_timer = None
         self._delete_in_progress = False
         self._delete_op_timers = []
+        self._handover_in_progress = False
+        self._handover_timers = []
 
         desktop_w = 1920
         try:
@@ -7445,6 +7705,7 @@ class CombinedTimersScreen(Screen):
         self._stop_blink_timer()
         self._stop_rec_info_timers()
         self._stop_delete_op_timers()
+        self._stop_handover_timers()
 
     def _stop_rec_info_debounce(self):
         if self._rec_info_debounce_timer is not None:
@@ -8206,12 +8467,342 @@ class CombinedTimersScreen(Screen):
             return
         self.close(("STOP_REC", cur[0]))
 
+    def _stop_handover_timers(self):
+        for tm in list(self._handover_timers):
+            try:
+                tm.stop()
+            except Exception:
+                pass
+        self._handover_timers = []
+
+    def _run_live_recording_handover(self, t_item, target_box):
+        if self._handover_in_progress or self._closing:
+            return
+        self._handover_in_progress = True
+
+        src_is_local = bool(t_item.get("is_local"))
+        src_box = t_item.get("box")
+        orig_end = int(t_item.get("end") or 0)
+        is_orig_inf = bool(
+            _is_infinite_recording(t_item)
+            or (_get_truncated_recording_state(t_item) == "INFINITE")
+        )
+        base_tags = _strip_trunc_tags(t_item.get("tags", ""))
+
+        target_tag = (
+            get_local_tag()
+            if target_box is None
+            else str(target_box.get("tag") or target_box.get("name", "")[:2].upper())
+        )
+        target_name = (
+            "Tento přijímač"
+            if target_box is None
+            else str(target_box.get("name") or target_tag)
+        )
+
+        # Pokud je cil lokalni box, overime kolizi a spustime novy zaznam hned v hlavnim vlakne
+        pre_planned_end = 0
+        pre_was_trunc = False
+        if target_box is None:
+            now_l = int(time.time())
+            try:
+                local_timers = fetch_local_timers(self.session)
+            except Exception as e:
+                self._handover_in_progress = False
+                self._show_dark_notice(
+                    "Chyba při změně boxu:\n%s" % str(e),
+                    timeout=5,
+                    border_color="#00ff5555",
+                    text_color="#00ff7777",
+                )
+                return
+            st_plan, planned_end, was_trunc = _plan_handover_times(
+                local_timers, now_l, orig_end, is_orig_inf
+            )
+            if st_plan == "BUSY":
+                self._handover_in_progress = False
+                self._show_dark_notice(
+                    "Box záznamu nebude změněn - kolize časovačů.",
+                    timeout=4,
+                    border_color="#00ffcc33",
+                    text_color="#00ffcc33",
+                )
+                return
+            if st_plan == "ENDED":
+                self._handover_in_progress = False
+                self._show_dark_notice(
+                    "Záznam právě končí, nelze přepnout.",
+                    timeout=4,
+                    border_color="#00ffcc33",
+                    text_color="#00ffcc33",
+                )
+                return
+
+            target_dir = _resolve_same_folder_for_target_box(t_item, None)
+            new_tags = list(base_tags)
+            if was_trunc and TRUNC_TAG_INF not in new_tags:
+                new_tags.append(TRUNC_TAG_INF)
+            ok_add, add_code, add_err = _add_local_timer_for_handover(
+                self.session, t_item, now_l, planned_end, target_dir, new_tags
+            )
+            if not ok_add:
+                self._handover_in_progress = False
+                if add_code == "BUSY":
+                    self._show_dark_notice(
+                        "Box záznamu nebude změněn - kolize časovačů.",
+                        timeout=4,
+                        border_color="#00ffcc33",
+                        text_color="#00ffcc33",
+                    )
+                else:
+                    self._show_dark_notice(
+                        "Chyba při změně boxu:\n%s" % add_err,
+                        timeout=5,
+                        border_color="#00ff5555",
+                        text_color="#00ff7777",
+                    )
+                return
+            if was_trunc:
+                mark_truncated_instant_rec(None, planned_end, is_infinite=True)
+            pre_planned_end = planned_end
+            pre_was_trunc = was_trunc
+
+        state = {
+            "phase": "RUNNING",
+            "ok": False,
+            "code": "",
+            "err": "",
+            "planned_end": pre_planned_end,
+            "was_trunc": pre_was_trunc,
+            "old_stop_err": "",
+        }
+
+        def _finish_ui(_res=None):
+            self._handover_in_progress = False
+            if self._closing:
+                return
+            if state["ok"]:
+                def _after_notice(_r=None):
+                    self.close(("REFRESH_TIMERS", None))
+
+                if state["old_stop_err"]:
+                    msg_txt = "Nový záznam na [%s] %s běží,\nale původní záznam se nepodařilo zastavit:\n%s" % (
+                        target_tag,
+                        target_name,
+                        state["old_stop_err"],
+                    )
+                    b_col, t_col, tout = "#00ffcc33", "#00ffcc33", 5
+                elif state["was_trunc"] and state["planned_end"] > 0:
+                    try:
+                        dt_e = datetime.fromtimestamp(int(state["planned_end"]))
+                        msg_txt = "Záznam přepnut na [%s] %s!\nKonec zkrácen do %d:%02d před dalším časovačem.\nPůvodní záznam zastaven (Hotovo)." % (
+                            target_tag,
+                            target_name,
+                            dt_e.hour,
+                            dt_e.minute,
+                        )
+                    except Exception:
+                        msg_txt = "Záznam přepnut na [%s] %s!\nPůvodní záznam zastaven (Hotovo)." % (target_tag, target_name)
+                    b_col, t_col, tout = "#0055ff55", "#00ffffff", 4
+                else:
+                    msg_txt = "Záznam přepnut na [%s] %s!\nPůvodní záznam zastaven (Hotovo)." % (target_tag, target_name)
+                    b_col, t_col, tout = "#0055ff55", "#00ffffff", 3
+
+                self.session.openWithCallback(
+                    _after_notice,
+                    DarkOverlayNoticeScreen,
+                    msg_txt,
+                    timeout=tout,
+                    border_color=b_col,
+                    text_color=t_col,
+                )
+            elif state["code"] == "BUSY":
+                self._show_dark_notice(
+                    "Box záznamu nebude změněn - kolize časovačů.",
+                    timeout=4,
+                    border_color="#00ffcc33",
+                    text_color="#00ffcc33",
+                )
+            elif state["code"] == "ENDED":
+                self._show_dark_notice(
+                    "Záznam právě končí, nelze přepnout.",
+                    timeout=4,
+                    border_color="#00ffcc33",
+                    text_color="#00ffcc33",
+                )
+            elif state["code"] == "OFFLINE":
+                self._show_dark_notice(
+                    "Cílový box %s není dostupný:\n%s" % (target_name, state["err"]),
+                    timeout=5,
+                    border_color="#00ff5555",
+                    text_color="#00ff7777",
+                )
+            else:
+                self._show_dark_notice(
+                    "Chyba při změně boxu:\n%s" % state["err"],
+                    timeout=5,
+                    border_color="#00ff5555",
+                    text_color="#00ff7777",
+                )
+
+        wait_dlg = None
+        try:
+            wait_dlg = self.session.openWithCallback(
+                _finish_ui,
+                MessageBox,
+                "Zahajuji pokračování záznamu na [%s] %s\na zastavuji původní záznam..." % (target_tag, target_name),
+                MessageBox.TYPE_INFO,
+                enable_input=False,
+            )
+        except Exception:
+            wait_dlg = None
+
+        def _close_wait_and_finish():
+            if wait_dlg is not None:
+                try:
+                    wait_dlg.close()
+                    return
+                except Exception:
+                    pass
+            _finish_ui()
+
+        def _worker():
+            try:
+                if target_box is not None:
+                    # 1. Cerstve nacteni casovacu ciloveho vzdaleneho boxu a kontrola kolize
+                    try:
+                        rem_timers = fetch_remote_timers(target_box, timeout=4)
+                    except Exception as e:
+                        state["code"] = "OFFLINE"
+                        state["err"] = str(e)
+                        state["phase"] = "DONE"
+                        return
+
+                    now_r = int(time.time())
+                    st_plan, planned_end, was_trunc = _plan_handover_times(
+                        rem_timers, now_r, orig_end, is_orig_inf
+                    )
+                    if st_plan != "OK":
+                        state["code"] = st_plan
+                        state["phase"] = "DONE"
+                        return
+
+                    target_dir = _resolve_same_folder_for_target_box(t_item, target_box)
+                    new_tags = list(base_tags)
+                    if was_trunc and TRUNC_TAG_INF not in new_tags:
+                        new_tags.append(TRUNC_TAG_INF)
+
+                    ok_add, add_code, add_err = _add_remote_timer_for_handover(
+                        target_box, t_item, now_r, planned_end, target_dir, new_tags
+                    )
+                    if not ok_add:
+                        state["code"] = add_code
+                        state["err"] = add_err
+                        state["phase"] = "DONE"
+                        return
+
+                    if was_trunc:
+                        mark_truncated_instant_rec(target_box, planned_end, is_infinite=True)
+                    state["planned_end"] = planned_end
+                    state["was_trunc"] = was_trunc
+
+                # 2. Kratky prekryv ~2.5s, aby novy box naladil a zacal psat do souboru pred zastavenim stareho
+                time.sleep(2.5)
+
+                # 3. Zastaveni stareho zaznamu (do Hotovo)
+                if src_is_local:
+                    state["phase"] = "STOP_LOCAL"
+                    return
+
+                if src_box is not None:
+                    try:
+                        ok_st, st_txt = _stop_remote_timer_raw(src_box, t_item)
+                        clear_truncated_instant_rec(src_box, orig_end)
+                        if not ok_st:
+                            state["old_stop_err"] = st_txt
+                    except Exception as se:
+                        state["old_stop_err"] = str(se)
+
+                time.sleep(0.5)
+                try:
+                    sync_timer_cache_async()
+                    _notify_partners_sync_timers()
+                except Exception:
+                    pass
+                state["ok"] = True
+                state["code"] = "OK"
+                state["phase"] = "DONE"
+            except Exception as e:
+                state["code"] = "ERR"
+                state["err"] = str(e)
+                state["phase"] = "DONE"
+
+        poll_tm = eTimer()
+        self._handover_timers.append(poll_tm)
+
+        def _poll_handover():
+            ph = state["phase"]
+            if ph == "RUNNING":
+                return
+            try:
+                poll_tm.stop()
+            except Exception:
+                pass
+            try:
+                self._handover_timers.remove(poll_tm)
+            except Exception:
+                pass
+
+            if ph == "STOP_LOCAL":
+                try:
+                    ok_st, st_txt = _stop_local_timer_raw(self.session, t_item)
+                    clear_truncated_instant_rec(None, orig_end)
+                    if not ok_st:
+                        state["old_stop_err"] = st_txt
+                except Exception as se:
+                    state["old_stop_err"] = str(se)
+                try:
+                    sync_timer_cache_async()
+                    _notify_partners_sync_timers()
+                except Exception:
+                    pass
+                state["ok"] = True
+                state["code"] = "OK"
+
+                settle_tm = eTimer()
+                self._handover_timers.append(settle_tm)
+
+                def _after_settle():
+                    try:
+                        settle_tm.stop()
+                    except Exception:
+                        pass
+                    try:
+                        self._handover_timers.remove(settle_tm)
+                    except Exception:
+                        pass
+                    _close_wait_and_finish()
+
+                settle_tm.callback.append(_after_settle)
+                settle_tm.start(500, True)
+                return
+
+            _close_wait_and_finish()
+
+        poll_tm.callback.append(_poll_handover)
+        poll_tm.start(120, False)
+        threading.Thread(target=_worker, daemon=True).start()
+
     def keyStop(self):
+        if self._handover_in_progress:
+            return
         cur = self["list"].getCurrent()
         if not cur or not isinstance(cur[0], dict):
             return
         t_item = cur[0]
-        if not _is_timer_waiting(t_item):
+        is_waiting = _is_timer_waiting(t_item)
+        is_rec_now = _is_timer_recording_now(t_item)
+        if not is_waiting and not is_rec_now:
             return
 
         active_boxes = get_active_boxes()
@@ -8226,39 +8817,62 @@ class CombinedTimersScreen(Screen):
         orig_begin = int(t_item.get("begin") or 0)
         orig_end = int(t_item.get("end") or 0)
         now_ts = int(time.time())
+        is_orig_inf = bool(
+            is_rec_now
+            and (
+                _is_infinite_recording(t_item)
+                or (_get_truncated_recording_state(t_item) == "INFINITE")
+            )
+        )
         all_known_timers = [
             payload
             for rt, payload, _txt in self.rows_spec
             if rt == "TIMER" and isinstance(payload, dict)
         ]
 
-        def _box_has_overlap(box_obj):
-            if orig_begin <= 0 or orig_end <= orig_begin:
-                return False
+        def _timers_for_box(box_obj):
             if box_obj is None:
-                box_timers = [x for x in all_known_timers if x.get("is_local")]
-            else:
-                b_ip = str(box_obj.get("ip") or "")
-                b_port = int(box_obj.get("port") or 80)
-                box_timers = [
-                    x
-                    for x in all_known_timers
-                    if not x.get("is_local")
-                    and str((x.get("box") or {}).get("ip") or "") == b_ip
-                    and int((x.get("box") or {}).get("port") or 80) == b_port
-                ]
-            return _has_overlapping_timer(box_timers, orig_begin, orig_end, now_ts=now_ts)
+                return [x for x in all_known_timers if x.get("is_local")]
+            b_ip = str(box_obj.get("ip") or "")
+            b_port = int(box_obj.get("port") or 80)
+            return [
+                x
+                for x in all_known_timers
+                if not x.get("is_local")
+                and str((x.get("box") or {}).get("ip") or "") == b_ip
+                and int((x.get("box") or {}).get("port") or 80) == b_port
+            ]
+
+        def _box_status_suffix(box_obj):
+            b_timers = _timers_for_box(box_obj)
+            if is_rec_now:
+                st_p, p_end, w_tr = _plan_handover_times(b_timers, now_ts, orig_end, is_orig_inf)
+                if st_p == "BUSY":
+                    return " - kolize časovačů!", 0
+                if st_p == "OK" and w_tr and p_end > 0:
+                    try:
+                        dt_p = datetime.fromtimestamp(int(p_end))
+                        return (" (zkráceno do %d:%02d)" % (dt_p.hour, dt_p.minute)), p_end
+                    except Exception:
+                        return "", p_end
+                return "", 0
+            if orig_begin <= 0 or orig_end <= orig_begin:
+                return "", 0
+            if _has_overlapping_timer(b_timers, orig_begin, orig_end, now_ts=now_ts):
+                return " - pozor, překryv časovačů!", 0
+            return "", 0
 
         l_tag = get_local_tag()
+        preview_trunc = {}
         if cur_is_local:
             local_suffix = " (aktuální)"
-        elif _box_has_overlap(None):
-            local_suffix = " - pozor, překryv časovačů!"
         else:
-            local_suffix = ""
+            local_suffix, l_tr_end = _box_status_suffix(None)
+            if l_tr_end > 0:
+                preview_trunc["LOCAL"] = l_tr_end
         choices = [
             (
-                "[%s] Tento přijímač%s" % (l_tag, local_suffix),
+                "[%s] %s%s" % (l_tag, "Tento přijímač", local_suffix),
                 None,
             )
         ]
@@ -8271,10 +8885,10 @@ class CombinedTimersScreen(Screen):
             )
             if is_same:
                 b_suffix = " (aktuální)"
-            elif _box_has_overlap(b):
-                b_suffix = " - pozor, překryv časovačů!"
             else:
-                b_suffix = ""
+                b_suffix, b_tr_end = _box_status_suffix(b)
+                if b_tr_end > 0:
+                    preview_trunc[_box_rec_key(b)] = b_tr_end
             choices.append(
                 (
                     "[%s] %s%s" % (b_tag, b["name"], b_suffix),
@@ -8282,7 +8896,11 @@ class CombinedTimersScreen(Screen):
                 )
             )
 
-        pick_title = "Změnit box záznamu: %s" % str(t_item.get("name") or "")
+        pick_title = (
+            "Změna boxu při záznamu - záznam bude rozdělen"
+            if is_rec_now
+            else ("Změnit box záznamu: %s" % str(t_item.get("name") or ""))
+        )
 
         def _on_target_picked(choice):
             if not choice:
@@ -8297,6 +8915,44 @@ class CombinedTimersScreen(Screen):
                 and str(target_box.get("ip") or "") == cur_ip
                 and int(target_box.get("port") or 80) == cur_port
             ):
+                return
+
+            if is_rec_now:
+                t_tag = (
+                    l_tag
+                    if target_box is None
+                    else str(target_box.get("tag") or target_box["name"][:2].upper())
+                )
+                t_name = (
+                    "Tento přijímač"
+                    if target_box is None
+                    else str(target_box.get("name") or t_tag)
+                )
+                tr_end = preview_trunc.get("LOCAL" if target_box is None else _box_rec_key(target_box), 0)
+                if tr_end > 0:
+                    try:
+                        dt_tr = datetime.fromtimestamp(int(tr_end))
+                        confirm_txt = "Změna boxu při záznamu - záznam bude rozdělen.\n\nPřepnout záznam na [%s] %s?\n(Nekonečný záznam bude zkrácen do %d:%02d před dalším časovačem.)" % (
+                            t_tag,
+                            t_name,
+                            dt_tr.hour,
+                            dt_tr.minute,
+                        )
+                    except Exception:
+                        confirm_txt = "Změna boxu při záznamu - záznam bude rozdělen.\n\nPřepnout záznam na [%s] %s?" % (t_tag, t_name)
+                else:
+                    confirm_txt = "Změna boxu při záznamu - záznam bude rozdělen.\n\nPřepnout záznam na [%s] %s?" % (t_tag, t_name)
+
+                def _on_confirm_split(answer):
+                    if answer:
+                        self._run_live_recording_handover(t_item, target_box)
+
+                self.session.openWithCallback(
+                    _on_confirm_split,
+                    MessageBox,
+                    confirm_txt,
+                    MessageBox.TYPE_YESNO,
+                )
                 return
 
             ok, code, err_txt = _move_timer_to_box_raw(self.session, t_item, target_box)
