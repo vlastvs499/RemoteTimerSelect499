@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.82 de
+# Remote Timer Select - ver.4.83 de
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.82"
+PLUGIN_VERSION = "4.83"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -5575,12 +5575,20 @@ class RemoteStreamPlayerScreen(Screen):
             time_w = 500 if self.is_recording else 250
             title_y, title_h, title_font = bar_y + 12, 48, 34
             hint_y, hint_h, hint_font = bar_y + 68, 38, 24 if self.is_recording else 26
+            prog_h, prog_gap = 8, 2
         else:
             bar_x, bar_y, bar_w, bar_h = 70, max(20, desktop_h - 125), max(400, desktop_w - 140), 92
             pad_x = 20
             time_w = 360 if self.is_recording else 185
             title_y, title_h, title_font = bar_y + 10, 36, 24
             hint_y, hint_h, hint_font = bar_y + 50, 30, 17 if self.is_recording else 18
+            prog_h, prog_gap = 6, 2
+
+        prog_y = max(4, bar_y - prog_h - prog_gap)
+        self._prog_bar_w = int(bar_w)
+        self._prog_bar_h = int(prog_h)
+        self._prog_ratio = 0.0
+        self._prog_has_track = bool(self.is_recording)
 
         inner_w = bar_w - (2 * pad_x)
         time_x = bar_x + pad_x + inner_w - time_w
@@ -5617,6 +5625,8 @@ class RemoteStreamPlayerScreen(Screen):
 
         self.skin = (
             '<screen name="RemoteStreamPlayerScreen" position="0,0" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#ff000000">'
+            '<widget name="prog_bg" position="%d,%d" size="%d,%d" backgroundColor="#18383838" zPosition="2" />'
+            '<widget name="prog_fill" position="%d,%d" size="1,%d" backgroundColor="#00ffcc33" zPosition="3" />'
             '<widget name="bar_bg" position="%d,%d" size="%d,%d" backgroundColor="#18000000" zPosition="1" />'
             '<widget name="stream_title" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" zPosition="2" />'
             "%s"
@@ -5626,6 +5636,13 @@ class RemoteStreamPlayerScreen(Screen):
         ) % (
             desktop_w,
             desktop_h,
+            bar_x,
+            prog_y,
+            bar_w,
+            prog_h,
+            bar_x,
+            prog_y,
+            prog_h,
             bar_x,
             bar_y,
             bar_w,
@@ -5644,6 +5661,8 @@ class RemoteStreamPlayerScreen(Screen):
             hint_font,
         )
 
+        self["prog_bg"] = Label("")
+        self["prog_fill"] = Label("")
         self["bar_bg"] = Label("")
         self["stream_title"] = Label(self.title_txt)
         if not self.is_recording:
@@ -5742,12 +5761,43 @@ class RemoteStreamPlayerScreen(Screen):
             except Exception:
                 self._event_tracker = None
 
+        self.onLayoutFinish.append(self._refresh_progress_bar)
         self.onLayoutFinish.append(self._update_remote_rec_badge)
         self.onFirstExecBegin.append(self._start_stream)
         self.onClose.append(self._restore_old_service)
 
     def _bar_widgets(self):
         return ("bar_bg", "stream_title", "stream_time", "stream_hint")
+
+    def _set_progress_ratio(self, ratio, visible=True):
+        try:
+            r = max(0.0, min(1.0, float(ratio or 0.0)))
+        except Exception:
+            r = 0.0
+        self._prog_ratio = r
+        self._prog_has_track = bool(visible)
+        self._refresh_progress_bar()
+
+    def _refresh_progress_bar(self):
+        show_track = bool(self._bar_visible and self._prog_has_track)
+        try:
+            bg = self["prog_bg"]
+            fill = self["prog_fill"]
+            if not show_track:
+                bg.hide()
+                fill.hide()
+                return
+            bg.show()
+            fill_w = int(round(self._prog_bar_w * self._prog_ratio))
+            if fill_w <= 0:
+                fill.hide()
+            else:
+                fill_w = min(self._prog_bar_w, max(1, fill_w))
+                if fill.instance is not None:
+                    fill.instance.resize(eSize(fill_w, self._prog_bar_h))
+                fill.show()
+        except Exception:
+            pass
 
     def _update_remote_rec_badge(self):
         if self.is_recording:
@@ -5905,8 +5955,15 @@ class RemoteStreamPlayerScreen(Screen):
         if pos_s >= 0 and len_s > 0:
             disp_pos = min(pos_s, len_s)
             txt = "%s / %s" % (self._format_pts_sec(disp_pos), self._format_pts_sec(len_s))
+            target_pos = disp_pos
+            if self._pending_seek_sec != 0:
+                target_pos = max(0, min(len_s, disp_pos + self._pending_seek_sec))
+            self._set_progress_ratio(float(target_pos) / float(len_s), visible=True)
         elif pos_s >= 0:
             txt = self._format_pts_sec(pos_s)
+            self._set_progress_ratio(0.0, visible=True)
+        else:
+            self._set_progress_ratio(0.0, visible=True)
         if self._pending_seek_sec != 0:
             jump_badge = "[%s]  " % self._format_jump_delta(self._pending_seek_sec)
             txt = jump_badge + txt
@@ -5945,16 +6002,29 @@ class RemoteStreamPlayerScreen(Screen):
                 self["stream_title"].setText(title_txt)
             except Exception:
                 pass
+            if ch_eb > 0 and ch_ee > ch_eb:
+                now_p = int(time.time())
+                self._set_progress_ratio(float(now_p - ch_eb) / float(ch_ee - ch_eb), visible=True)
+            else:
+                self._set_progress_ratio(0.0, visible=False)
             return
 
         ev_name, ev_b, ev_d = _lookup_local_epg_now(self.target_sref)
         ev_e = (ev_b + ev_d) if (ev_b > 0 and ev_d > 0) else 0
+        prog_b, prog_e = 0, 0
         if ev_b > 0 and ev_e > ev_b:
             time_txt = _format_hhmm_range(ev_b, ev_e)
+            prog_b, prog_e = ev_b, ev_e
         elif self._epg_begin > 0 and self._epg_end > self._epg_begin:
             time_txt = _format_hhmm_range(self._epg_begin, self._epg_end)
+            prog_b, prog_e = self._epg_begin, self._epg_end
         else:
             time_txt = ""
+        if prog_b > 0 and prog_e > prog_b:
+            now_l = int(time.time())
+            self._set_progress_ratio(float(now_l - prog_b) / float(prog_e - prog_b), visible=True)
+        else:
+            self._set_progress_ratio(0.0, visible=False)
         try:
             self["stream_time"].setText(time_txt)
         except Exception:
@@ -5979,6 +6049,7 @@ class RemoteStreamPlayerScreen(Screen):
                 self[wname].show()
             except Exception:
                 pass
+        self._refresh_progress_bar()
         self._update_remote_rec_badge()
         self._restart_hide_timer()
 
@@ -5990,6 +6061,7 @@ class RemoteStreamPlayerScreen(Screen):
                 self[wname].hide()
             except Exception:
                 pass
+        self._refresh_progress_bar()
         self._update_remote_rec_badge()
 
     def _stop_zap_debounce_timer(self):
@@ -8798,9 +8870,27 @@ class DeleteTimerActionScreen(Screen):
         self.close(None)
 
 
+def _timer_selection_key(timer_item):
+    if not isinstance(timer_item, dict):
+        return None
+    return (
+        bool(timer_item.get("is_local")),
+        str(timer_item.get("tag") or ""),
+        int(timer_item.get("begin") or 0),
+        int(timer_item.get("end") or 0),
+        str(timer_item.get("name") or ""),
+    )
+
+
 class CombinedTimersScreen(Screen):
-    def __init__(self, session, title, rows_spec):
+    def __init__(self, session, title, rows_spec, initial_select_key=None):
         Screen.__init__(self, session)
+        self._initial_idx = 0
+        if initial_select_key is not None:
+            for r_idx, (rt, payload, _txt) in enumerate(rows_spec or []):
+                if rt == "TIMER" and isinstance(payload, dict) and _timer_selection_key(payload) == initial_select_key:
+                    self._initial_idx = r_idx
+                    break
         self.setTitle("Alle Timer")
         self.rows_spec = rows_spec
         self._blink_step = 0
@@ -8970,9 +9060,17 @@ class CombinedTimersScreen(Screen):
             pass
         self._update_selected_path()
         self.onClose.append(self._on_screen_close)
+        self.onLayoutFinish.append(self._apply_initial_selection)
         self.onLayoutFinish.append(self._hide_measure_lbl)
         self.onLayoutFinish.append(self._layout_bottom_legend)
         self.onLayoutFinish.append(self._update_selected_path)
+
+    def _apply_initial_selection(self):
+        try:
+            if self._initial_idx > 0 and self._initial_idx < len(self.rows_spec):
+                self["list"].moveToIndex(self._initial_idx)
+        except Exception:
+            pass
 
     def _layout_bottom_legend(self):
         # Dynamicke zarovnani dolni legendy a 4 barevnych ctverecku podle realne sirky fontu
@@ -16892,7 +16990,7 @@ def _mark_and_sort_combined_timers(all_timers, now_ts):
     all_timers.sort(key=_sort_key)
 
 
-def open_combined_timers(session, **kwargs):
+def open_combined_timers(session, initial_select_key=None, **kwargs):
     if is_plugin_disabled():
         session.open(
             MessageBox,
@@ -17052,9 +17150,11 @@ def open_combined_timers(session, **kwargs):
                 except Exception:
                     next_info = ""
 
+            sel_key_ce = _timer_selection_key(t_item)
+
             def on_end_changed(new_end_ts):
                 if new_end_ts is None:
-                    open_combined_timers(session)
+                    open_combined_timers(session, initial_select_key=sel_key_ce)
                     return
                 change_any_timer_end(session, t_item, new_end_ts)
 
@@ -17083,10 +17183,11 @@ def open_combined_timers(session, **kwargs):
 
         if cmd == "PLAY_REC":
             if isinstance(selected, dict):
+                sel_key = _timer_selection_key(selected)
                 start_timer_recording_playback(
                     session,
                     selected,
-                    on_finished=lambda: open_combined_timers(session),
+                    on_finished=lambda sk=sel_key: open_combined_timers(session, initial_select_key=sk),
                 )
             else:
                 open_combined_timers(session)
@@ -17106,11 +17207,13 @@ def open_combined_timers(session, **kwargs):
 
             t_item = selected
 
+            sel_key_st = _timer_selection_key(t_item)
+
             def on_confirm_stop(answer):
                 if answer:
                     stop_any_timer(session, t_item, delete_after=False)
                 else:
-                    open_combined_timers(session)
+                    open_combined_timers(session, initial_select_key=sel_key_st)
 
             session.openWithCallback(
                 on_confirm_stop,
@@ -17154,10 +17257,11 @@ def open_combined_timers(session, **kwargs):
             return
 
         if isinstance(selected, dict):
+            sel_key = _timer_selection_key(selected)
             start_timer_recording_playback(
                 session,
                 selected,
-                on_finished=lambda: open_combined_timers(session),
+                on_finished=lambda sk=sel_key: open_combined_timers(session, initial_select_key=sk),
             )
             return
 
@@ -17165,7 +17269,7 @@ def open_combined_timers(session, **kwargs):
         "[%s]=%s" % (b.get("tag", b["name"][:2].upper()), b["name"]) for b in active_boxes
     ]
     title = "Alle Timer: " + "  ".join(legend_parts)
-    session.openWithCallback(on_screen_closed, CombinedTimersScreen, title, rows_spec)
+    session.openWithCallback(on_screen_closed, CombinedTimersScreen, title, rows_spec, initial_select_key=initial_select_key)
 
 
 def timer_menu_entry(menuid, **kwargs):
