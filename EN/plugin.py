@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.77 en
+# Remote Timer Select - ver.4.78 en
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.77"
+PLUGIN_VERSION = "4.78"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -94,6 +94,16 @@ REMOTE_LOCATIONS_CACHE = {}
 _TRUNCATED_INSTANT_RECS = {}
 
 
+def _get_default_local_box_name():
+    try:
+        hn = str(socket.gethostname() or "").strip()
+        if hn and hn.lower() != "localhost":
+            return hn
+    except Exception:
+        pass
+    return "Local"
+
+
 def init_plugin_config():
     if not hasattr(config.plugins, "remotetimerselect"):
         config.plugins.remotetimerselect = ConfigSubsection()
@@ -101,8 +111,12 @@ def init_plugin_config():
     cfg = config.plugins.remotetimerselect
     if not hasattr(cfg, "plugin_disabled"):
         cfg.plugin_disabled = ConfigYesNo(default=False)
+    if not hasattr(cfg, "local_name"):
+        cfg.local_name = ConfigText(default=_get_default_local_box_name(), fixed_size=False)
     if not hasattr(cfg, "local_tag"):
         cfg.local_tag = ConfigText(default="L", fixed_size=False)
+    if not hasattr(cfg, "local_remote_tag"):
+        cfg.local_remote_tag = ConfigText(default="", fixed_size=False)
     if not hasattr(cfg, "finished_rec_at_end"):
         cfg.finished_rec_at_end = ConfigYesNo(default=False)
     if not hasattr(cfg, "auto_cleanup_days"):
@@ -2402,7 +2416,7 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         req_path = self.path.split("?", 1)[0]
-        if req_path not in ("/rt499_dirs", "/rt499_recstats", "/rt499_update", "/rt499_sync_timers", "/rt499_hello"):
+        if req_path not in ("/rt499_dirs", "/rt499_recstats", "/rt499_update", "/rt499_sync_timers", "/rt499_hello", "/rt499_sync_boxes"):
             self.send_response(404)
             self.end_headers()
             return
@@ -2444,6 +2458,21 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(b"OK")
+                return
+            if req_path == "/rt499_sync_boxes":
+                try:
+                    in_boxes = data.get("boxes", []) if isinstance(data, dict) else []
+                    in_target = str(data.get("target_ip") or "").strip() if isinstance(data, dict) else ""
+                    my_ip = in_target if (_ip_str_to_list(in_target) and _is_private_lan_ip(in_target)) else _get_local_lan_ip(sender_ip)
+                    ok_s, cnt_s = _apply_synced_boxes_config(
+                        in_boxes,
+                        my_ip=my_ip,
+                        set_local_tag_l=True,
+                        trigger_bg_sync=True,
+                    )
+                    self._send_json(200, {"ok": bool(ok_s), "saved_count": int(cnt_s)})
+                except Exception as se:
+                    self._send_json(200, {"ok": False, "err": str(se)})
                 return
             if req_path == "/rt499_update":
                 rem_ts = int(data.get("remote_ts") or 0) if isinstance(data, dict) else 0
@@ -2800,6 +2829,314 @@ def save_box_prefs(box, margin_before, margin_after, last_dirname):
         pass
 
 
+_BOXES_SYNC_LOCK = threading.Lock()
+MAX_REMOTE_BOX_SLOTS = 4
+
+
+def _ip_str_to_list(ip_str):
+    try:
+        parts = [int(p) for p in str(ip_str or "").strip().split(".")]
+        if len(parts) == 4 and all(0 <= p <= 255 for p in parts) and parts != [0, 0, 0, 0]:
+            return parts
+    except Exception:
+        pass
+    return None
+
+
+def _ip_last_octet_sort_key(box_dict):
+    parts = _ip_str_to_list((box_dict or {}).get("ip", ""))
+    if parts is None:
+        return (999, 999, 999, 999)
+    # Vzestupne podle posledniho trojcisli (oktetu) IP adresy
+    return (parts[3], parts[0], parts[1], parts[2])
+
+
+def _get_local_lan_ip(peer_ip=None):
+    probes = []
+    if peer_ip and _is_private_lan_ip(peer_ip):
+        probes.append((str(peer_ip).strip(), 80))
+    probes.append(("192.168.1.1", 80))
+    probes.append(("10.0.0.1", 80))
+    probes.append(("172.16.0.1", 80))
+    for host, port in probes:
+        s = None
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect((host, port))
+            ip_s = str(s.getsockname()[0] or "").strip()
+            if ip_s and _is_private_lan_ip(ip_s) and not ip_s.startswith("127."):
+                return ip_s
+        except Exception:
+            pass
+        finally:
+            if s is not None:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+    return ""
+
+
+def _get_local_openwebif_port():
+    try:
+        ow = getattr(config, "OpenWebif", None)
+        if ow is not None and hasattr(ow, "port"):
+            p = int(ow.port.value)
+            if 1 <= p <= 65535:
+                return p
+    except Exception:
+        pass
+    return 80
+
+
+def _derive_remote_tag(box_name, explicit_tag="", local_tag_val="", used_tags=None):
+    used = set(str(t or "").strip().upper() for t in (used_tags or []))
+    used.add("L")
+    ex = str(explicit_tag or "").strip()
+    if ex:
+        return ex[:2]
+    lt = str(local_tag_val or "").strip()
+    if lt and lt.upper() != "L" and lt.upper() not in used:
+        return lt[:2]
+    alnum = "".join(ch for ch in str(box_name or "").strip() if ch.isalnum()).upper()
+    if len(alnum) >= 2 and alnum[:2] not in used:
+        return alnum[:2]
+    if len(alnum) >= 1 and alnum[:1] not in used:
+        return alnum[:1]
+    base_ch = alnum[:1] if alnum else "B"
+    for n in range(1, 10):
+        cand = "%s%d" % (base_ch, n)
+        if cand not in used:
+            return cand
+    return "BX"
+
+
+def _sanitize_cluster_boxes(raw_boxes):
+    # Ocisti a deduplikuje seznam boxu podle IP, seradi vzestupne podle posledniho oktetu IP
+    by_ip = {}
+    for item in (raw_boxes or []):
+        if not isinstance(item, dict):
+            continue
+        ip_s = str(item.get("ip") or "").strip()
+        parts = _ip_str_to_list(ip_s)
+        if parts is None or not _is_private_lan_ip(ip_s):
+            continue
+        norm_ip = "%d.%d.%d.%d" % tuple(parts)
+        try:
+            port_v = int(item.get("port") or 80)
+        except Exception:
+            port_v = 80
+        if port_v < 1 or port_v > 65535:
+            port_v = 80
+        name_v = str(item.get("name") or "").strip()[:40]
+        tag_v = str(item.get("tag") or "").strip()[:6]
+        user_v = str(item.get("user") or "").strip()[:64]
+        pass_v = str(item.get("password") or "")[:64]
+        by_ip[norm_ip] = {
+            "ip": norm_ip,
+            "name": name_v or ("Box%d" % parts[3]),
+            "tag": tag_v or (name_v[:2].upper() if name_v else ("B%d" % (parts[3] % 10))),
+            "port": port_v,
+            "user": user_v,
+            "password": pass_v,
+        }
+    out = list(by_ip.values())
+    out.sort(key=_ip_last_octet_sort_key)
+    return out
+
+
+def _apply_synced_boxes_config(cluster_boxes, my_ip, set_local_tag_l=True, trigger_bg_sync=True):
+    # Ulozi jednotny seznam boxu do box1..box4 (bez vlastni IP, vzestupne dle posledniho oktetu IP)
+    # a zachova ulozene per-IP posuny/slozky i rucni hesla OpenWebif.
+    clean_all = _sanitize_cluster_boxes(cluster_boxes)
+    my_ip_s = str(my_ip or "").strip()
+    if not clean_all or not my_ip_s:
+        return False, 0
+
+    with _BOXES_SYNC_LOCK:
+        cfg = config.plugins.remotetimerselect
+
+        # 1. Zaloha dosavadnich per-IP predvoleb (marginy, posledni slozka, auth)
+        prev_by_ip = {}
+        for idx in range(1, MAX_REMOTE_BOX_SLOTS + 1):
+            b_cfg = getattr(cfg, "box%d" % idx, None)
+            if b_cfg is None:
+                continue
+            old_ip = _ip_list_to_str(b_cfg.ip.value)
+            if old_ip:
+                prev_by_ip[old_ip] = {
+                    "user": str(b_cfg.user.value or ""),
+                    "password": str(b_cfg.password.value or ""),
+                    "margin_before": int(b_cfg.margin_before.value),
+                    "margin_after": int(b_cfg.margin_after.value),
+                    "last_dirname": str(b_cfg.last_dirname.value or ""),
+                }
+
+        # 2. Vlastni identita tohoto boxu (lokalni znacka L, nazev i vzdalena znacka)
+        my_entry = None
+        remotes = []
+        for b in clean_all:
+            if b["ip"] == my_ip_s:
+                my_entry = b
+            else:
+                remotes.append(b)
+        remotes.sort(key=_ip_last_octet_sort_key)
+
+        if my_entry is not None:
+            if my_entry.get("name"):
+                cfg.local_name.value = str(my_entry["name"])
+                cfg.local_name.save()
+            if my_entry.get("tag"):
+                cfg.local_remote_tag.value = str(my_entry["tag"])[:2]
+                cfg.local_remote_tag.save()
+
+        if set_local_tag_l:
+            cfg.local_tag.value = "L"
+            cfg.local_tag.save()
+
+        # 3. Zapis box1..box4 presne ve stejnem vzestupnem poradi dle posledniho trojcisli IP
+        saved_count = 0
+        for idx in range(1, MAX_REMOTE_BOX_SLOTS + 1):
+            b_cfg = getattr(cfg, "box%d" % idx, None)
+            if b_cfg is None:
+                continue
+            if (idx - 1) < len(remotes):
+                item = remotes[idx - 1]
+                ip_list = _ip_str_to_list(item["ip"]) or [0, 0, 0, 0]
+                old_p = prev_by_ip.get(item["ip"], {})
+                in_user = str(item.get("user") or "").strip()
+                in_pass = str(item.get("password") or "")
+                b_cfg.name.value = str(item["name"])
+                b_cfg.tag.value = str(item["tag"])
+                b_cfg.ip.value = ip_list
+                b_cfg.port.value = int(item.get("port") or 80)
+                b_cfg.user.value = in_user if in_user else str(old_p.get("user", ""))
+                b_cfg.password.value = in_pass if (in_user or in_pass) else str(old_p.get("password", ""))
+                b_cfg.margin_before.value = int(old_p.get("margin_before", 1))
+                b_cfg.margin_after.value = int(old_p.get("margin_after", 2))
+                b_cfg.last_dirname.value = str(old_p.get("last_dirname", ""))
+                saved_count += 1
+            else:
+                b_cfg.name.value = "Box%d" % idx
+                b_cfg.tag.value = "B%d" % idx
+                b_cfg.ip.value = [0, 0, 0, 0]
+                b_cfg.port.value = 80
+                b_cfg.user.value = ""
+                b_cfg.password.value = ""
+                b_cfg.margin_before.value = 1
+                b_cfg.margin_after.value = 2
+                b_cfg.last_dirname.value = ""
+
+            for fld in ("name", "tag", "ip", "port", "user", "password", "margin_before", "margin_after", "last_dirname"):
+                try:
+                    getattr(b_cfg, fld).save()
+                except Exception:
+                    pass
+
+        try:
+            cfg.save()
+            configfile.save()
+        except Exception:
+            pass
+
+    # 4. Reset health cache a okamzita synchronizace casovacu/slozek na pozadi
+    try:
+        global _BOX_HEALTH_REV
+        with _BOX_HEALTH_LOCK:
+            _BOX_HEALTH_STATE.clear()
+            _BOX_HEALTH_REV += 1
+        _BOX_HEALTH_WAKE.set()
+    except Exception:
+        pass
+
+    if trigger_bg_sync:
+        try:
+            sync_timer_cache_async()
+            _pull_all_remote_hdd_dirs_async()
+            _pull_all_remote_rec_stats_async()
+        except Exception:
+            pass
+
+    return True, saved_count
+
+
+def _build_cluster_from_local_config():
+    # Sestavi kompletni seznam vsech boxu (vcetne tohoto lokalniho) z aktualni konfigurace
+    cfg = config.plugins.remotetimerselect
+    raw_entries = []
+    first_ip = ""
+    for idx in range(1, MAX_REMOTE_BOX_SLOTS + 1):
+        b_cfg = getattr(cfg, "box%d" % idx, None)
+        if b_cfg is None:
+            continue
+        ip_s = _ip_list_to_str(b_cfg.ip.value)
+        if not ip_s:
+            continue
+        if not first_ip:
+            first_ip = ip_s
+        raw_entries.append(
+            {
+                "ip": ip_s,
+                "name": str(b_cfg.name.value or "").strip() or ("Box%d" % idx),
+                "tag": str(b_cfg.tag.value or "").strip() or ("B%d" % idx),
+                "port": int(b_cfg.port.value),
+                "user": str(b_cfg.user.value or "").strip(),
+                "password": str(b_cfg.password.value or ""),
+            }
+        )
+
+    local_ip = _get_local_lan_ip(first_ip)
+    if not local_ip:
+        return "", []
+
+    has_self = any(b["ip"] == local_ip for b in raw_entries)
+    if not has_self:
+        used_tags = [b["tag"] for b in raw_entries]
+        l_name = str(cfg.local_name.value or "").strip() or _get_default_local_box_name()
+        l_rtag = _derive_remote_tag(
+            l_name,
+            explicit_tag=str(cfg.local_remote_tag.value or "").strip(),
+            local_tag_val=str(cfg.local_tag.value or "").strip(),
+            used_tags=used_tags,
+        )
+        raw_entries.append(
+            {
+                "ip": local_ip,
+                "name": l_name,
+                "tag": l_rtag,
+                "port": _get_local_openwebif_port(),
+                "user": "",
+                "password": "",
+            }
+        )
+
+    cluster = _sanitize_cluster_boxes(raw_entries)
+    return local_ip, cluster
+
+
+def _push_boxes_config_to_peer(target_box, cluster_boxes, sender_ip, timeout=5.0):
+    url = "http://%s:%d/rt499_sync_boxes" % (target_box["ip"], HDD_DIRS_SYNC_PORT)
+    body = json.dumps(
+        {
+            "boxes": cluster_boxes,
+            "sender_ip": str(sender_ip or ""),
+            "target_ip": str(target_box["ip"]),
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read(16384)
+    data = json.loads(raw.decode("utf-8", errors="ignore"))
+    if isinstance(data, dict) and data.get("ok"):
+        return True, ""
+    return False, str((data or {}).get("err") or "Error")
+
+
 class RemoteTimerSetupScreen(ConfigListScreen, Screen):
     def __init__(self, session):
         Screen.__init__(self, session)
@@ -2808,8 +3145,9 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
 
         self["key_red"] = StaticText("Cancel")
         self["key_green"] = StaticText("Save")
+        self["key_yellow"] = StaticText("Send names")
         self["key_blue"] = StaticText("Update plugin")
-        self["footnote"] = StaticText("OK = keyboard   |   Green = save   |   Blue = update")
+        self["footnote"] = StaticText("OK = keyboard  |  Green = save  |  Yellow = Send names  |  Blue = update")
         self["description"] = StaticText("")
 
         cfg = config.plugins.remotetimerselect
@@ -2847,8 +3185,16 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 "",
             ),
             (
+                getConfigListEntry("\\c0055dd55" + "This receiver name (for broadcast)", cfg.local_name),
+                "Name of this receiver sent to other boxes when broadcasting with the yellow button.",
+            ),
+            (
                 getConfigListEntry("\\c0055dd55" + "Local receiver tag (max. 2 chars)", cfg.local_tag),
                 "Short tag (max. 2 characters) shown in EPG and timer overview for this local receiver (default: L).",
+            ),
+            (
+                getConfigListEntry("\\c0055dd55" + "Tag for other boxes (max. 2 chars)", cfg.local_remote_tag),
+                "Short tag of this box sent to other receivers (empty = auto from name).",
             ),
             (
                 getConfigListEntry(" ", self._spacer_item),
@@ -2951,6 +3297,30 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 "",
             )
         )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "* With the yellow button you can send names to all", self._spacer_item),
+                "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "  boxes with one button (no need to fill in on all", self._spacer_item),
+                "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "  boxes). First install the plugin on all boxes.", self._spacer_item),
+                "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "  Then fill in here and send.", self._spacer_item),
+                "",
+            )
+        )
 
         self.cfg_entries = [item[0] for item in self.list]
         self.help_texts = [item[1] for item in self.list]
@@ -2964,6 +3334,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 "green": self.keySave,
                 "cancel": self.keyCancel,
                 "red": self.keyCancel,
+                "yellow": self.keyYellow,
                 "blue": self.keyBlue,
                 "ok": self.keyOk,
             },
@@ -2971,12 +3342,15 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         )
 
         self._cfg_ref = cfg
+        self._sync_boxes_busy = False
+        self._sync_boxes_timers = []
         try:
             cfg.hdd_folder_picker.addNotifier(self._on_hdd_picker_changed, initial_call=False)
             cfg.hdd_folder_tree.addNotifier(self._on_hdd_tree_changed, initial_call=False)
         except Exception:
             pass
         self.onClose.append(self._detach_cfg_notifiers)
+        self.onClose.append(self._stop_sync_boxes_timers)
         try:
             self["config"].onSelectionChanged.append(self._update_help)
         except Exception:
@@ -3072,6 +3446,172 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             MessageBox.TYPE_YESNO,
             default=False,
         )
+
+    def _stop_sync_boxes_timers(self):
+        for tm in list(self._sync_boxes_timers):
+            try:
+                tm.stop()
+            except Exception:
+                pass
+        self._sync_boxes_timers = []
+
+    def _save_form_entries_only(self):
+        try:
+            if not self._cfg_ref.hdd_folder_picker.value:
+                self._cfg_ref.hdd_folder_tree.value = False
+        except Exception:
+            pass
+        for entry in self.cfg_entries:
+            try:
+                entry[1].save()
+            except Exception:
+                pass
+        try:
+            config.plugins.remotetimerselect.save()
+            configfile.save()
+        except Exception:
+            pass
+
+    def keyYellow(self):
+        if self._sync_boxes_busy:
+            return
+        self._save_form_entries_only()
+        local_ip, cluster = _build_cluster_from_local_config()
+        if not local_ip:
+            self.session.open(
+                MessageBox,
+                "Could not determine the local IP address of this receiver.",
+                MessageBox.TYPE_ERROR,
+                timeout=5,
+            )
+            return
+        targets = [b for b in cluster if b["ip"] != local_ip]
+        if not targets:
+            self.session.open(
+                MessageBox,
+                "Please fill in at least one remote box (IP address) first!",
+                MessageBox.TYPE_INFO,
+                timeout=4,
+            )
+            return
+
+        # Usporadame Box 1..4 podle posledniho trojcisli IP i na tomto odesilajicim boxu
+        _apply_synced_boxes_config(
+            cluster,
+            my_ip=local_ip,
+            set_local_tag_l=False,
+            trigger_bg_sync=False,
+        )
+        self._refresh_setup_list()
+
+        target_summary = ", ".join(
+            "%s [%s] (%s)" % (b["name"], b["tag"], b["ip"]) for b in targets
+        )
+        confirm_msg = "Send box names and IPs (%d boxes) to all target receivers?\n(Each box will be set to L locally and other boxes sorted ascending by the last IP octet.)\n\nTargets: %s" % (len(cluster), target_summary)
+
+        def _on_confirm(answer):
+            if answer:
+                self._run_broadcast_boxes(local_ip, cluster, targets)
+
+        self.session.openWithCallback(
+            _on_confirm,
+            MessageBox,
+            confirm_msg,
+            MessageBox.TYPE_YESNO,
+        )
+
+    def _run_broadcast_boxes(self, local_ip, cluster, targets):
+        self._sync_boxes_busy = True
+        state = {"done": False, "ok_list": [], "fail_list": []}
+        res_lock = threading.Lock()
+
+        def _show_summary(_res=None):
+            self._sync_boxes_busy = False
+            apply_plugin_enabled_state()
+            lines = []
+            if state["ok_list"]:
+                lines.append("Sent and saved on:")
+                for lbl in state["ok_list"]:
+                    lines.append("  + " + lbl)
+            if state["fail_list"]:
+                if lines:
+                    lines.append("")
+                lines.append("Failed to send to:")
+                for lbl, reason in state["fail_list"]:
+                    lines.append("  - %s (%s)" % (lbl, reason))
+            body = "\n".join(lines)
+            if state["ok_list"] and not state["fail_list"]:
+                msg = "Box names and IPs successfully sent!\n\n%s" % body
+                mtype = MessageBox.TYPE_INFO
+            else:
+                msg = body
+                mtype = MessageBox.TYPE_WARNING if state["ok_list"] else MessageBox.TYPE_ERROR
+            self.session.open(MessageBox, msg, mtype, timeout=8)
+
+        wait_dlg = None
+        try:
+            wait_dlg = self.session.openWithCallback(
+                _show_summary,
+                MessageBox,
+                "Sending box names and IPs to other boxes...",
+                MessageBox.TYPE_INFO,
+                enable_input=False,
+            )
+        except Exception:
+            wait_dlg = None
+
+        def _worker():
+            def _send_one(tb):
+                lbl = "%s [%s] (%s)" % (tb["name"], tb["tag"], tb["ip"])
+                try:
+                    ok_p, err_p = _push_boxes_config_to_peer(tb, cluster, local_ip, timeout=5.0)
+                    with res_lock:
+                        if ok_p:
+                            state["ok_list"].append(lbl)
+                        else:
+                            state["fail_list"].append((lbl, err_p or "Error"))
+                except urllib.error.HTTPError as e:
+                    reason = "older plugin version (update to 4.78+)" if e.code == 404 else ("HTTP %s" % e.code)
+                    with res_lock:
+                        state["fail_list"].append((lbl, reason))
+                except Exception:
+                    with res_lock:
+                        state["fail_list"].append((lbl, "unreachable / plugin not installed"))
+
+            ths = []
+            for tb in targets:
+                th = threading.Thread(target=_send_one, args=(tb,), daemon=True)
+                th.start()
+                ths.append(th)
+            for th in ths:
+                th.join(timeout=6.0)
+            state["done"] = True
+
+        poll_tm = eTimer()
+        self._sync_boxes_timers.append(poll_tm)
+
+        def _check_done():
+            if not state["done"]:
+                return
+            try:
+                poll_tm.stop()
+            except Exception:
+                pass
+            try:
+                self._sync_boxes_timers.remove(poll_tm)
+            except Exception:
+                pass
+            if wait_dlg is not None:
+                try:
+                    wait_dlg.close()
+                    return
+                except Exception:
+                    pass
+            _show_summary()
+
+        poll_tm.callback.append(_check_done)
+        poll_tm.start(120, False)
+        threading.Thread(target=_worker, daemon=True).start()
 
     def keyBlue(self):
         check_and_update_plugin(self.session)
