@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.78 cz
+# Remote Timer Select - ver.4.80 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.78"
+PLUGIN_VERSION = "4.80"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -3162,7 +3162,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             ),
             (
                 getConfigListEntry("Výběr boxu i tlačítkem REC (doporučeno Ano)", cfg.live_rec_selector),
-                "Při stisku REC při sledování TV otevře výběr přijímače (vypnuto = klasické chování OpenATV).",
+                "Při stisku REC při sledování TV otevře výběr boxu (vypnuto = klasické chování OpenATV).",
             ),
             (
                 getConfigListEntry("Výběr cesty k záznamu", cfg.hdd_folder_picker),
@@ -3185,16 +3185,16 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 "",
             ),
             (
-                getConfigListEntry("\\c0055dd55" + "Název tohoto přijímače (pro rozeslání)", cfg.local_name),
-                "Název tohoto přijímače, pod kterým se zapíše do ostatních boxů při rozeslání žlutým tlačítkem.",
+                getConfigListEntry("\\c0055dd55" + "Označení tohoto boxu (max. 2 znaky)", cfg.local_tag),
+                "Krátká značka (max. 2 znaky) v EPG a přehledu časovačů pro tento lokální box (výchozí: L).",
             ),
             (
-                getConfigListEntry("\\c0055dd55" + "Označení tohoto přijímače (max. 2 znaky)", cfg.local_tag),
-                "Krátká značka (max. 2 znaky) v EPG a přehledu časovačů pro tento lokální přijímač (výchozí: L).",
+                getConfigListEntry("\\c0055dd55" + "Název tohoto boxu (pro rozeslání)", cfg.local_name),
+                "Název tohoto boxu, pod kterým se zapíše do ostatních boxů při rozeslání žlutým tlačítkem.",
             ),
             (
                 getConfigListEntry("\\c0055dd55" + "Značka pro ostatní boxy (max. 2 znaky)", cfg.local_remote_tag),
-                "Krátká značka tohoto boxu, která se pošle ostatním přijímačům (prázdné = automaticky z názvu).",
+                "Krátká značka tohoto boxu, která se pošle ostatním boxům (prázdné = automaticky z názvu).",
             ),
             (
                 getConfigListEntry(" ", self._spacer_item),
@@ -3212,7 +3212,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 b_col = "\\c00ffdd33"
             self.list.append(
                 (
-                    getConfigListEntry(b_col + "Box %d - Název přijímače" % idx, b_cfg.name),
+                    getConfigListEntry(b_col + "Box %d - Název boxu" % idx, b_cfg.name),
                     "Název %d. vzdáleného boxu v nabídce a hláškách (např. Obývák nebo SF8008)." % idx,
                 )
             )
@@ -3247,26 +3247,14 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 )
             )
 
-        self.list.append(
-            (
-                getConfigListEntry(" ", self._spacer_item),
-                "",
+        # 3 prazdne radky pod poslednim boxem a bila legenda
+        for _ in range(3):
+            self.list.append(
+                (
+                    getConfigListEntry(" ", self._spacer_item),
+                    "",
+                )
             )
-        )
-        self.list.append(
-            (
-                getConfigListEntry("\\c00ff5555" + "Uninstall plugin", self._uninstall_item),
-                "Stisknutím OK odinstaluje tento plugin z přijímače a restartuje Enigma2.",
-            )
-        )
-
-        # 1 prazdny radek a bila poznamka pod Uninstall plugin
-        self.list.append(
-            (
-                getConfigListEntry(" ", self._spacer_item),
-                "",
-            )
-        )
         self.list.append(
             (
                 getConfigListEntry("\\c00ffffff" + "* V položce označení (značka) použijte co nejkratší", self._spacer_item),
@@ -3319,6 +3307,45 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             (
                 getConfigListEntry("\\c00ffffff" + "  boxů. Pak zde vyplň a rozešli.", self._spacer_item),
                 "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "* Označení tohoto boxu (výchozí L - Local):", self._spacer_item),
+                "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "  Jak tento box označuje sám sebe na své vlastní", self._spacer_item),
+                "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "  obrazovce. Značka pro ostatní boxy: Jak tento", self._spacer_item),
+                "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "  box uvidí a zapíší ostatní boxy.", self._spacer_item),
+                "",
+            )
+        )
+
+        # 4 prazdne radky pod legendou a polozka Uninstall plugin
+        for _ in range(4):
+            self.list.append(
+                (
+                    getConfigListEntry(" ", self._spacer_item),
+                    "",
+                )
+            )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ff5555" + "Uninstall plugin", self._uninstall_item),
+                "Stisknutím OK odinstaluje tento plugin z boxu a restartuje Enigma2.",
             )
         )
 
@@ -3480,7 +3507,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         if not local_ip:
             self.session.open(
                 MessageBox,
-                "Nepodařilo se zjistit lokální IP adresu tohoto přijímače.",
+                "Nepodařilo se zjistit lokální IP adresu tohoto boxu.",
                 MessageBox.TYPE_ERROR,
                 timeout=5,
             )
@@ -3507,7 +3534,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         target_summary = ", ".join(
             "%s [%s] (%s)" % (b["name"], b["tag"], b["ip"]) for b in targets
         )
-        confirm_msg = "Rozeslat názvy a IP boxů (%d) na všechny cílové přijímače?\n(Na každém boxu bude vlastní box označen jako L a ostatní se seřadí vzestupně podle posledního trojčíslí IP.)\n\nCíle: %s" % (len(cluster), target_summary)
+        confirm_msg = "Rozeslat názvy a IP boxů (%d) na všechny cílové boxy?\n(Na každém boxu bude vlastní box označen jako L a ostatní se seřadí vzestupně podle posledního trojčíslí IP.)\n\nCíle: %s" % (len(cluster), target_summary)
 
         def _on_confirm(answer):
             if answer:
@@ -5011,7 +5038,7 @@ class BoxSelectorScreen(Screen):
         elif action == "LOCAL":
             self.session.open(
                 MessageBox,
-                "Stream lze spustit jen ze vzdáleného přijímače.",
+                "Stream lze spustit jen ze vzdáleného boxu.",
                 MessageBox.TYPE_INFO,
                 timeout=3,
             )
@@ -9035,7 +9062,7 @@ class CombinedTimersScreen(Screen):
             else str(target_box.get("tag") or target_box.get("name", "")[:2].upper())
         )
         target_name = (
-            "Tento přijímač"
+            "Tento box"
             if target_box is None
             else str(target_box.get("name") or target_tag)
         )
@@ -9412,7 +9439,7 @@ class CombinedTimersScreen(Screen):
                 preview_trunc["LOCAL"] = l_tr_end
         choices = [
             (
-                "[%s] %s%s" % (l_tag, "Tento přijímač", local_suffix),
+                "[%s] %s%s" % (l_tag, "Tento box", local_suffix),
                 None,
             )
         ]
@@ -9464,7 +9491,7 @@ class CombinedTimersScreen(Screen):
                     else str(target_box.get("tag") or target_box["name"][:2].upper())
                 )
                 t_name = (
-                    "Tento přijímač"
+                    "Tento box"
                     if target_box is None
                     else str(target_box.get("name") or t_tag)
                 )
@@ -9516,7 +9543,7 @@ class CombinedTimersScreen(Screen):
                     text_color="#00ffcc33",
                 )
             elif code == "OFFLINE":
-                bname = target_box["name"] if target_box else "Tento přijímač"
+                bname = target_box["name"] if target_box else "Tento box"
                 self._show_dark_notice(
                     "Cílový box %s není dostupný:\n%s" % (bname, err_txt),
                     timeout=5,
@@ -10194,7 +10221,7 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
     ):
         Screen.__init__(self, session)
         self.existing_timer = existing_timer
-        box_title = box["name"] if box is not None else "Tento přijímač"
+        box_title = box["name"] if box is not None else "Tento box"
         win_title = "Posun času (%s)" % box_title
         self.setTitle("")
 
@@ -10310,14 +10337,14 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
                     loc_choices = (
                         [(p, p) for p in local_locs]
                         if local_locs
-                        else [("", "Výchozí cesta přijímače")]
+                        else [("", "Výchozí cesta boxu")]
                     )
             else:
                 local_locs = get_local_locations_list()
                 if local_locs:
                     loc_choices = [(p, p) for p in local_locs]
                 else:
-                    loc_choices = [("", "Výchozí cesta přijímače")]
+                    loc_choices = [("", "Výchozí cesta boxu")]
         else:
             if hdd_picker_active:
                 hdd_locs = get_cached_hdd_dirs(box)
@@ -11334,7 +11361,7 @@ def find_matching_timers_for_event(session, service, event):
                         {
                             "is_local": True,
                             "box": None,
-                            "box_name": "Tento přijímač",
+                            "box_name": "Tento box",
                             "tag": l_tag,
                             "local_obj": t,
                             "sref": t_sref,
@@ -11404,7 +11431,7 @@ def find_all_active_recording_timers(session):
                             {
                                 "is_local": True,
                                 "box": None,
-                                "box_name": "Tento přijímač",
+                                "box_name": "Tento box",
                                 "tag": l_tag,
                                 "local_obj": t,
                                 "sref": t_sref,
@@ -11505,7 +11532,7 @@ def add_local_timer(
         if rec_timer is None:
             session.open(
                 MessageBox,
-                "Nepodařilo se získat RecordTimer tohoto přijímače.",
+                "Nepodařilo se získat RecordTimer tohoto boxu.",
                 MessageBox.TYPE_ERROR,
                 timeout=6,
             )
@@ -11525,7 +11552,7 @@ def add_local_timer(
                 except Exception:
                     pass
             if justplay:
-                msg = "Časovač přepnutí přidán na Tento přijímač:\n%s" % timer_data["name"]
+                msg = "Časovač přepnutí přidán na Tento box:\n%s" % timer_data["name"]
             else:
                 dir_info = _format_short_folder_label(local_dir, "výchozí")
                 if override_end_ts is not None:
@@ -11535,7 +11562,7 @@ def add_local_timer(
                     margin_info = "-%d min / nekonečné (\u221e)" % margin_before_min
                 else:
                     margin_info = "-%d / +%d min" % (margin_before_min, margin_after_min)
-                msg = "Časovač přidán na Tento přijímač (%s):\n%s\nSložka: %s" % (
+                msg = "Časovač přidán na Tento box (%s):\n%s\nSložka: %s" % (
                     margin_info,
                     timer_data["name"],
                     dir_info,
@@ -11559,7 +11586,7 @@ def add_local_timer(
             except Exception:
                 pass
             c_txt = ("\n" + ", ".join(conflict_names)) if conflict_names else ""
-            msg = "Konflikt časovačů na tomto přijímači!%s" % c_txt
+            msg = "Konflikt časovačů na tomto boxu!%s" % c_txt
             session.open(MessageBox, msg, MessageBox.TYPE_ERROR, timeout=7)
     except Exception as e:
         session.open(
@@ -13887,7 +13914,7 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False, bouq
                 if res == "REC_GUARD":
                     session.open(
                         MessageBox,
-                        "Pozor! Přijímač má nyní v plánu záznam!",
+                        "Pozor! Box má nyní v plánu záznam!",
                         MessageBox.TYPE_WARNING,
                         timeout=6,
                     )
@@ -13912,7 +13939,7 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False, bouq
             mtype = MessageBox.TYPE_INFO if state["is_info"] else MessageBox.TYPE_ERROR
             session.open(
                 MessageBox,
-                state["msg"] or ("Přijímač %s aktuálně nic nepřehrává." % box["name"]),
+                state["msg"] or ("Box %s aktuálně nic nepřehrává." % box["name"]),
                 mtype,
                 timeout=5,
             )
@@ -13999,7 +14026,7 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False, bouq
             if _xml_text(ps_root, "e2instandby", "").lower() == "true":
                 state["ok"] = False
                 state["is_info"] = True
-                state["msg"] = "Přijímač %s je ve Standby\n(nic nepřehrává ani nenahrává)." % box["name"]
+                state["msg"] = "Box %s je ve Standby\n(nic nepřehrává ani nenahrává)." % box["name"]
                 return
 
             url_cur = "http://%s:%d/web/getcurrent" % (box["ip"], box["port"])
@@ -14028,7 +14055,7 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False, bouq
             if not cur_sref or cur_sref.lower() in ("n/a", "none"):
                 state["ok"] = False
                 state["is_info"] = True
-                state["msg"] = "Přijímač %s aktuálně nic nepřehrává." % box["name"]
+                state["msg"] = "Box %s aktuálně nic nepřehrává." % box["name"]
                 return
 
             # Kontrola, zda vzdaleny box zrovna neprehrava nahravku ze souboru
@@ -14396,7 +14423,7 @@ def open_remote_stream_box_selector(session):
         if not active_boxes:
             items.append(
                 (
-                    ">>> Nastavit vzdálené přijímače... <<<",
+                    ">>> Nastavit vzdálené boxy... <<<",
                     "",
                     0x00FFCC33,
                     ("SETUP", None),
@@ -14547,7 +14574,7 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
                 local_status = {"mode": "PLAY_LOCAL", "kind": p_kind, "sname": p_sname, "ename": p_ename}
         items.append(
             (
-                "(%s) Tento přijímač" % get_local_tag(),
+                "(%s) Tento box" % get_local_tag(),
                 local_right,
                 local_color,
                 ("LOCAL", None),
@@ -14598,7 +14625,7 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
         if not active_boxes:
             items.append(
                 (
-                    ">>> Nastavit vzdálené přijímače... <<<",
+                    ">>> Nastavit vzdálené boxy... <<<",
                     "",
                     0x00FFCC33,
                     ("SETUP", None),
@@ -14781,7 +14808,7 @@ def fetch_local_timers(session):
                 {
                     "is_local": True,
                     "box": None,
-                    "box_name": "Tento přijímač",
+                    "box_name": "Tento box",
                     "tag": l_tag,
                     "local_obj": t,
                     "filename": filename,
@@ -15616,7 +15643,7 @@ def cleanup_all_finished_and_failed(session, timers_to_delete):
 
     _remove_rec_stats_for_timers(timers_to_delete)
     sync_timer_cache_async()
-    msg = "Smazáno %d hotových/selhaných časovačů ze všech přijímačů." % deleted
+    msg = "Smazáno %d hotových/selhaných časovačů ze všech boxů." % deleted
     session.openWithCallback(
         lambda _res: open_combined_timers(session),
         MessageBox,
@@ -16023,7 +16050,7 @@ def open_combined_timers(session, **kwargs):
                 open_combined_timers(session)
                 return
             confirm_all = (
-                "Hromadně smazat všechny hotové a selhané časovače (%d) ze všech přijímačů?"
+                "Hromadně smazat všechny hotové a selhané časovače (%d) ze všech boxů?"
                 % len(cur_finished)
             )
 
@@ -16816,28 +16843,28 @@ def Plugins(**kwargs):
         ),
         PluginDescriptor(
             name="Všechny časovače",
-            description="Souhrnný seznam časovačů ze všech přijímačů",
+            description="Souhrnný seznam časovačů ze všech boxů",
             where=PluginDescriptor.WHERE_MENU,
             fnc=timer_menu_entry,
             needsRestart=False,
         ),
         PluginDescriptor(
             name="Vzdálené nahrávání",
-            description="Přidat časovač na vzdálený přijímač",
+            description="Přidat časovač na vzdálený box",
             where=PluginDescriptor.WHERE_EVENTINFO,
             fnc=eventinfo,
             needsRestart=False,
         ),
         PluginDescriptor(
             name="Vzdálené nahrávání",
-            description="Nahrát aktuální pořad na vzdálený přijímač",
+            description="Nahrát aktuální pořad na vzdálený box",
             where=PluginDescriptor.WHERE_EXTENSIONSMENU,
             fnc=main_extension,
             needsRestart=False,
         ),
         PluginDescriptor(
             name="Všechny časovače",
-            description="Souhrnný seznam a mazání časovačů ze všech přijímačů",
+            description="Souhrnný seznam a mazání časovačů ze všech boxů",
             where=[
                 PluginDescriptor.WHERE_EXTENSIONSMENU,
                 PluginDescriptor.WHERE_PLUGINMENU,
@@ -16847,7 +16874,7 @@ def Plugins(**kwargs):
         ),
         PluginDescriptor(
             name="Vzdálené časovače - nastavení",
-            description="Konfigurace IP adres a označení vzdálených přijímačů",
+            description="Konfigurace IP adres a označení vzdálených boxů",
             where=PluginDescriptor.WHERE_PLUGINMENU,
             fnc=open_setup_screen,
             needsRestart=False,

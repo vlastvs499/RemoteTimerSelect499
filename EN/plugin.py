@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.78 en
+# Remote Timer Select - ver.4.80 en
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.78"
+PLUGIN_VERSION = "4.80"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -3162,7 +3162,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             ),
             (
                 getConfigListEntry("Box selector on REC button (recommended: Yes)", cfg.live_rec_selector),
-                "Opens the receiver selector when pressing REC during Live TV (No = standard OpenATV behavior).",
+                "Opens the box selector when pressing REC during Live TV (No = standard OpenATV behavior).",
             ),
             (
                 getConfigListEntry("Recording path selection (HDD)", cfg.hdd_folder_picker),
@@ -3185,16 +3185,16 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 "",
             ),
             (
-                getConfigListEntry("\\c0055dd55" + "This receiver name (for broadcast)", cfg.local_name),
-                "Name of this receiver sent to other boxes when broadcasting with the yellow button.",
+                getConfigListEntry("\\c0055dd55" + "Local box tag (max. 2 chars)", cfg.local_tag),
+                "Short tag (max. 2 characters) shown in EPG and timer overview for this local box (default: L).",
             ),
             (
-                getConfigListEntry("\\c0055dd55" + "Local receiver tag (max. 2 chars)", cfg.local_tag),
-                "Short tag (max. 2 characters) shown in EPG and timer overview for this local receiver (default: L).",
+                getConfigListEntry("\\c0055dd55" + "This box name (for broadcast)", cfg.local_name),
+                "Name of this box sent to other boxes when broadcasting with the yellow button.",
             ),
             (
                 getConfigListEntry("\\c0055dd55" + "Tag for other boxes (max. 2 chars)", cfg.local_remote_tag),
-                "Short tag of this box sent to other receivers (empty = auto from name).",
+                "Short tag of this box sent to other boxes (empty = auto from name).",
             ),
             (
                 getConfigListEntry(" ", self._spacer_item),
@@ -3212,7 +3212,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 b_col = "\\c00ffdd33"
             self.list.append(
                 (
-                    getConfigListEntry(b_col + "Box %d - Receiver name" % idx, b_cfg.name),
+                    getConfigListEntry(b_col + "Box %d - Box name" % idx, b_cfg.name),
                     "Name of remote box #%d in menus and messages (e.g. LivingRoom or SF8008)." % idx,
                 )
             )
@@ -3247,26 +3247,14 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 )
             )
 
-        self.list.append(
-            (
-                getConfigListEntry(" ", self._spacer_item),
-                "",
+        # 3 prazdne radky pod poslednim boxem a bila legenda
+        for _ in range(3):
+            self.list.append(
+                (
+                    getConfigListEntry(" ", self._spacer_item),
+                    "",
+                )
             )
-        )
-        self.list.append(
-            (
-                getConfigListEntry("\\c00ff5555" + "Uninstall plugin", self._uninstall_item),
-                "Press OK to uninstall this plugin from the receiver and restart Enigma2.",
-            )
-        )
-
-        # 1 prazdny radek a bila poznamka pod Uninstall plugin
-        self.list.append(
-            (
-                getConfigListEntry(" ", self._spacer_item),
-                "",
-            )
-        )
         self.list.append(
             (
                 getConfigListEntry("\\c00ffffff" + "* In the Tag field, use the shortest possible", self._spacer_item),
@@ -3319,6 +3307,45 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             (
                 getConfigListEntry("\\c00ffffff" + "  Then fill in here and send.", self._spacer_item),
                 "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "* Local box tag (default L - Local): How", self._spacer_item),
+                "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "  this box labels itself on its own screen.", self._spacer_item),
+                "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "  Tag for other boxes: How other boxes will", self._spacer_item),
+                "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "  see and save this box.", self._spacer_item),
+                "",
+            )
+        )
+
+        # 4 prazdne radky pod legendou a polozka Uninstall plugin
+        for _ in range(4):
+            self.list.append(
+                (
+                    getConfigListEntry(" ", self._spacer_item),
+                    "",
+                )
+            )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ff5555" + "Uninstall plugin", self._uninstall_item),
+                "Press OK to uninstall this plugin from the box and restart Enigma2.",
             )
         )
 
@@ -3480,7 +3507,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         if not local_ip:
             self.session.open(
                 MessageBox,
-                "Could not determine the local IP address of this receiver.",
+                "Could not determine the local IP address of this box.",
                 MessageBox.TYPE_ERROR,
                 timeout=5,
             )
@@ -3507,7 +3534,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         target_summary = ", ".join(
             "%s [%s] (%s)" % (b["name"], b["tag"], b["ip"]) for b in targets
         )
-        confirm_msg = "Send box names and IPs (%d boxes) to all target receivers?\n(Each box will be set to L locally and other boxes sorted ascending by the last IP octet.)\n\nTargets: %s" % (len(cluster), target_summary)
+        confirm_msg = "Send box names and IPs (%d boxes) to all target boxes?\n(Each box will be set to L locally and other boxes sorted ascending by the last IP octet.)\n\nTargets: %s" % (len(cluster), target_summary)
 
         def _on_confirm(answer):
             if answer:
@@ -5011,7 +5038,7 @@ class BoxSelectorScreen(Screen):
         elif action == "LOCAL":
             self.session.open(
                 MessageBox,
-                "Stream can only be started from a remote receiver.",
+                "Stream can only be started from a remote box.",
                 MessageBox.TYPE_INFO,
                 timeout=3,
             )
@@ -9035,7 +9062,7 @@ class CombinedTimersScreen(Screen):
             else str(target_box.get("tag") or target_box.get("name", "")[:2].upper())
         )
         target_name = (
-            "This receiver"
+            "This box"
             if target_box is None
             else str(target_box.get("name") or target_tag)
         )
@@ -9412,7 +9439,7 @@ class CombinedTimersScreen(Screen):
                 preview_trunc["LOCAL"] = l_tr_end
         choices = [
             (
-                "[%s] %s%s" % (l_tag, "This receiver", local_suffix),
+                "[%s] %s%s" % (l_tag, "This box", local_suffix),
                 None,
             )
         ]
@@ -9464,7 +9491,7 @@ class CombinedTimersScreen(Screen):
                     else str(target_box.get("tag") or target_box["name"][:2].upper())
                 )
                 t_name = (
-                    "This receiver"
+                    "This box"
                     if target_box is None
                     else str(target_box.get("name") or t_tag)
                 )
@@ -9516,7 +9543,7 @@ class CombinedTimersScreen(Screen):
                     text_color="#00ffcc33",
                 )
             elif code == "OFFLINE":
-                bname = target_box["name"] if target_box else "This receiver"
+                bname = target_box["name"] if target_box else "This box"
                 self._show_dark_notice(
                     "Target box %s is unreachable:\n%s" % (bname, err_txt),
                     timeout=5,
@@ -10194,7 +10221,7 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
     ):
         Screen.__init__(self, session)
         self.existing_timer = existing_timer
-        box_title = box["name"] if box is not None else "This receiver"
+        box_title = box["name"] if box is not None else "This box"
         win_title = "Time margins (%s)" % box_title
         self.setTitle("")
 
@@ -10310,14 +10337,14 @@ class RemoteTimerMarginScreen(ConfigListScreen, Screen):
                     loc_choices = (
                         [(p, p) for p in local_locs]
                         if local_locs
-                        else [("", "Default receiver path")]
+                        else [("", "Default box path")]
                     )
             else:
                 local_locs = get_local_locations_list()
                 if local_locs:
                     loc_choices = [(p, p) for p in local_locs]
                 else:
-                    loc_choices = [("", "Default receiver path")]
+                    loc_choices = [("", "Default box path")]
         else:
             if hdd_picker_active:
                 hdd_locs = get_cached_hdd_dirs(box)
@@ -11334,7 +11361,7 @@ def find_matching_timers_for_event(session, service, event):
                         {
                             "is_local": True,
                             "box": None,
-                            "box_name": "This receiver",
+                            "box_name": "This box",
                             "tag": l_tag,
                             "local_obj": t,
                             "sref": t_sref,
@@ -11404,7 +11431,7 @@ def find_all_active_recording_timers(session):
                             {
                                 "is_local": True,
                                 "box": None,
-                                "box_name": "This receiver",
+                                "box_name": "This box",
                                 "tag": l_tag,
                                 "local_obj": t,
                                 "sref": t_sref,
@@ -11505,7 +11532,7 @@ def add_local_timer(
         if rec_timer is None:
             session.open(
                 MessageBox,
-                "Could not access RecordTimer of this receiver.",
+                "Could not access RecordTimer of this box.",
                 MessageBox.TYPE_ERROR,
                 timeout=6,
             )
@@ -11525,7 +11552,7 @@ def add_local_timer(
                 except Exception:
                     pass
             if justplay:
-                msg = "Zap timer added on This receiver:\n%s" % timer_data["name"]
+                msg = "Zap timer added on This box:\n%s" % timer_data["name"]
             else:
                 dir_info = _format_short_folder_label(local_dir, "default")
                 if override_end_ts is not None:
@@ -11535,7 +11562,7 @@ def add_local_timer(
                     margin_info = "-%d min / infinite (\u221e)" % margin_before_min
                 else:
                     margin_info = "-%d / +%d min" % (margin_before_min, margin_after_min)
-                msg = "Timer added on This receiver (%s):\n%s\nFolder: %s" % (
+                msg = "Timer added on This box (%s):\n%s\nFolder: %s" % (
                     margin_info,
                     timer_data["name"],
                     dir_info,
@@ -11559,7 +11586,7 @@ def add_local_timer(
             except Exception:
                 pass
             c_txt = ("\n" + ", ".join(conflict_names)) if conflict_names else ""
-            msg = "Timer conflict on this receiver!%s" % c_txt
+            msg = "Timer conflict on this box!%s" % c_txt
             session.open(MessageBox, msg, MessageBox.TYPE_ERROR, timeout=7)
     except Exception as e:
         session.open(
@@ -13887,7 +13914,7 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False, bouq
                 if res == "REC_GUARD":
                     session.open(
                         MessageBox,
-                        "Warning! The receiver now has a scheduled recording!",
+                        "Warning! The box now has a scheduled recording!",
                         MessageBox.TYPE_WARNING,
                         timeout=6,
                     )
@@ -13912,7 +13939,7 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False, bouq
             mtype = MessageBox.TYPE_INFO if state["is_info"] else MessageBox.TYPE_ERROR
             session.open(
                 MessageBox,
-                state["msg"] or ("Receiver %s is not currently playing anything." % box["name"]),
+                state["msg"] or ("Box %s is not currently playing anything." % box["name"]),
                 mtype,
                 timeout=5,
             )
@@ -13999,7 +14026,7 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False, bouq
             if _xml_text(ps_root, "e2instandby", "").lower() == "true":
                 state["ok"] = False
                 state["is_info"] = True
-                state["msg"] = "Receiver %s is in Standby\n(not playing or recording)." % box["name"]
+                state["msg"] = "Box %s is in Standby\n(not playing or recording)." % box["name"]
                 return
 
             url_cur = "http://%s:%d/web/getcurrent" % (box["ip"], box["port"])
@@ -14028,7 +14055,7 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False, bouq
             if not cur_sref or cur_sref.lower() in ("n/a", "none"):
                 state["ok"] = False
                 state["is_info"] = True
-                state["msg"] = "Receiver %s is not currently playing anything." % box["name"]
+                state["msg"] = "Box %s is not currently playing anything." % box["name"]
                 return
 
             # Kontrola, zda vzdaleny box zrovna neprehrava nahravku ze souboru
@@ -14396,7 +14423,7 @@ def open_remote_stream_box_selector(session):
         if not active_boxes:
             items.append(
                 (
-                    ">>> Configure remote receivers... <<<",
+                    ">>> Configure remote boxes... <<<",
                     "",
                     0x00FFCC33,
                     ("SETUP", None),
@@ -14547,7 +14574,7 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
                 local_status = {"mode": "PLAY_LOCAL", "kind": p_kind, "sname": p_sname, "ename": p_ename}
         items.append(
             (
-                "(%s) This receiver" % get_local_tag(),
+                "(%s) This box" % get_local_tag(),
                 local_right,
                 local_color,
                 ("LOCAL", None),
@@ -14598,7 +14625,7 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
         if not active_boxes:
             items.append(
                 (
-                    ">>> Configure remote receivers... <<<",
+                    ">>> Configure remote boxes... <<<",
                     "",
                     0x00FFCC33,
                     ("SETUP", None),
@@ -14781,7 +14808,7 @@ def fetch_local_timers(session):
                 {
                     "is_local": True,
                     "box": None,
-                    "box_name": "This receiver",
+                    "box_name": "This box",
                     "tag": l_tag,
                     "local_obj": t,
                     "filename": filename,
@@ -15616,7 +15643,7 @@ def cleanup_all_finished_and_failed(session, timers_to_delete):
 
     _remove_rec_stats_for_timers(timers_to_delete)
     sync_timer_cache_async()
-    msg = "Deleted %d finished/failed timers across all receivers." % deleted
+    msg = "Deleted %d finished/failed timers across all boxes." % deleted
     session.openWithCallback(
         lambda _res: open_combined_timers(session),
         MessageBox,
@@ -16023,7 +16050,7 @@ def open_combined_timers(session, **kwargs):
                 open_combined_timers(session)
                 return
             confirm_all = (
-                "Delete all finished and failed timers (%d) from all receivers?"
+                "Delete all finished and failed timers (%d) from all boxes?"
                 % len(cur_finished)
             )
 
@@ -16816,28 +16843,28 @@ def Plugins(**kwargs):
         ),
         PluginDescriptor(
             name="All Timers",
-            description="Combined list of timers from all receivers",
+            description="Combined list of timers from all boxes",
             where=PluginDescriptor.WHERE_MENU,
             fnc=timer_menu_entry,
             needsRestart=False,
         ),
         PluginDescriptor(
             name="Remote Recording",
-            description="Add timer to a remote receiver",
+            description="Add timer to a remote box",
             where=PluginDescriptor.WHERE_EVENTINFO,
             fnc=eventinfo,
             needsRestart=False,
         ),
         PluginDescriptor(
             name="Remote Recording",
-            description="Record current event on a remote receiver",
+            description="Record current event on a remote box",
             where=PluginDescriptor.WHERE_EXTENSIONSMENU,
             fnc=main_extension,
             needsRestart=False,
         ),
         PluginDescriptor(
             name="All Timers",
-            description="Combined list and management of timers from all receivers",
+            description="Combined list and management of timers from all boxes",
             where=[
                 PluginDescriptor.WHERE_EXTENSIONSMENU,
                 PluginDescriptor.WHERE_PLUGINMENU,
@@ -16847,7 +16874,7 @@ def Plugins(**kwargs):
         ),
         PluginDescriptor(
             name="Remote Timers - Settings",
-            description="Configure IP addresses and tags of remote receivers",
+            description="Configure IP addresses and tags of remote boxes",
             where=PluginDescriptor.WHERE_PLUGINMENU,
             fnc=open_setup_screen,
             needsRestart=False,
