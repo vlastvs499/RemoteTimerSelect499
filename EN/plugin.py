@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.80 en
+# Remote Timer Select - ver.4.81 en
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.80"
+PLUGIN_VERSION = "4.81"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -2416,7 +2416,7 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         req_path = self.path.split("?", 1)[0]
-        if req_path not in ("/rt499_dirs", "/rt499_recstats", "/rt499_update", "/rt499_sync_timers", "/rt499_hello", "/rt499_sync_boxes"):
+        if req_path not in ("/rt499_dirs", "/rt499_recstats", "/rt499_update", "/rt499_sync_timers", "/rt499_hello", "/rt499_sync_boxes", "/rt499_moverec", "/rt499_updatetimerpath"):
             self.send_response(404)
             self.end_headers()
             return
@@ -2473,6 +2473,25 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
                     self._send_json(200, {"ok": bool(ok_s), "saved_count": int(cnt_s)})
                 except Exception as se:
                     self._send_json(200, {"ok": False, "err": str(se)})
+                return
+            if req_path == "/rt499_moverec":
+                try:
+                    src_p = str(data.get("src_path") or "").strip() if isinstance(data, dict) else ""
+                    dst_d = str(data.get("dest_dir") or "").strip() if isinstance(data, dict) else ""
+                    ok_m, new_p, err_m = _move_local_ts_files(src_p, dst_d)
+                    self._send_json(200, {"ok": bool(ok_m), "new_path": new_p, "err": err_m})
+                except Exception as me:
+                    self._send_json(200, {"ok": False, "new_path": "", "err": str(me)})
+                return
+            if req_path == "/rt499_updatetimerpath":
+                try:
+                    t_spec = data if isinstance(data, dict) else {}
+                    nd = str(t_spec.get("new_dirname") or "").strip()
+                    nf = str(t_spec.get("new_filename") or "").strip()
+                    ok_u = _update_local_timer_path_raw(_GLOBAL_SESSION, t_spec, nd, nf)
+                    self._send_json(200, {"ok": bool(ok_u)})
+                except Exception as ue:
+                    self._send_json(200, {"ok": False, "err": str(ue)})
                 return
             if req_path == "/rt499_update":
                 rem_ts = int(data.get("remote_ts") or 0) if isinstance(data, dict) else 0
@@ -3330,6 +3349,19 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         self.list.append(
             (
                 getConfigListEntry("\\c00ffffff" + "  see and save this box.", self._spacer_item),
+                "",
+            )
+        )
+
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "* Fast-forward (>>) on finished recordings list -", self._spacer_item),
+                "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c00ffffff" + "  move recording to another folder.", self._spacer_item),
                 "",
             )
         )
@@ -7575,6 +7607,321 @@ def _add_remote_timer_for_handover(target_box, timer_item, new_begin, new_end, t
         return False, "ERR", str(e)
 
 
+def _move_local_ts_files(src_ts_path, dest_dir):
+    # Presune .ts soubor vcetne doprovodnych souboru (.ts.meta, .cuts, .ap, .sc, .eit) do cilove slozky
+    if not src_ts_path or not str(src_ts_path).startswith("/"):
+        return False, "", "Recording file was not found on disk!"
+    src_ts = str(src_ts_path).strip()
+    if not src_ts.endswith(".ts"):
+        src_ts = src_ts + ".ts"
+    if not os.path.isfile(src_ts):
+        return False, "", "Recording file was not found on disk!"
+
+    dest_norm = _normalize_dir_path(dest_dir)
+    if not dest_norm or not os.path.isdir(dest_norm):
+        return False, "", "Could not load folders on disk!"
+
+    base_no_ext = src_ts[:-3]
+    base_name = os.path.basename(base_no_ext)
+    if not base_name:
+        return False, "", "Recording file was not found on disk!"
+
+    dst_ts = dest_norm + base_name + ".ts"
+    try:
+        if os.path.abspath(src_ts) == os.path.abspath(dst_ts):
+            return True, dst_ts, ""
+    except Exception:
+        if src_ts == dst_ts:
+            return True, dst_ts, ""
+
+    if os.path.exists(dst_ts):
+        return False, "", "A file with the same name already exists in the target folder!"
+
+    try:
+        shutil.move(src_ts, dst_ts)
+    except Exception as e:
+        return False, "", str(e)
+
+    # Presun doprovodnych souboru (chyba u vedlejsiho souboru neprerusi uspesny presun .ts)
+    dst_base = dst_ts[:-3]
+    for ext in (".ts.meta", ".ts.cuts", ".ts.ap", ".ts.sc", ".eit"):
+        s_ext = base_no_ext + ext
+        d_ext = dst_base + ext
+        try:
+            if os.path.exists(s_ext):
+                if os.path.exists(d_ext):
+                    try:
+                        os.remove(d_ext)
+                    except Exception:
+                        pass
+                shutil.move(s_ext, d_ext)
+        except Exception:
+            pass
+
+    return True, dst_ts, ""
+
+
+def _apply_path_to_timer_obj(t_obj, new_dirname, new_filename):
+    if t_obj is None:
+        return False
+    nd = _normalize_dir_path(new_dirname)
+    fn_raw = str(new_filename or "").strip()
+    if fn_raw.lower().endswith(".ts"):
+        fn_no_ext = fn_raw[:-3]
+    else:
+        fn_no_ext = fn_raw
+    if nd:
+        try:
+            t_obj.dirname = nd
+        except Exception:
+            pass
+    if fn_no_ext:
+        old_pvr = getattr(t_obj, "PVRFilename", None) if hasattr(t_obj, "PVRFilename") else None
+        old_fn = t_obj.__dict__.get("Filename") if hasattr(t_obj, "__dict__") else None
+        if hasattr(t_obj, "PVRFilename"):
+            try:
+                use_ts = isinstance(old_pvr, str) and old_pvr.lower().endswith(".ts")
+                t_obj.PVRFilename = (fn_no_ext + ".ts") if use_ts else fn_no_ext
+            except Exception:
+                pass
+        if (hasattr(t_obj, "__dict__") and "Filename" in t_obj.__dict__) or not hasattr(t_obj, "PVRFilename"):
+            try:
+                use_ts2 = isinstance(old_fn, str) and old_fn.lower().endswith(".ts")
+                t_obj.Filename = (fn_no_ext + ".ts") if use_ts2 else fn_no_ext
+            except Exception:
+                pass
+    return True
+
+
+def _update_local_timer_path_raw(session, timer_spec, new_dirname, new_filename):
+    rec_timer = None
+    try:
+        if session is not None and getattr(session, "nav", None) is not None:
+            rec_timer = getattr(session.nav, "RecordTimer", None)
+    except Exception:
+        rec_timer = None
+    if rec_timer is None:
+        try:
+            nav = getattr(NavigationInstance, "instance", None)
+            rec_timer = getattr(nav, "RecordTimer", None) if nav is not None else None
+        except Exception:
+            rec_timer = None
+    if rec_timer is None:
+        return False
+
+    t_obj = timer_spec.get("local_obj") if isinstance(timer_spec, dict) else None
+    if t_obj is not None:
+        _apply_path_to_timer_obj(t_obj, new_dirname, new_filename)
+        try:
+            if hasattr(rec_timer, "saveTimer"):
+                rec_timer.saveTimer()
+        except Exception:
+            pass
+        return True
+
+    # Dohledani casovace v processed_timers + timer_list podle sRef, begin, end a nazvu
+    tspec = timer_spec if isinstance(timer_spec, dict) else {}
+    target_sref = _normalize_sref(tspec.get("sref") or "")
+    target_begin = int(tspec.get("begin") or 0)
+    target_end = int(tspec.get("end") or 0)
+    target_name = str(tspec.get("name") or "").strip().lower()
+
+    all_objs = list(getattr(rec_timer, "processed_timers", [])) + list(
+        getattr(rec_timer, "timer_list", [])
+    )
+    matched = None
+    for cand in all_objs:
+        try:
+            cb = int(getattr(cand, "begin", 0) or 0)
+            ce = int(getattr(cand, "end", 0) or 0)
+            cn = str(getattr(cand, "name", "") or "").strip().lower()
+            cs = _normalize_sref(get_sref_string(getattr(cand, "service_ref", None)))
+            if target_begin > 0 and abs(cb - target_begin) > 5:
+                continue
+            if target_end > 0 and abs(ce - target_end) > 5:
+                continue
+            if target_name and cn != target_name:
+                continue
+            if target_sref and cs and cs != target_sref:
+                continue
+            matched = cand
+            break
+        except Exception:
+            continue
+
+    if matched is None:
+        return False
+    _apply_path_to_timer_obj(matched, new_dirname, new_filename)
+    try:
+        if hasattr(rec_timer, "saveTimer"):
+            rec_timer.saveTimer()
+    except Exception:
+        pass
+    return True
+
+
+def _push_remote_timer_path_update(box, timer_item, new_dirname, new_filename, timeout=4.0):
+    if not box or not box.get("ip"):
+        return False
+    url = "http://%s:%d/rt499_updatetimerpath" % (box["ip"], HDD_DIRS_SYNC_PORT)
+    body = json.dumps(
+        {
+            "sref": str(timer_item.get("sref") or ""),
+            "begin": int(timer_item.get("begin") or 0),
+            "end": int(timer_item.get("end") or 0),
+            "name": str(timer_item.get("name") or ""),
+            "new_dirname": _normalize_dir_path(new_dirname),
+            "new_filename": str(new_filename or ""),
+        }
+    ).encode("utf-8")
+    try:
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(8192)
+        data = json.loads(raw.decode("utf-8", errors="ignore"))
+        return bool(isinstance(data, dict) and data.get("ok"))
+    except Exception:
+        return False
+
+
+def _move_remote_recording_via_sync(host_box, src_ts_path, dest_dir, timeout=20.0):
+    url = "http://%s:%d/rt499_moverec" % (host_box["ip"], HDD_DIRS_SYNC_PORT)
+    body = json.dumps(
+        {
+            "src_path": str(src_ts_path or ""),
+            "dest_dir": _normalize_dir_path(dest_dir),
+        }
+    ).encode("utf-8")
+    try:
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(16384)
+        data = json.loads(raw.decode("utf-8", errors="ignore"))
+        if isinstance(data, dict) and data.get("ok"):
+            return True, str(data.get("new_path") or ""), ""
+        return False, "", str((data or {}).get("err") or "Error")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return False, "", "Target box runs an older plugin version (update to 4.81+)."
+        return False, "", "HTTP %s" % e.code
+    except Exception as e:
+        return False, "", str(e)
+
+
+def _collect_move_folders_for_source(mode, ts_path, host_box):
+    # Sestavi seznam vsech slozek na stejnem disku/korenu, kde lezi presouvany zaznam
+    cur_dir = _normalize_dir_path(os.path.dirname(ts_path)) if ts_path else ""
+    if not cur_dir:
+        return [], ""
+
+    if mode == "LOCAL":
+        roots = []
+        for r in _get_local_hdd_roots():
+            nr = _normalize_dir_path(r)
+            if nr and nr not in roots:
+                roots.append(nr)
+        with _HDD_DIRS_LOCK:
+            for r in HDD_DIRS_CACHE.get("local_roots", []):
+                nr = _normalize_dir_path(r)
+                if nr and nr not in roots:
+                    roots.append(nr)
+            cached_dirs = list(HDD_DIRS_CACHE.get("local_dirs", []))
+
+        match_root = ""
+        for r in sorted(roots, key=len, reverse=True):
+            if cur_dir == r or cur_dir.startswith(r):
+                match_root = r
+                break
+        if not match_root:
+            match_root = _strip_to_movie_root(cur_dir) or cur_dir
+
+        dirs = [
+            _normalize_dir_path(d)
+            for d in cached_dirs
+            if _normalize_dir_path(d) and (
+                _normalize_dir_path(d) == match_root
+                or _normalize_dir_path(d).startswith(match_root)
+            )
+        ]
+        # Pokud cache neobsahuje podslozky nebo je picker vypnuty, naskenujeme koren primo
+        if len(dirs) <= 1 and os.path.isdir(match_root):
+            try:
+                scanned = _scan_hdd_dirs_for_roots([match_root])
+                if scanned:
+                    dirs = scanned
+            except Exception:
+                pass
+        if match_root and match_root not in dirs:
+            dirs.insert(0, match_root)
+        elif match_root in dirs:
+            dirs.remove(match_root)
+            dirs.insert(0, match_root)
+        if cur_dir not in dirs:
+            dirs.append(cur_dir)
+        return _sanitize_dir_list(dirs, max_items=HDD_DIRS_MAX_COUNT), cur_dir
+
+    # REMOTE mode: nacteme slozky ze vzdaleneho HDD serveru
+    rem_roots = []
+    rem_dirs = []
+    if host_box and host_box.get("ip"):
+        ip_s = str(host_box["ip"]).strip()
+        with _HDD_DIRS_LOCK:
+            entry = HDD_DIRS_CACHE.get("remote", {}).get(ip_s)
+            if isinstance(entry, dict):
+                rem_roots = list(entry.get("roots", []))
+                rem_dirs = list(entry.get("dirs", []))
+        if len(rem_dirs) <= 1:
+            try:
+                _pull_remote_hdd_dirs_from_box(host_box, timeout=3.0)
+                with _HDD_DIRS_LOCK:
+                    entry = HDD_DIRS_CACHE.get("remote", {}).get(ip_s)
+                    if isinstance(entry, dict):
+                        rem_roots = list(entry.get("roots", []))
+                        rem_dirs = list(entry.get("dirs", []))
+            except Exception:
+                pass
+        if not rem_dirs:
+            try:
+                rem_dirs = list(get_cached_remote_locations(host_box) or [])
+            except Exception:
+                rem_dirs = []
+
+    match_root = ""
+    for r in sorted(_sanitize_dir_list(rem_roots, max_items=20), key=len, reverse=True):
+        if cur_dir == r or cur_dir.startswith(r):
+            match_root = r
+            break
+    if not match_root:
+        match_root = _strip_to_movie_root(cur_dir) or cur_dir
+
+    dirs = [
+        _normalize_dir_path(d)
+        for d in rem_dirs
+        if _normalize_dir_path(d) and (
+            _normalize_dir_path(d) == match_root
+            or _normalize_dir_path(d).startswith(match_root)
+        )
+    ]
+    if match_root and match_root not in dirs:
+        dirs.insert(0, match_root)
+    elif match_root in dirs:
+        dirs.remove(match_root)
+        dirs.insert(0, match_root)
+    if cur_dir not in dirs:
+        dirs.append(cur_dir)
+    return _sanitize_dir_list(dirs, max_items=HDD_DIRS_MAX_COUNT), cur_dir
+
+
 class FreeHddToastScreen(Screen):
     # Plovouci oznameni volneho mista na HDD v pravem hornim rohu (neblokuje ovladac)
     def __init__(self, session):
@@ -8060,6 +8407,8 @@ class CombinedTimersScreen(Screen):
         self._delete_op_timers = []
         self._handover_in_progress = False
         self._handover_timers = []
+        self._move_in_progress = False
+        self._move_rec_timers = []
 
         desktop_w = 1920
         try:
@@ -8162,6 +8511,14 @@ class CombinedTimersScreen(Screen):
             },
             -3,
         )
+        # Zabrani tomu, aby uvolneni bezne sipky vpravo (KEY_RIGHT) spadlo do InfobarSeekActions.seekFwd
+        self["dir_guard_actions"] = ActionMap(
+            ["DirectionActions"],
+            {
+                "rightUp": self._noop,
+            },
+            -3,
+        )
         self["play_actions"] = ActionMap(
             ["MediaPlayerActions", "MoviePlayerActions", "InfobarSeekActions"],
             {
@@ -8170,6 +8527,8 @@ class CombinedTimersScreen(Screen):
                 "unPauseService": self.keyPlay,
                 "stop": self.keyStop,
                 "record": self.keyRec,
+                "seekFwd": self.keyMoveRecording,
+                "fastforward": self.keyMoveRecording,
             },
             -2,
         )
@@ -8273,6 +8632,7 @@ class CombinedTimersScreen(Screen):
         self._stop_rec_info_timers()
         self._stop_delete_op_timers()
         self._stop_handover_timers()
+        self._stop_move_rec_timers()
 
     def _stop_rec_info_debounce(self):
         if self._rec_info_debounce_timer is not None:
@@ -9565,6 +9925,271 @@ class CombinedTimersScreen(Screen):
             list=choices,
         )
 
+    def _noop(self):
+        pass
+
+    def _stop_move_rec_timers(self):
+        for tm in list(self._move_rec_timers):
+            try:
+                tm.stop()
+            except Exception:
+                pass
+        self._move_rec_timers = []
+
+    def keyMoveRecording(self):
+        if self._move_in_progress or self._delete_in_progress or self._handover_in_progress or self._closing:
+            return
+        cur = self["list"].getCurrent()
+        if not cur or not isinstance(cur[0], dict):
+            return
+        t_item = cur[0]
+        if not _is_timer_finished_recording(t_item):
+            return
+
+        self._move_in_progress = True
+        find_state = {"done": False, "mode": "", "ts_path": "", "host_box": None, "folders": [], "cur_dir": ""}
+
+        def _on_find_done(_res=None):
+            if self._closing:
+                self._move_in_progress = False
+                return
+            mode = find_state["mode"]
+            ts_path = find_state["ts_path"]
+            host_box = find_state["host_box"]
+            folders = find_state["folders"]
+            cur_dir = find_state["cur_dir"]
+            if mode not in ("LOCAL", "REMOTE") or not ts_path:
+                self._move_in_progress = False
+                self._show_dark_notice(
+                    "Recording file was not found on disk!",
+                    timeout=4,
+                    border_color="#00ffcc33",
+                    text_color="#00ffcc33",
+                )
+                return
+            if not folders:
+                self._move_in_progress = False
+                self._show_dark_notice(
+                    "Could not load folders on disk!",
+                    timeout=4,
+                    border_color="#00ffcc33",
+                    text_color="#00ffcc33",
+                )
+                return
+
+            def _on_dest_picked(dest_dir):
+                if not dest_dir or self._closing:
+                    self._move_in_progress = False
+                    return
+                dest_norm = _normalize_dir_path(dest_dir)
+                if dest_norm == cur_dir:
+                    self._move_in_progress = False
+                    self._show_dark_notice(
+                        "Recording is already in this folder.",
+                        timeout=2,
+                        border_color="#00666666",
+                        text_color="#00ffffff",
+                    )
+                    return
+                self._execute_move_recording(t_item, mode, ts_path, host_box, dest_norm)
+
+            self.session.openWithCallback(
+                _on_dest_picked,
+                FolderTreeSelectScreen,
+                folders,
+                current_path=cur_dir,
+                title_text="Move recording to:",
+                legend_text="OK = move recording to selected folder   |   EXIT = cancel",
+                highlight_current_yellow=True,
+            )
+
+        wait_dlg = None
+        try:
+            wait_dlg = self.session.openWithCallback(
+                _on_find_done,
+                MessageBox,
+                "Finding recording and disk folders...\n%s" % str(t_item.get("name") or ""),
+                MessageBox.TYPE_INFO,
+                enable_input=False,
+            )
+        except Exception:
+            wait_dlg = None
+
+        def _find_worker():
+            try:
+                mode, ts_path, host_box, _dur, _sz = _resolve_recording_source_full(
+                    t_item, need_stats=False
+                )
+                find_state["mode"] = mode
+                find_state["ts_path"] = ts_path
+                find_state["host_box"] = host_box
+                if mode in ("LOCAL", "REMOTE") and ts_path:
+                    dirs, cdir = _collect_move_folders_for_source(mode, ts_path, host_box)
+                    find_state["folders"] = dirs
+                    find_state["cur_dir"] = cdir
+            except Exception:
+                pass
+            finally:
+                find_state["done"] = True
+
+        poll_tm = eTimer()
+        self._move_rec_timers.append(poll_tm)
+
+        def _check_find():
+            if not find_state["done"]:
+                return
+            try:
+                poll_tm.stop()
+            except Exception:
+                pass
+            try:
+                self._move_rec_timers.remove(poll_tm)
+            except Exception:
+                pass
+            if wait_dlg is not None:
+                try:
+                    wait_dlg.close()
+                    return
+                except Exception:
+                    pass
+            _on_find_done()
+
+        poll_tm.callback.append(_check_find)
+        poll_tm.start(100, False)
+        threading.Thread(target=_find_worker, daemon=True).start()
+
+    def _execute_move_recording(self, t_item, mode, ts_path, host_box, dest_dir):
+        short_dest = _format_short_folder_label(dest_dir, "/")
+        mv_state = {
+            "done": False,
+            "ok": False,
+            "err": "",
+            "new_ts_path": "",
+            "timer_new_dir": "",
+            "timer_new_fn": "",
+        }
+
+        def _on_move_done(_res=None):
+            self._move_in_progress = False
+            if self._closing:
+                return
+            if mv_state["ok"]:
+                t_dir = mv_state["timer_new_dir"]
+                t_fn = mv_state["timer_new_fn"]
+                if t_dir:
+                    t_item["dirname"] = t_dir
+                if t_fn:
+                    t_item["filename"] = t_fn
+                if t_item.get("is_local"):
+                    _update_local_timer_path_raw(self.session, t_item, t_dir, t_fn)
+                self._last_path_text = None
+                self._update_selected_path()
+                self._show_dark_notice(
+                    "Recording moved to folder %s:\n%s" % (short_dest, str(t_item.get("name") or "")),
+                    timeout=3,
+                    border_color="#0055ff55",
+                    text_color="#00ffffff",
+                )
+            else:
+                self._show_dark_notice(
+                    "Error moving recording:\n%s" % (mv_state["err"] or "Error"),
+                    timeout=5,
+                    border_color="#00ff5555",
+                    text_color="#00ff7777",
+                )
+
+        wait_dlg = None
+        try:
+            wait_dlg = self.session.openWithCallback(
+                _on_move_done,
+                MessageBox,
+                "Moving recording to folder %s...\n%s" % (short_dest, str(t_item.get("name") or "")),
+                MessageBox.TYPE_INFO,
+                enable_input=False,
+            )
+        except Exception:
+            wait_dlg = None
+
+        def _move_worker():
+            try:
+                if mode == "LOCAL":
+                    ok_m, new_ts, err_m = _move_local_ts_files(ts_path, dest_dir)
+                else:
+                    ok_m, new_ts, err_m = _move_remote_recording_via_sync(
+                        host_box, ts_path, dest_dir, timeout=20.0
+                    )
+                if not ok_m or not new_ts:
+                    mv_state["ok"] = False
+                    mv_state["err"] = err_m
+                    return
+
+                new_dir = _normalize_dir_path(os.path.dirname(new_ts))
+                base_no_ext = os.path.basename(new_ts[:-3] if new_ts.endswith(".ts") else new_ts)
+
+                # Preklad nove cilove cesty do jmenneho prostoru boxu, kteremu patri casovac
+                if t_item.get("is_local"):
+                    if mode == "LOCAL":
+                        t_new_dir = new_dir
+                    else:
+                        t_new_dir = _resolve_same_folder_for_target_box(
+                            {"dirname": new_dir, "filename": ""}, None
+                        ) or new_dir
+                else:
+                    t_box = t_item.get("box")
+                    if mode == "REMOTE" and host_box and t_box and host_box.get("ip") == t_box.get("ip"):
+                        t_new_dir = new_dir
+                    elif t_box:
+                        t_new_dir = _resolve_same_folder_for_target_box(
+                            {"dirname": new_dir, "filename": ""}, t_box
+                        ) or new_dir
+                    else:
+                        t_new_dir = new_dir
+
+                t_new_dir = _normalize_dir_path(t_new_dir)
+                t_new_fn = (t_new_dir + base_no_ext) if (t_new_dir and base_no_ext) else ""
+
+                # Aktualizace casovace na vzdalenem boxu (lokalni se provede v hlavnim vlakne v _on_move_done)
+                if not t_item.get("is_local") and t_item.get("box"):
+                    _push_remote_timer_path_update(
+                        t_item["box"], t_item, t_new_dir, t_new_fn, timeout=4.0
+                    )
+
+                mv_state["new_ts_path"] = new_ts
+                mv_state["timer_new_dir"] = t_new_dir
+                mv_state["timer_new_fn"] = t_new_fn
+                mv_state["ok"] = True
+            except Exception as e:
+                mv_state["ok"] = False
+                mv_state["err"] = str(e)
+            finally:
+                mv_state["done"] = True
+
+        poll_tm = eTimer()
+        self._move_rec_timers.append(poll_tm)
+
+        def _check_move():
+            if not mv_state["done"]:
+                return
+            try:
+                poll_tm.stop()
+            except Exception:
+                pass
+            try:
+                self._move_rec_timers.remove(poll_tm)
+            except Exception:
+                pass
+            if wait_dlg is not None:
+                try:
+                    wait_dlg.close()
+                    return
+                except Exception:
+                    pass
+            _on_move_done()
+
+        poll_tm.callback.append(_check_move)
+        poll_tm.start(120, False)
+        threading.Thread(target=_move_worker, daemon=True).start()
+
     def keyBlue(self):
         cur = self["list"].getCurrent()
         if cur:
@@ -10012,11 +10637,21 @@ def _build_folder_tree_nodes(paths):
 
 
 class FolderTreeSelectScreen(Screen):
-    def __init__(self, session, folder_paths, current_path=""):
+    def __init__(
+        self,
+        session,
+        folder_paths,
+        current_path="",
+        title_text=None,
+        legend_text=None,
+        highlight_current_yellow=False,
+    ):
         Screen.__init__(self, session)
         self.setTitle("")
         self.nodes = _build_folder_tree_nodes(folder_paths)
         cur_norm = _normalize_dir_path(current_path) if current_path else ""
+        self._current_path_norm = cur_norm
+        self._highlight_current_yellow = bool(highlight_current_yellow)
         self._init_idx = 0
         for i, n in enumerate(self.nodes):
             if n["path"] == cur_norm:
@@ -10087,8 +10722,8 @@ class FolderTreeSelectScreen(Screen):
             pad_x, legend_y, inner_w, legend_h, legend_font,
         )
 
-        self["title_lbl"] = StaticText("Select destination:")
-        self["legend_lbl"] = StaticText("Select and OK = save timer or start instant recording!")
+        self["title_lbl"] = StaticText(str(title_text) if title_text else "Select destination:")
+        self["legend_lbl"] = StaticText(str(legend_text) if legend_text else "Select and OK = save timer or start instant recording!")
         mc_entries = [self._make_tree_entry(n) for n in self.nodes]
         self["list"] = MenuList(
             mc_entries,
@@ -10183,7 +10818,16 @@ class FolderTreeSelectScreen(Screen):
 
         text_x = base_x + (depth * step_x)
         text_w = max(80, self.list_w - text_x - 10)
-        txt_col = 0x0055DD55 if is_def else 0x00FFFFFF
+        if (
+            self._highlight_current_yellow
+            and self._current_path_norm
+            and node["path"] == self._current_path_norm
+        ):
+            txt_col = 0x00FFDD33
+        elif is_def:
+            txt_col = 0x0055DD55
+        else:
+            txt_col = 0x00FFFFFF
         parts.append(
             MultiContentEntryText(
                 pos=(text_x, 0),
