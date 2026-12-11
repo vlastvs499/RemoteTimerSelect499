@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.81 cz
+# Remote Timer Select - ver.4.82 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.81"
+PLUGIN_VERSION = "4.82"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -207,6 +207,63 @@ def _box_rec_key(box):
     if box is None:
         return "LOCAL"
     return (str(box.get("ip", "")), int(box.get("port", 80)))
+
+
+_RECENT_ZAP_LOCK = threading.Lock()
+_RECENT_ZAP_UNTIL = {}
+RECENT_ZAP_HIGHLIGHT_SEC = 60.0
+
+
+def _mark_recent_zap_box(box, duration_sec=RECENT_ZAP_HIGHLIGHT_SEC):
+    key = _box_rec_key(box)
+    now_m = time.monotonic()
+    until_m = now_m + max(1.0, float(duration_sec or RECENT_ZAP_HIGHLIGHT_SEC))
+    with _RECENT_ZAP_LOCK:
+        _RECENT_ZAP_UNTIL[key] = until_m
+
+
+def _get_recent_zap_remaining_sec(box, session=None):
+    key = _box_rec_key(box)
+    now_m = time.monotonic()
+    rem = 0.0
+    with _RECENT_ZAP_LOCK:
+        until_m = float(_RECENT_ZAP_UNTIL.get(key, 0.0) or 0.0)
+        if until_m > now_m:
+            rem = until_m - now_m
+        elif key in _RECENT_ZAP_UNTIL:
+            _RECENT_ZAP_UNTIL.pop(key, None)
+
+    # Zaloha pro naplanovane zap casovace (state=2, justplay=True) v prvni minute od startu
+    now_ts = int(time.time())
+    if box is None and session is not None:
+        try:
+            rec_timer = getattr(session.nav, "RecordTimer", None)
+            if rec_timer is not None:
+                for t in list(getattr(rec_timer, "timer_list", [])):
+                    if getattr(t, "disabled", False) or not getattr(t, "justplay", False):
+                        continue
+                    if str(getattr(t, "state", 0)) != "2":
+                        continue
+                    b_ts = int(getattr(t, "begin", 0) or 0)
+                    if b_ts > 0 and 0 <= (now_ts - b_ts) < int(RECENT_ZAP_HIGHLIGHT_SEC):
+                        rem = max(rem, float(int(RECENT_ZAP_HIGHLIGHT_SEC) - (now_ts - b_ts)))
+        except Exception:
+            pass
+    elif box is not None:
+        with _CACHE_LOCK:
+            snapshot = list(REMOTE_TIMER_CACHE)
+        for t in snapshot:
+            if not t.get("justplay") or str(t.get("state") or "") != "2":
+                continue
+            t_box = t.get("box")
+            if not t_box:
+                continue
+            if t_box.get("ip") != box.get("ip") or t_box.get("port") != box.get("port"):
+                continue
+            b_ts = int(t.get("begin") or 0)
+            if b_ts > 0 and 0 <= (now_ts - b_ts) < int(RECENT_ZAP_HIGHLIGHT_SEC):
+                rem = max(rem, float(int(RECENT_ZAP_HIGHLIGHT_SEC) - (now_ts - b_ts)))
+    return rem
 
 
 def _box_key_to_str(key):
@@ -3156,6 +3213,305 @@ def _push_boxes_config_to_peer(target_box, cluster_boxes, sender_ip, timeout=5.0
     return False, str((data or {}).get("err") or "Error")
 
 
+DETAILED_HELP_SECTIONS = [
+    [
+        "1. Živé vysílání (TV) a EPG",
+        [
+            "REC (v živém TV) - otevře okno Čím nahrát pro okamžité nahrávání aktuálního pořadu libovolným boxem (pokud je volba zapnutá v nastavení).",
+            "ČERVENÉ (v živém TV) - otevře seznam vzdálených boxů pro spuštění streamu z vybraného boxu.",
+            "REC / přidání časovače v EPG - otevře výběr boxu pro naplánování záznamu; již zadané pořady jsou v EPG žlutě zvýrazněné se značkou boxu před názvem.",
+            "MENU -> Časovače -> Všechny časovače (nebo z nabídky Pluginy / Rozšíření) - otevře souhrnný seznam časovačů všech boxů."
+        ]
+    ],
+    [
+        "2. Okno Čím nahrát (výběr boxu pro záznam)",
+        [
+            "NAHORU / DOLŮ - výběr boxu (dole se ukazuje, co box přehrává nebo zda nahrává / je ve Standby).",
+            "VLEVO / VPRAVO - horní řádek šipkami vybírá box, na kterém chcete zrušit záznam.",
+            "OK - na boxu otevře nastavení posunu času a složky pro záznam; na horním řádku zruší/zastaví existující časovač.",
+            "PLAY (▶) - spustí stream z vybraného boxu (při aktivním REC pustí rovnou nahrávaný kanál, jinak otevře seznam kanálů).",
+            "ZELENÉ - přidá časovač pouze pro přepnutí (bez nahrávání; vybraný box svítí 1 minutu zeleně a pak opět bíle, při spuštění REC ihned červeně).",
+            "MODRÉ - zkontroluje a spustí aktualizaci pluginu z GitHubu (aktualizuje jeden box nebo všechny boxy najednou).",
+            "EXIT - zavře okno beze změny."
+        ]
+    ],
+    [
+        "3. Výběr vzdálených boxů pro stream (ČERVENÉ ze živého TV)",
+        [
+            "NAHORU / DOLŮ - výběr vzdáleného boxu.",
+            "OK - načte seznam kanálů (playlist) vybraného boxu; pokud box právě nahrává, rovnou spustí stream nahrávaného kanálu.",
+            "MODRÉ - zkontroluje a spustí aktualizaci pluginu z GitHubu (aktualizuje jeden box nebo všechny boxy najednou).",
+            "EXIT - návrat zpět na TV."
+        ]
+    ],
+    [
+        "4. Seznam kanálů vzdáleného boxu (Playlist)",
+        [
+            "NAHORU / DOLŮ - pohyb po stanicích.",
+            "VLEVO / VPRAVO - rychlý pohyb v seznamu.",
+            "OK - přepne vzdálený box a spustí stream vybrané stanice.",
+            "REC - spustí okamžité nahrávání vybrané stanice na vzdáleném boxu a přepne na její stream.",
+            "EXIT - návrat zpět."
+        ]
+    ],
+    [
+        "5. Posun času a volba složky (před spuštěním záznamu)",
+        [
+            "NAHORU / DOLŮ - přepínání položek (posun začátku, posun konce, nekonečné nahrávání ∞ na 24 h, cesta k záznamu).",
+            "VLEVO / VPRAVO - úprava hodnot; na řádku cesty listuje složkami nebo otevře strom složek (pokud je zapnutý v nastavení).",
+            "OK / ZELENÉ - uloží časovač nebo rovnou spustí záznam (stejně funguje OK ve stromu složek). Při kolizi nabídne automatické zkrácení 1 min před dalším časovačem.",
+            "MODRÉ - přidá časovač jen pro přepnutí (vybraný box svítí 1 minutu zeleně a pak opět bíle).",
+            "ČERVENÉ - zruší okno (u již existujícího časovače nabídne jeho smazání/zastavení).",
+            "EXIT - zruší zadání."
+        ]
+    ],
+    [
+        "6. Všechny časovače (souhrnný přehled všech boxů)",
+        [
+            "NAHORU / DOLŮ - výběr řádku (vpravo nahoře se zobrazuje složka a u hotových záznamů i délka + velikost souboru).",
+            "OK / PLAY (▶) - přehraje dokončený záznam ([Hotovo]); na horním řádku smaže všechny hotové a selhané časovače (soubory nahrávek nikdy nemaže).",
+            "REC - zastaví běžící nahrávání ([Nahrává]) a převede ho do [Hotovo].",
+            "ČERVENÉ - na [Čeká] / [Selhalo] / [Vypnuto] smaže časovač rovnou; na [Hotovo] otevře volbu Smazat časovač / Smazat časovač i záznam; na [Nahrává] zobrazí varování Pozor, REC bude zastaven! a stejnou volbu (před smazáním vždy zastaví záznam).",
+            "ZELENÉ - vyhledá shodu pořadu v EPG (další vysílání na stejné stanici; při nenalezení lze zeleným hledat další díly seriálu).",
+            "ŽLUTÉ / MENU - otevře Nastavení boxů.",
+            "MODRÉ - změna času konce běžícího nebo čekajícího záznamu (VLEVO/VPRAVO ±1 min, NAHORU/DOLŮ ±5 min, OK/ZELENÉ uloží).",
+            "STOP - změna boxu záznamu: u [Čeká] přesune časovač na jiný volný box; u [Nahrává] přepne záznam za provozu na jiný box do stejné složky s krátkým překryvem a starý záznam zastaví do [Hotovo] (hlídá kolize, u nekonečného REC zkrátí konec před dalším časovačem).",
+            "DVOJŠIPKA VPRAVO (>>) - na [Hotovo] otevře strom složek (aktuální složka je žlutě) a po OK přesune záznam včetně doprovodných souborů a upraví cestu v seznamu.",
+            "EXIT - zavře okno."
+        ]
+    ],
+    [
+        "7. Přehrávač živého streamu ze vzdáleného boxu",
+        [
+            "INFO - zobrazí / skryje spodní lištu se stanicí a EPG.",
+            "OK / ŠIPKY - otevře seznam kanálů vzdáleného boxu (pokud je k dispozici; u streamu z nahrávaného kanálu OK jen přepíná lištu).",
+            "P+ / P- - přepíná přímo kanály ze seznamu bez otevírání okna (P+ směrem na konec, P- na začátek); při streamu z nahrávaného kanálu je přepínání blokováno.",
+            "EXIT / STOP - ukončí stream a vrátí původní TV kanál. Hlídač na pozadí sám ukončí stream 30 s před plánovaným nahráváním na vzdáleném boxu."
+        ]
+    ],
+    [
+        "8. Přehrávač dokončených záznamů",
+        [
+            "OK / INFO - zobrazí / skryje lištu s časem a délkou záznamu.",
+            "PLAY / PAUZA - pozastavení a obnovení přehrávání.",
+            "VLEVO / VPRAVO - skok zpět / vpřed o 30 sekund.",
+            "DOLŮ / NAHORU - skok zpět / vpřed o 1 minutu.",
+            "1/3, 4/6, 7/9 - skoky podle nastavení Enigma2 (výchozí ±15 s, ±1 min, ±5 min; opakovaným stiskem se sčítají).",
+            "EXIT / STOP - návrat do Všech časovačů (po dohrání do konce se přehrávač zavře sám)."
+        ]
+    ],
+    [
+        "9. Nastavení vzdálených časovačů (boxy)",
+        [
+            "OK - otevře klávesnici / potvrdí položku (dole jsou řádky pro otevření této nápovědy nebo lze spustit odinstalaci pluginu).",
+            "VLEVO / VPRAVO - přepíná volby Ano/Ne a číselné hodnoty.",
+            "ZELENÉ - uloží nastavení a zavře okno.",
+            "ŽLUTÉ (Rozeslat názvy) - rozešle názvy a IP všech boxů jedním tlačítkem na ostatní boxy s pluginem (každý box dostane vlastní značku L, ostatní boxy se seřadí vzestupně podle posledního trojčíslí IP).",
+            "MODRÉ (Aktualizovat plugin) - zkontroluje a spustí aktualizaci pluginu z GitHubu (aktualizuje jeden box nebo všechny boxy najednou).",
+            "ČERVENÉ / EXIT - zavře nastavení bez uložení."
+        ]
+    ],
+    [
+        "10. Barvy a blikající stavy",
+        [
+            "Červené [Nahrává] - aktivní záznam (u nekonečného se střídá čas konce / datum konce / ∞ a vedle [Nahrává] <-> [∞]).",
+            "Zelené [Čeká] - naplánovaný budoucí časovač (u nekonečného bliká zeleně s [∞]).",
+            "Zelené [Přepnuto] / zelený řádek boxu - pouze přepnutí (bez nahrávání); v okně výběru boxu svítí box 1 minutu zeleně a pak opět bíle, při spuštění REC ihned červeně.",
+            "Modré [Hotovo] - dokončený záznam (lze přehrát nebo přesunout).",
+            "Oranžové [Selhalo] - záznam se nezdařil nebo vypršel.",
+            "Žluté Double (v červených nebo zelených závorkách) - stejný pořad je naplánován nebo nahráván na 2 a více boxech současně.",
+            "Žluté Neúplné - okamžitý nebo nekonečný záznam byl zkrácen před kolizí s dalším časovačem."
+        ]
+    ]
+]
+
+
+def _wrap_help_text(text, max_chars):
+    words = str(text or "").split()
+    if not words:
+        return [""]
+    lines = []
+    cur = words[0]
+    for w in words[1:]:
+        if len(cur) + 1 + len(w) <= max_chars:
+            cur = cur + " " + w
+        else:
+            lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+class DetailedHelpScreen(Screen):
+    # Prehledna rolovatelna napoveda ke vsem obrazovkam a tlacitkum pluginu
+    def __init__(self, session):
+        Screen.__init__(self, session)
+        self.setTitle("")
+
+        desktop_w = 1920
+        desktop_h = 1080
+        try:
+            sz = getDesktop(0).size()
+            desktop_w = sz.width()
+            desktop_h = sz.height()
+        except Exception:
+            pass
+
+        is_fhd = desktop_w >= 1920
+        if is_fhd:
+            win_w, win_h = 1760, 940
+            pad_x = 32
+            bar_h, sep_h = 68, 2
+            title_font = 34
+            font_sz = 27
+            item_h = 40
+            hint_font = 22
+            hint_h = 38
+            max_chars = 96
+        else:
+            win_w, win_h = 1180, 640
+            pad_x = 20
+            bar_h, sep_h = 48, 1
+            title_font = 23
+            font_sz = 19
+            item_h = 28
+            hint_font = 16
+            hint_h = 28
+            max_chars = 88
+
+        pos_x = max(10, (desktop_w - win_w) // 2)
+        pos_y = max(10, (desktop_h - win_h) // 2)
+        inner_w = win_w - (2 * pad_x)
+        list_y = bar_h + sep_h + (12 if is_fhd else 8)
+        hint_y = win_h - hint_h - (10 if is_fhd else 6)
+        sep2_y = hint_y - sep_h - (6 if is_fhd else 4)
+        avail_h = max(item_h * 4, sep2_y - list_y - (8 if is_fhd else 6))
+        list_h = (avail_h // item_h) * item_h
+
+        self.skin = (
+            '<screen name="DetailedHelpScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#18000000">'
+            '<eLabel position="0,0" size="%d,%d" backgroundColor="#0c181818" zPosition="0" />'
+            '<eLabel position="0,%d" size="%d,%d" backgroundColor="#003c3c3c" zPosition="1" />'
+            '<widget source="title_lbl" render="Label" position="%d,0" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" backgroundColor="#0c181818" transparent="1" valign="center" noWrap="1" zPosition="2" />'
+            '<widget name="list" position="%d,%d" size="%d,%d" font="Regular;%d" itemHeight="%d" backgroundColor="#18000000" transparent="1" scrollbarMode="showOnDemand" enableWrapAround="0" />'
+            '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#003c3c3c" zPosition="1" />'
+            '<widget source="hint_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" valign="center" noWrap="1" />'
+            "</screen>"
+        ) % (
+            pos_x, pos_y, win_w, win_h,
+            win_w, bar_h,
+            bar_h, win_w, sep_h,
+            pad_x, inner_w, bar_h, title_font,
+            pad_x, list_y, inner_w, list_h, font_sz, item_h,
+            pad_x, sep2_y, inner_w, sep_h,
+            pad_x, hint_y, inner_w, hint_h, hint_font,
+        )
+
+        self["title_lbl"] = StaticText("Podrobná nápověda - Remote Timer 499 (ver.%s)" % PLUGIN_VERSION)
+        self["hint_lbl"] = StaticText("NAHORU/DOLŮ = řádek   |   VLEVO/VPRAVO / P+/P- = stránka   |   OK / EXIT = zavřít")
+
+        flags = RT_HALIGN_LEFT | RT_VALIGN_CENTER
+        entries = []
+        for s_idx, (sec_title, bullets) in enumerate(DETAILED_HELP_SECTIONS):
+            if s_idx > 0:
+                entries.append(
+                    [
+                        "",
+                        MultiContentEntryText(
+                            pos=(8, 0),
+                            size=(inner_w - 24, item_h),
+                            font=0,
+                            flags=flags,
+                            text="",
+                        ),
+                    ]
+                )
+            entries.append(
+                [
+                    sec_title,
+                    MultiContentEntryText(
+                        pos=(8, 0),
+                        size=(inner_w - 24, item_h),
+                        font=0,
+                        flags=flags,
+                        text=sec_title,
+                        color=0x00FFCC33,
+                        color_sel=0x00FFCC33,
+                    ),
+                ]
+            )
+            for b_txt in bullets:
+                wrapped = _wrap_help_text(b_txt, max_chars)
+                for w_idx, w_line in enumerate(wrapped):
+                    disp = ("  * " + w_line) if w_idx == 0 else ("      " + w_line)
+                    entries.append(
+                        [
+                            disp,
+                            MultiContentEntryText(
+                                pos=(8, 0),
+                                size=(inner_w - 24, item_h),
+                                font=0,
+                                flags=flags,
+                                text=disp,
+                                color=0x00EEEEEE,
+                                color_sel=0x00FFFFFF,
+                            ),
+                        ]
+                    )
+
+        self["list"] = MenuList(
+            entries,
+            enableWrapAround=False,
+            content=eListboxPythonMultiContent,
+        )
+        self["list"].l.setFont(0, gFont("Regular", font_sz))
+        self["list"].l.setItemHeight(item_h)
+
+        self["actions"] = ActionMap(
+            ["OkCancelActions", "DirectionActions", "ColorActions", "ChannelSelectBaseActions"],
+            {
+                "ok": self.keyClose,
+                "cancel": self.keyClose,
+                "red": self.keyClose,
+                "up": self.keyUp,
+                "down": self.keyDown,
+                "left": self.keyPageUp,
+                "right": self.keyPageDown,
+                "prevBouquet": self.keyPageUp,
+                "nextBouquet": self.keyPageDown,
+            },
+            -2,
+        )
+
+    def keyUp(self):
+        try:
+            self["list"].up()
+        except Exception:
+            pass
+
+    def keyDown(self):
+        try:
+            self["list"].down()
+        except Exception:
+            pass
+
+    def keyPageUp(self):
+        try:
+            self["list"].pageUp()
+        except Exception:
+            pass
+
+    def keyPageDown(self):
+        try:
+            self["list"].pageDown()
+        except Exception:
+            pass
+
+    def keyClose(self):
+        self.close()
+
+
 class RemoteTimerSetupScreen(ConfigListScreen, Screen):
     def __init__(self, session):
         Screen.__init__(self, session)
@@ -3173,6 +3529,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         if not cfg.hdd_folder_picker.value and cfg.hdd_folder_tree.value:
             cfg.hdd_folder_tree.value = False
         self._spacer_item = ConfigNothing()
+        self._help_item = ConfigNothing()
         self._uninstall_item = ConfigNothing()
         self.list = [
             (
@@ -3366,6 +3723,20 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             )
         )
 
+        # 1 prazdny radek pod legendou a zeleny odkaz na Podrobnou napovedu
+        self.list.append(
+            (
+                getConfigListEntry(" ", self._spacer_item),
+                "",
+            )
+        )
+        self.list.append(
+            (
+                getConfigListEntry("\\c0055dd55" + "Podrobná nápověda", self._help_item),
+                "Stisknutím OK otevře podrobnou nápovědu ke všem obrazovkám a tlačítkům pluginu.",
+            )
+        )
+
         # 4 prazdne radky pod legendou a polozka Uninstall plugin
         for _ in range(4):
             self.list.append(
@@ -3466,6 +3837,9 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         except Exception:
             cur = None
         if cur and len(cur) >= 2:
+            if cur[1] is self._help_item:
+                self.session.open(DetailedHelpScreen)
+                return True
             if cur[1] is self._uninstall_item:
                 self._confirm_uninstall()
                 return True
@@ -3962,6 +4336,7 @@ class BoxSelectorScreen(Screen):
         self._play_dirty = False
         self._rec_status_step = 0
         self._rec_status_timer = None
+        self._zap_expire_timer = None
         self._width_cache = {}
         self._lr_locked = False
         self._last_rotate_ts = 0.0
@@ -4333,6 +4708,21 @@ class BoxSelectorScreen(Screen):
                 pass
             self._rec_status_timer = None
 
+    def _stop_zap_expire_timer(self):
+        if self._zap_expire_timer is not None:
+            try:
+                self._zap_expire_timer.stop()
+            except Exception:
+                pass
+            self._zap_expire_timer = None
+
+    def _on_zap_highlight_expired(self):
+        self._stop_zap_expire_timer()
+        if self._closing:
+            return
+        if callable(self._live_refresh_cb):
+            self._apply_live_refresh()
+
     def _toggle_rec_status(self):
         self._rec_status_step = (self._rec_status_step + 1) % 6
         self._update_status_bar()
@@ -4360,6 +4750,7 @@ class BoxSelectorScreen(Screen):
         self._stop_play_poll_timer()
         self._stop_health_watch_timer()
         self._stop_rec_status_timer()
+        self._stop_zap_expire_timer()
 
     def _stop_live_poll_timer(self):
         if self._live_poll_timer is not None:
@@ -4404,6 +4795,22 @@ class BoxSelectorScreen(Screen):
         else:
             self._stop_rec_status_timer()
             self._rec_status_step = 0
+
+        min_zap_rem = 0.0
+        for it in self.base_items:
+            spec = it[5] if len(it) >= 6 else None
+            if isinstance(spec, dict):
+                zr = float(spec.get("zap_expire_in", 0.0) or 0.0)
+                if zr > 0.0 and (min_zap_rem <= 0.0 or zr < min_zap_rem):
+                    min_zap_rem = zr
+        self._stop_zap_expire_timer()
+        if min_zap_rem > 0.0:
+            try:
+                self._zap_expire_timer = eTimer()
+                self._zap_expire_timer.callback.append(self._on_zap_highlight_expired)
+                self._zap_expire_timer.start(max(500, int(min_zap_rem * 1000) + 350), True)
+            except Exception:
+                self._zap_expire_timer = None
 
     def _start_live_timer_refresh(self):
         ctx = self._live_refresh_ctx
@@ -6369,6 +6776,7 @@ def _state_color(state_txt):
         "Selhalo": 0x00FFAA44,
         "Příprava": 0x00FFEE66,
         "Vypnuto": 0x00999999,
+        "Přepnuto": 0x0077DD77,
     }
     return colors.get(state_txt, None)
 
@@ -11381,6 +11789,7 @@ def _cache_items_from_remote_timers(box, remote_timers):
                 "box": box,
                 "tag": t.get("tag", tag),
                 "state": str(t.get("state", "0")),
+                "justplay": bool(t.get("justplay", False)),
                 "sref": _normalize_sref(raw_sref),
                 "raw_sref": raw_sref,
                 "sname": t.get("sname", ""),
@@ -11435,6 +11844,7 @@ def _fetch_remote_box_cache_items(box, timeout=2.5):
         begin_str = _xml_text(item, "e2timebegin", "0")
         end_str = _xml_text(item, "e2timeend", "0")
         tags_str = _xml_text(item, "e2tags", "")
+        justplay_str = _xml_text(item, "e2justplay", "0")
         trunc_state = _extract_trunc_state_from_tags(tags_str)
         try:
             b_ts = int(float(begin_str))
@@ -11445,6 +11855,7 @@ def _fetch_remote_box_cache_items(box, timeout=2.5):
                     "box": box,
                     "tag": tag,
                     "state": state_str,
+                    "justplay": (justplay_str == "1"),
                     "sref": sref,
                     "raw_sref": raw_sref,
                     "sname": sname,
@@ -11493,6 +11904,7 @@ def _sync_timer_cache_worker():
                 begin_str = _xml_text(item, "e2timebegin", "0")
                 end_str = _xml_text(item, "e2timeend", "0")
                 tags_str = _xml_text(item, "e2tags", "")
+                justplay_str = _xml_text(item, "e2justplay", "0")
                 trunc_state = _extract_trunc_state_from_tags(tags_str)
                 try:
                     b_ts = int(float(begin_str))
@@ -11503,6 +11915,7 @@ def _sync_timer_cache_worker():
                             "box": box,
                             "tag": tag,
                             "state": state_str,
+                            "justplay": (justplay_str == "1"),
                             "sref": sref,
                             "raw_sref": raw_sref,
                             "sname": sname,
@@ -11645,7 +12058,7 @@ def get_local_next_timer_info(session):
         rec_timer = getattr(session.nav, "RecordTimer", None)
         if rec_timer is not None:
             for t in list(getattr(rec_timer, "timer_list", [])):
-                if getattr(t, "disabled", False):
+                if getattr(t, "disabled", False) or getattr(t, "justplay", False):
                     continue
                 if str(getattr(t, "state", 0)) in ("2", "3"):
                     continue
@@ -11718,7 +12131,7 @@ def get_remote_next_timer_info(box):
             continue
         if t_box.get("ip") != box.get("ip") or t_box.get("port") != box.get("port"):
             continue
-        if t.get("state") in ("2", "3"):
+        if t.get("state") in ("2", "3") or t.get("justplay"):
             continue
         t_begin = int(t.get("begin", 0))
         if t_begin > now_ts:
@@ -12011,6 +12424,7 @@ def find_matching_timers_for_event(session, service, event):
                             "sref": t_sref,
                             "sname": _get_service_name_safe(getattr(t, "service_ref", None)),
                             "state": str(getattr(t, "state", 0)),
+                            "justplay": bool(getattr(t, "justplay", False)),
                             "begin": t_begin,
                             "end": t_end,
                             "name": str(getattr(t, "name", "Bez názvu") or "Bez názvu"),
@@ -12044,6 +12458,7 @@ def find_matching_timers_for_event(session, service, event):
                     "sref": t["raw_sref"],
                     "sname": t.get("sname", "") or _get_service_name_safe(t.get("raw_sref", "")),
                     "state": t.get("state", "0"),
+                    "justplay": bool(t.get("justplay", False)),
                     "begin": t["begin"],
                     "end": t["end"],
                     "name": t.get("name", "Bez názvu"),
@@ -12184,7 +12599,9 @@ def add_local_timer(
 
         conflicts = rec_timer.record(entry)
         if conflicts is None:
-            if is_truncated_instant and not justplay:
+            if justplay:
+                _mark_recent_zap_box(None)
+            elif is_truncated_instant:
                 mark_truncated_instant_rec(None, end, is_infinite=was_infinite)
             try:
                 auto_cleanup_old_local_timers(session)
@@ -12377,7 +12794,9 @@ def send_timer_http(
             statetext = _xml_text(root, "e2statetext", "Bez odpovědi")
 
             if state_ok:
-                if is_truncated_instant and not justplay:
+                if justplay:
+                    _mark_recent_zap_box(box)
+                elif is_truncated_instant:
                     mark_truncated_instant_rec(box, end, is_infinite=was_infinite)
                 cur_ts = int(time.time())
                 is_inst_rec = (not justplay) and (int(begin) <= (cur_ts + 15)) and (cur_ts < int(end))
@@ -12390,6 +12809,7 @@ def send_timer_http(
                             "box": box,
                             "tag": box.get("tag", box["name"][:2].upper()),
                             "state": init_state,
+                            "justplay": bool(justplay),
                             "sref": _normalize_sref(timer_data["sref"]),
                             "raw_sref": timer_data["sref"],
                             "sname": timer_data.get("sname", ""),
@@ -15044,7 +15464,11 @@ def open_remote_stream_box_selector(session):
             else:
                 rem_next, rem_next_sname, rem_next_name = get_remote_next_timer_info(b)
                 rem_right = _format_plan_in_minutes(rem_next) if rem_next else ""
-                rem_color = 0x00FFDD33 if rem_right else None
+                rem_zap_rem = _get_recent_zap_remaining_sec(b)
+                if rem_zap_rem > 0.0:
+                    rem_color = 0x0055FF55
+                else:
+                    rem_color = 0x00FFDD33 if rem_right else None
                 if rem_right:
                     rem_status = {
                         "mode": "WAIT",
@@ -15053,6 +15477,8 @@ def open_remote_stream_box_selector(session):
                     }
                 else:
                     rem_status = {"mode": "PLAY_REMOTE", "box": b}
+                if rem_zap_rem > 0.0:
+                    rem_status["zap_expire_in"] = rem_zap_rem
             items.append(
                 (
                     "%s [%s] (%s)" % (b["name"], b["tag"], b["ip"]),
@@ -15210,12 +15636,18 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
         else:
             local_next, local_next_sname, local_next_name = get_local_next_timer_info(session)
             local_right = _format_plan_in_minutes(local_next) if local_next else ""
-            local_color = 0x00FFDD33 if local_right else None
+            local_zap_rem = _get_recent_zap_remaining_sec(None, session=session)
+            if local_zap_rem > 0.0:
+                local_color = 0x0055FF55
+            else:
+                local_color = 0x00FFDD33 if local_right else None
             if local_right:
                 local_status = {"mode": "WAIT", "sname": local_next_sname, "ename": local_next_name}
             else:
                 p_kind, p_sname, p_ename = get_local_current_play(session)
                 local_status = {"mode": "PLAY_LOCAL", "kind": p_kind, "sname": p_sname, "ename": p_ename}
+            if local_zap_rem > 0.0:
+                local_status["zap_expire_in"] = local_zap_rem
         items.append(
             (
                 "(%s) Tento box" % get_local_tag(),
@@ -15250,11 +15682,17 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
             else:
                 rem_next, rem_next_sname, rem_next_name = get_remote_next_timer_info(b)
                 rem_right = _format_plan_in_minutes(rem_next) if rem_next else ""
-                rem_color = 0x00FFDD33 if rem_right else None
+                rem_zap_rem = _get_recent_zap_remaining_sec(b)
+                if rem_zap_rem > 0.0:
+                    rem_color = 0x0055FF55
+                else:
+                    rem_color = 0x00FFDD33 if rem_right else None
                 if rem_right:
                     rem_status = {"mode": "WAIT", "sname": rem_next_sname, "ename": rem_next_name}
                 else:
                     rem_status = {"mode": "PLAY_REMOTE", "box": b}
+                if rem_zap_rem > 0.0:
+                    rem_status["zap_expire_in"] = rem_zap_rem
             items.append(
                 (
                     "%s [%s] (%s)" % (b["name"], b["tag"], b["ip"]),
@@ -15348,13 +15786,13 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
 
 # --- Souhrnny prehled, zastaveni, zmena konce a mazani casovacu i nahravek ---
 
-def _format_timer_state(state_str, disabled_str, end_ts, now_ts):
+def _format_timer_state(state_str, disabled_str, end_ts, now_ts, justplay=False):
     if disabled_str == "1":
         return "Vypnuto"
     if state_str == "3":
         return "Hotovo"
     if state_str == "2":
-        return "Nahrává"
+        return "Přepnuto" if justplay else "Nahrává"
     if end_ts > 0 and end_ts < now_ts:
         return "Selhalo"
     if state_str == "1":
@@ -15446,7 +15884,7 @@ def fetch_local_timers(session):
                 dirname = local_roots[0] if local_roots else ""
 
             time_txt = _format_time_range(begin_ts, end_ts)
-            state_txt = _format_timer_state(state_str, disabled_str, end_ts, now_ts)
+            state_txt = _format_timer_state(state_str, disabled_str, end_ts, now_ts, justplay=justplay_flag)
 
             timers.append(
                 {
@@ -15529,7 +15967,7 @@ def fetch_remote_timers(box, timeout=4):
             eit_val = 0
 
         time_txt = _format_time_range(begin_ts, end_ts)
-        state_txt = _format_timer_state(state_str, disabled_str, end_ts, now_ts)
+        state_txt = _format_timer_state(state_str, disabled_str, end_ts, now_ts, justplay=(justplay_str == "1"))
 
         timers.append(
             {
