@@ -7,9 +7,10 @@
 ## Hlavní funkce
 
 ### Živé streamování ze vzdálených přijímačů
-* **Spuštění jedním tlačítkem:** Stiskněte **červené tlačítko** přímo z běžné obrazovky živého vysílání pro otevření výběru vzdálených boxů (`Výběr vzdálených boxů pro stream:`), nebo stiskněte **`PLAY`** ve standardním výběru přijímačů.
-* **Seznam stanic a EPG vzdáleného boxu:** Po výběru vzdáleného přijímače se načte jeho aktuálně používaný přehled stanic včetně živého EPG. Během sledování streamu otevře libovolná **šipka** znovu seznam stanic pro rychlé přepínání.
-* **Přehrávání probíhajících záznamů a ochrana tuneru:** Pokud cílový box právě nahrává, plugin automaticky streamuje nahrávaný kanál a hlídá nadcházející časovače, aby vás včas upozornil, než bude tuner potřeba pro plánovaný záznam.
+* **Spuštění jedním tlačítkem:** Stiskněte **červené tlačítko** přímo z běžné obrazovky živého vysílání pro otevření výběru vzdálených boxů (`Výběr vzdálených boxů pro stream:`), nebo stiskněte **`PLAY`** ve standardním výběru přijímačů po stisku REC, jako byste chtěli nahrávat.
+* **Seznam stanic a EPG vzdáleného boxu:** Po výběru vzdáleného přijímače se načte jeho aktuálně používaný přehled stanic včetně živého EPG.
+*  Během sledování streamu otevře libovolná **šipka** znovu seznam stanic pro rychlé přepínání. Pokud probíhá na vybraném boxu záznam, seznam se neobjeví.
+* **Přehrávání probíhajících záznamů a ochrana tuneru:** Pokud cílový box právě nahrává, plugin automaticky streamuje nahrávaný kanál a hlídá nadcházející časovače, aby vás včas upozornil, než bude tuner potřeba pro plánovaný záznam. Blížící se plánované nahrávání je žlutě odpočítáváno i po stisku REC ve výběru boxů v minutách. Indikace se objeví poprvé 100 minut před záznamem.
 * **Plynulé přehrávání s vyrovnávací pamětí:** HTTP streamy jsou vedeny přes GStreamer (`4097`) s vestavěným **1MB kruhovým bufferem**, který vyrovná krátké výpadky sítě, aniž by zpomaloval přepínání kanálů.
 
 ### Nahrávání a správa časovačů mezi více boxy
@@ -17,6 +18,7 @@
 * **Kontrola kolizí v celém rozsahu:** Automaticky kontroluje celé časové okno záznamu na kolize tunerů a upozorní, pokud bude okamžité nebo nekonečné nahrávání zkráceno následujícím časovačem.
 * **Jednotný přehled „Všechny časovače“:** Správa běžících, čekajících, chybných i dokončených časovačů ze všech přijímačů na jedné obrazovce – okamžité zastavení záznamů, úprava času ukončení, mazání položek, řazení dokončených časovačů na konec i automatické čištění starých záznamů.
 * **Přesun časovačů mezi boxy (`STOP`):** Převedení naplánovaného nebo probíhajícího záznamu z jednoho přijímače na jiný jediným stiskem `STOP`, včetně kontroly kolizí a okamžité synchronizace mezipaměti po LAN.
+* Pokud chcete měnit zdroj záznamu při probíhajícím nahrávání, vyberte ve "Všechny časovače" záznam, který chcete přenést na jiný box. Stiskněte STOP na ovladači a vyjede seznam boxů - ten, který je označen jako (aktuální), ten právě nahrává. Vyberte jiný box a stiskněte OK. Okamžitě začne nahrávání z druhého boxu a po ověření, že záznam opravdu probíhá, bude zastaven záznam prvního boxu. Ve "Všechny časovače" se první část záznamu objeví mezi záznamy s označním HOTOVO. Druhá část se tam objeví po ukončení záznamu. Čas konce bude stejný, jako byl zadán v prvním boxu a lze jej kdykoli posunout modrým tlačítkem. 
 
 ### Integrace do EPG, úložiště a údržba
 * **Barevné značky v EPG:** Zobrazuje krátké, uživatelsky nastavitelné značky přijímačů (např. `[L]`, `[V]`, `[M]`) přímo před názvem pořadu v EPG pro okamžitý přehled.
