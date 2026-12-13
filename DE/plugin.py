@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.85 de
+# Remote Timer Select - ver.4.86 de
 import base64
 import calendar
 import ctypes
@@ -20,7 +20,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import math
 import xml.etree.ElementTree as ET
+import zlib
 
 import NavigationInstance
 from enigma import (
@@ -42,6 +44,20 @@ from Components.ConfigList import ConfigListScreen
 from Components.Label import Label
 from Components.MenuList import MenuList
 from Components.MultiContent import MultiContentEntryText
+try:
+    from Components.MultiContent import MultiContentEntryPixmapAlphaBlend as _MCEntryPixmap
+except Exception:
+    try:
+        from Components.MultiContent import MultiContentEntryPixmapAlphaTest as _MCEntryPixmap
+    except Exception:
+        _MCEntryPixmap = None
+try:
+    from Tools.LoadPixmap import LoadPixmap as _LoadPixmap
+except Exception:
+    try:
+        from enigma import loadPNG as _LoadPixmap
+    except Exception:
+        _LoadPixmap = None
 from Components.Sources.StaticText import StaticText
 from Components.config import (
     ConfigIP,
@@ -63,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.85"
+PLUGIN_VERSION = "4.86"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -1306,6 +1322,7 @@ def _store_rec_stats_for_timer(timer_item, dur_sec, size_bytes, resolved_ts_path
 def _remove_rec_stats_for_timers(timer_items):
     if not timer_items:
         return
+    _remove_rec_resume_for_timers(timer_items)
     keys_to_drop = []
     for t in timer_items:
         if isinstance(t, dict):
@@ -1320,6 +1337,292 @@ def _remove_rec_stats_for_timers(timer_items):
                 changed = True
         if changed:
             _save_rec_stats_cache_locked()
+
+
+REC_RESUME_CACHE_FILE = "/etc/enigma2/remotetimer499_resume.json"
+REC_RESUME_MAX_KEYS = 400
+REC_RESUME_MAX_AGE_SEC = 60 * 86400
+_REC_RESUME_LOCK = threading.Lock()
+REC_RESUME_CACHE = {}
+
+_PROG_CIRCLE_DIR = "/tmp/rt499_prog_circles"
+_PROG_CIRCLE_STEPS = 20
+_PROG_CIRCLE_PIXMAPS = {}
+_PROG_CIRCLE_LOCK = threading.Lock()
+
+
+def _format_resume_hms(secs):
+    s = max(0, int(secs or 0))
+    h = s // 3600
+    m = (s % 3600) // 60
+    sec = s % 60
+    if h > 0:
+        return "%d:%02d:%02d" % (h, m, sec)
+    return "%02d:%02d" % (m, sec)
+
+
+def _prune_rec_resume_locked(now_ts=None):
+    if now_ts is None:
+        now_ts = int(time.time())
+    cutoff = now_ts - REC_RESUME_MAX_AGE_SEC
+    changed = False
+    for k in list(REC_RESUME_CACHE.keys()):
+        v = REC_RESUME_CACHE.get(k)
+        if not isinstance(v, dict):
+            del REC_RESUME_CACHE[k]
+            changed = True
+            continue
+        ts_val = int(v.get("ts") or 0)
+        if ts_val > 0 and ts_val < cutoff:
+            del REC_RESUME_CACHE[k]
+            changed = True
+    if len(REC_RESUME_CACHE) > REC_RESUME_MAX_KEYS:
+        ordered = sorted(
+            REC_RESUME_CACHE.items(),
+            key=lambda kv: int((kv[1] or {}).get("ts") or 0),
+        )
+        drop_n = len(REC_RESUME_CACHE) - REC_RESUME_MAX_KEYS
+        for k, _v in ordered[:drop_n]:
+            REC_RESUME_CACHE.pop(k, None)
+            changed = True
+    return changed
+
+
+def _save_rec_resume_cache_locked():
+    try:
+        payload = {"resume": dict(REC_RESUME_CACHE)}
+        tmp_path = REC_RESUME_CACHE_FILE + ".tmp"
+        with open(tmp_path, "w") as f:
+            json.dump(payload, f)
+        os.replace(tmp_path, REC_RESUME_CACHE_FILE)
+    except Exception:
+        pass
+
+
+def _load_rec_resume_cache():
+    if not os.path.exists(REC_RESUME_CACHE_FILE):
+        return
+    try:
+        with open(REC_RESUME_CACHE_FILE, "r") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            return
+        raw_map = raw.get("resume", raw)
+        if not isinstance(raw_map, dict):
+            return
+        now_ts = int(time.time())
+        clean = {}
+        for k, v in raw_map.items():
+            ks = str(k or "").strip()
+            if not ks or not isinstance(v, dict):
+                continue
+            try:
+                pos_v = max(0, int(v.get("pos") or 0))
+                dur_v = max(0, int(v.get("dur") or 0))
+                done_v = bool(v.get("done", False))
+                ts_v = int(v.get("ts") or now_ts)
+            except Exception:
+                continue
+            if done_v or pos_v >= 5:
+                clean[ks] = {"pos": pos_v, "dur": dur_v, "done": done_v, "ts": ts_v}
+        with _REC_RESUME_LOCK:
+            REC_RESUME_CACHE.clear()
+            REC_RESUME_CACHE.update(clean)
+            if _prune_rec_resume_locked(now_ts):
+                _save_rec_resume_cache_locked()
+    except Exception:
+        pass
+
+
+def _store_rec_resume_for_timer(timer_item, pos_sec, dur_sec, finished=False, resolved_ts_path=""):
+    try:
+        pos_v = max(0, int(pos_sec or 0))
+        dur_v = max(0, int(dur_sec or 0))
+    except Exception:
+        return False
+    done_v = bool(finished)
+    if not done_v and dur_v > 30:
+        if pos_v >= (dur_v - 15) or (float(pos_v) / float(dur_v)) >= 0.97:
+            done_v = True
+    if done_v:
+        if dur_v > 0:
+            pos_v = dur_v
+    elif pos_v < 5:
+        return False
+
+    keys = _rec_stats_keys_for_timer(timer_item, resolved_ts_path=resolved_ts_path)
+    if not keys:
+        return False
+
+    now_ts = int(time.time())
+    entry = {"pos": pos_v, "dur": dur_v, "done": done_v, "ts": now_ts}
+    with _REC_RESUME_LOCK:
+        for k in keys:
+            REC_RESUME_CACHE[k] = dict(entry)
+        _prune_rec_resume_locked(now_ts)
+        _save_rec_resume_cache_locked()
+    return True
+
+
+def _remove_rec_resume_for_timers(timer_items):
+    if not timer_items:
+        return
+    keys_to_drop = []
+    for t in timer_items:
+        if isinstance(t, dict):
+            keys_to_drop.extend(_rec_stats_keys_for_timer(t))
+    if not keys_to_drop:
+        return
+    changed = False
+    with _REC_RESUME_LOCK:
+        for k in keys_to_drop:
+            if k in REC_RESUME_CACHE:
+                del REC_RESUME_CACHE[k]
+                changed = True
+        if changed:
+            _save_rec_resume_cache_locked()
+
+
+def _get_rec_resume_info(timer_item, resolved_ts_path=""):
+    # Vrati (pos_sec, dur_sec, is_done, ratio) pro dany hotovy zaznam
+    keys = _rec_stats_keys_for_timer(timer_item, resolved_ts_path=resolved_ts_path)
+    if not keys:
+        return 0, 0, False, 0.0
+    found = None
+    with _REC_RESUME_LOCK:
+        for k in keys:
+            v = REC_RESUME_CACHE.get(k)
+            if isinstance(v, dict):
+                if found is None or int(v.get("ts") or 0) > int(found.get("ts") or 0):
+                    found = v
+    if found is None:
+        return 0, 0, False, 0.0
+
+    pos_v = max(0, int(found.get("pos") or 0))
+    dur_v = max(0, int(found.get("dur") or 0))
+    done_v = bool(found.get("done", False))
+
+    if dur_v <= 0 and isinstance(timer_item, dict):
+        try:
+            with _REC_STATS_LOCK:
+                for k in keys:
+                    sv = REC_STATS_CACHE.get(k)
+                    if isinstance(sv, dict) and int(sv.get("dur") or 0) > 0:
+                        dur_v = int(sv.get("dur") or 0)
+                        break
+        except Exception:
+            pass
+        if dur_v <= 0:
+            try:
+                b_ts = int(timer_item.get("begin") or 0)
+                e_ts = int(timer_item.get("end") or 0)
+                if b_ts > 0 and e_ts > b_ts:
+                    dur_v = e_ts - b_ts
+            except Exception:
+                pass
+
+    if done_v:
+        return pos_v, dur_v, True, 1.0
+    if pos_v < 5:
+        return 0, dur_v, False, 0.0
+    if dur_v > 0:
+        ratio = max(0.0, min(1.0, float(pos_v) / float(dur_v)))
+        if ratio < 0.05:
+            ratio = 0.05
+        return pos_v, dur_v, False, ratio
+    return pos_v, 0, False, 0.15
+
+
+def _make_png_rgba(width, height, rgba_bytes):
+    def _chunk(ctype, data):
+        c = ctype + data
+        return struct.pack("!I", len(data)) + c + struct.pack("!I", zlib.crc32(c) & 0xFFFFFFFF)
+
+    raw_rows = bytearray()
+    stride = width * 4
+    for y in range(height):
+        raw_rows.append(0)
+        raw_rows.extend(rgba_bytes[y * stride : (y + 1) * stride])
+
+    ihdr = struct.pack("!IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", zlib.compress(bytes(raw_rows), 9))
+        + _chunk(b"IEND", b"")
+    )
+
+
+def _render_progress_circle_png(size, step, steps=_PROG_CIRCLE_STEPS, rgb=(0x88, 0xCC, 0xFF)):
+    # Vygeneruje vyhlazeny modry kruh (prazdny pri step=0, pomerove vyplneny po smeru rucicek od 12h)
+    cx = (size - 1) / 2.0
+    cy = (size - 1) / 2.0
+    r_out = (size / 2.0) - 1.2
+    stroke = 2.8 if size >= 30 else 2.2
+    r_in = max(1.0, r_out - stroke)
+    fill_deg = (float(step) / float(steps)) * 360.0
+    r_c, g_c, b_c = rgb
+    buf = bytearray(size * size * 4)
+    offsets = (-0.25, 0.25)
+    pos = 0
+    for y in range(size):
+        for x in range(size):
+            hits = 0
+            for oy in offsets:
+                dy = (y + oy) - cy
+                for ox in offsets:
+                    dx = (x + ox) - cx
+                    dist = math.hypot(dx, dy)
+                    if dist <= r_out:
+                        if dist >= r_in or step >= steps:
+                            hits += 1
+                        elif step > 0:
+                            ang = (math.degrees(math.atan2(dx, -dy)) + 360.0) % 360.0
+                            if ang <= fill_deg:
+                                hits += 1
+            if hits > 0:
+                buf[pos] = r_c
+                buf[pos + 1] = g_c
+                buf[pos + 2] = b_c
+                buf[pos + 3] = (hits * 255) // 4
+            pos += 4
+    return _make_png_rgba(size, size, buf)
+
+
+def _get_progress_circle_pixmap(size, ratio):
+    if _MCEntryPixmap is None or _LoadPixmap is None:
+        return None
+    try:
+        r = max(0.0, min(1.0, float(ratio or 0.0)))
+    except Exception:
+        r = 0.0
+    if r <= 0.0:
+        step = 0
+    elif r >= 0.97:
+        step = _PROG_CIRCLE_STEPS
+    else:
+        step = max(1, min(_PROG_CIRCLE_STEPS - 1, int(round(r * _PROG_CIRCLE_STEPS))))
+
+    key = (int(size), int(step))
+    with _PROG_CIRCLE_LOCK:
+        cached = _PROG_CIRCLE_PIXMAPS.get(key)
+        if cached is not None:
+            return cached
+        try:
+            os.makedirs(_PROG_CIRCLE_DIR, exist_ok=True)
+            fpath = os.path.join(_PROG_CIRCLE_DIR, "c_%d_%02d.png" % (int(size), int(step)))
+            if not os.path.isfile(fpath):
+                png_data = _render_progress_circle_png(int(size), int(step))
+                tmp_p = fpath + ".tmp"
+                with open(tmp_p, "wb") as f:
+                    f.write(png_data)
+                os.replace(tmp_p, fpath)
+            pm = _LoadPixmap(fpath)
+            if pm is not None:
+                _PROG_CIRCLE_PIXMAPS[key] = pm
+            return pm
+        except Exception:
+            return None
 
 
 def _get_cached_rec_stats_text(timer_item):
@@ -3018,6 +3321,7 @@ def stop_hdd_dir_services():
 
 _load_hdd_dirs_cache()
 _load_rec_stats_cache()
+_load_rec_resume_cache()
 
 def _ip_list_to_str(ip_val):
     try:
@@ -3555,7 +3859,7 @@ DETAILED_HELP_SECTIONS = [
             "AB / AUF - Sprung zurück / vor um 1 Minute.",
             "1/3, 4/6, 7/9 - Sprünge gemäß Enigma2-Einstellung (Standard ±15 s, ±1 Min, ±5 Min; mehrfaches Drücken summiert).",
             "GELB / AUDIO - Auswahl der Tonspur der laufenden Aufnahme (wird automatisch gemäß der bevorzugten Sprache der Box gewählt).",
-            "EXIT / STOP - zurück zu Alle Timer (am Aufnahmeende schließt der Player automatisch)."
+            "EXIT / STOP - speichert die aktuelle Wiedergabeposition und kehrt zu Alle Timer zurück (beim nächsten Start wird Fortsetzen Ja/Nein angeboten; am Aufnahmeende schließt der Player automatisch)."
         ]
     ],
     [
@@ -3575,7 +3879,7 @@ DETAILED_HELP_SECTIONS = [
             "Rot [Aufnahme] - aktive Aufnahme (bei Endlosaufnahme wechseln Endzeit / Enddatum / ∞ sowie [Aufnahme] <-> [∞]).",
             "Grün [Wartet] - geplanter zukünftiger Timer (bei Endlos-Timer grünes Blinken mit [∞]).",
             "Grün [Umgesch.] / grüne Box-Zeile - reines Umschalten (ohne Aufnahme); in der Box-Auswahl leuchtet die Box 1 Minute grün und danach wieder weiß, bei REC-Start sofort rot.",
-            "Blau [Fertig] - abgeschlossene Aufnahme (abspielbar oder verschiebbar).",
+            "Blau [Fertig] + blauer Kreis - abgeschlossene Aufnahme (leerer Kreis = nicht angesehen, anteilig gefüllt = teilweise angesehen, voller Kreis = bis zum Ende angesehen).",
             "Orange [Fehlgeschlagen] - Aufnahme fehlgeschlagen oder abgelaufen.",
             "Gelb Double (in roten oder grünen Klammern) - dieselbe Sendung ist auf 2 oder mehr Boxen gleichzeitig geplant oder wird aufgenommen.",
             "Gelb Unvollst. - Sofort- oder Endlosaufnahme wurde vor einer Timer-Kollision gekürzt."
@@ -5753,6 +6057,160 @@ class BoxSelectorScreen(Screen):
         self.close(None)
 
 
+class ResumePlaybackPromptScreen(Screen):
+    # Prekryvny dotaz na pokracovani prehravani: Ano na 1. radku (vychozi), Ne pod nim na 2. radku
+    def __init__(self, session, time_info_txt="", title_sub=""):
+        Screen.__init__(self, session)
+        self.setTitle("")
+
+        desktop_w = 1920
+        desktop_h = 1080
+        try:
+            sz = getDesktop(0).size()
+            desktop_w = sz.width()
+            desktop_h = sz.height()
+        except Exception:
+            pass
+
+        is_fhd = desktop_w >= 1920
+        if is_fhd:
+            box_w = 960
+            pad_x, pad_y = 36, 26
+            title_h, title_font = 48, 34
+            sub_h, sub_font = 40, 27
+            sep_h = 2
+            item_h, item_font = 58, 34
+            hint_gap, hint_h, hint_font = 16, 34, 24
+        else:
+            box_w = 680
+            pad_x, pad_y = 24, 18
+            title_h, title_font = 36, 24
+            sub_h, sub_font = 30, 19
+            sep_h = 1
+            item_h, item_font = 42, 24
+            hint_gap, hint_h, hint_font = 12, 26, 17
+
+        inner_w = box_w - (2 * pad_x)
+        title_y = pad_y
+        sub_y = title_y + title_h + 4
+        sep_y = sub_y + sub_h + 12
+        list_y = sep_y + sep_h + 14
+        list_h = 2 * item_h
+        hint_y = list_y + list_h + hint_gap
+        box_h = hint_y + hint_h + pad_y
+
+        pos_x = max(20, (desktop_w - box_w) // 2)
+        pos_y = max(20, (desktop_h - box_h) // 2)
+
+        self.skin = (
+            '<screen name="ResumePlaybackPromptScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#00ffcc33">'
+            '<eLabel position="2,2" size="%d,%d" backgroundColor="#12080808" zPosition="0" />'
+            '<widget source="title_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" backgroundColor="#12080808" transparent="1" halign="center" valign="center" noWrap="1" zPosition="2" />'
+            '<widget source="sub_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00cccccc" backgroundColor="#12080808" transparent="1" halign="center" valign="center" noWrap="1" zPosition="2" />'
+            '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#00444444" zPosition="2" />'
+            '<widget name="list" position="%d,%d" size="%d,%d" font="Regular;%d" itemHeight="%d" backgroundColor="#12080808" transparent="1" scrollbarMode="showNever" enableWrapAround="1" zPosition="2" />'
+            '<widget source="hint_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#12080808" transparent="1" halign="center" valign="center" noWrap="1" zPosition="2" />'
+            "</screen>"
+        ) % (
+            pos_x, pos_y, box_w, box_h,
+            box_w - 4, box_h - 4,
+            pad_x, title_y, inner_w, title_h, title_font,
+            pad_x, sub_y, inner_w, sub_h, sub_font,
+            pad_x, sep_y, inner_w, sep_h,
+            pad_x, list_y, inner_w, list_h, item_font, item_h,
+            pad_x, hint_y, inner_w, hint_h, hint_font,
+        )
+
+        self["title_lbl"] = StaticText("Wiedergabe dort fortsetzen, wo Sie aufgehört haben?")
+        sub_parts = []
+        if title_sub:
+            sub_parts.append(str(title_sub))
+        if time_info_txt:
+            sub_parts.append("(%s)" % str(time_info_txt))
+        self["sub_lbl"] = StaticText("  ".join(sub_parts))
+        self["hint_lbl"] = StaticText("OK = bestätigen   |   EXIT = zurück")
+
+        flags = RT_HALIGN_CENTER | RT_VALIGN_CENTER
+        mc_entries = [
+            [
+                True,
+                MultiContentEntryText(
+                    pos=(10, 0),
+                    size=(inner_w - 20, item_h),
+                    font=0,
+                    flags=flags,
+                    text="Ja",
+                    color=0x0055FF55,
+                    color_sel=0x0055FF55,
+                ),
+            ],
+            [
+                False,
+                MultiContentEntryText(
+                    pos=(10, 0),
+                    size=(inner_w - 20, item_h),
+                    font=0,
+                    flags=flags,
+                    text="Nein",
+                    color=0x00FFFFFF,
+                    color_sel=0x00FFFFFF,
+                ),
+            ],
+        ]
+        self["list"] = MenuList(
+            mc_entries,
+            enableWrapAround=True,
+            content=eListboxPythonMultiContent,
+        )
+        self["list"].l.setFont(0, gFont("Regular", item_font))
+        self["list"].l.setItemHeight(item_h)
+
+        self["actions"] = ActionMap(
+            ["OkCancelActions", "DirectionActions", "ColorActions"],
+            {
+                "ok": self.keyOk,
+                "green": self.keyYes,
+                "cancel": self.keyCancel,
+                "red": self.keyCancel,
+                "up": self.keyUp,
+                "down": self.keyDown,
+            },
+            -2,
+        )
+        self.onLayoutFinish.append(self._select_default_yes)
+
+    def _select_default_yes(self):
+        try:
+            self["list"].moveToIndex(0)
+        except Exception:
+            pass
+
+    def keyUp(self):
+        try:
+            self["list"].up()
+        except Exception:
+            pass
+
+    def keyDown(self):
+        try:
+            self["list"].down()
+        except Exception:
+            pass
+
+    def keyYes(self):
+        self.close(True)
+
+    def keyOk(self):
+        cur = self["list"].getCurrent()
+        if cur is not None:
+            self.close(bool(cur[0]))
+        else:
+            self.close(True)
+
+    def keyCancel(self):
+        self.close(None)
+
+
 class AudioTrackSelectScreen(Screen):
     # Prekryvne okno pro rucni vyber zvukove stopy (zlute tlacitko / AUDIO v prehravaci)
     def __init__(self, session, tracks, current_idx=-1):
@@ -5924,6 +6382,9 @@ class RemoteStreamPlayerScreen(Screen):
         bouquet_items=None,
         bouquet_title="",
         is_remote_rec=False,
+        resume_sec=0,
+        resume_timer_item=None,
+        resume_ts_path="",
     ):
         Screen.__init__(self, session)
         self.setTitle("")
@@ -5941,6 +6402,15 @@ class RemoteStreamPlayerScreen(Screen):
         self._eof_overrun_ticks = 0
         self._eof_stall_ticks = 0
         self._last_play_pos_s = -1
+        self._last_valid_pos_s = -1
+        self._last_play_len_s = -1
+        self._resume_target_sec = max(0, int(resume_sec or 0))
+        self._resume_applied = (self._resume_target_sec <= 0)
+        self._resume_timer_item = resume_timer_item if isinstance(resume_timer_item, dict) else None
+        self._resume_ts_path = str(resume_ts_path or "")
+        self._resume_saved = False
+        self._resume_seek_timer = None
+        self._resume_seek_ticks = 0
         self._event_tracker = None
         self._bar_visible = True
         self._paused = False
@@ -6329,6 +6799,7 @@ class RemoteStreamPlayerScreen(Screen):
         ):
             return
         self._eof_handled = True
+        self._save_recording_resume_progress(finished=True)
         self._stop_pos_timer()
         self._restore_old_service()
         self.close()
@@ -6349,6 +6820,11 @@ class RemoteStreamPlayerScreen(Screen):
         except Exception:
             pos_s = -1
             len_s = -1
+
+        if pos_s >= 0:
+            self._last_valid_pos_s = pos_s
+        if len_s > 0:
+            self._last_play_len_s = len_s
 
         # Pojistka proti dohrani zaznamu bez udalosti evEOF (napr. HTTP stream nebo .ts bez .ap)
         if (
@@ -6773,6 +7249,8 @@ class RemoteStreamPlayerScreen(Screen):
             except Exception:
                 pass
             self._start_auto_audio_sync(gen)
+            if self.is_recording and not self._resume_applied and self._resume_target_sec > 0:
+                self._start_resume_seek(gen)
             if (
                 allow_retry
                 and not self.is_recording
@@ -6881,9 +7359,111 @@ class RemoteStreamPlayerScreen(Screen):
             self._restore_old_service()
             self.close("REC_GUARD")
 
+    def _stop_resume_seek_timer(self):
+        if self._resume_seek_timer is not None:
+            try:
+                self._resume_seek_timer.stop()
+            except Exception:
+                pass
+            self._resume_seek_timer = None
+
+    def _start_resume_seek(self, gen):
+        self._resume_seek_ticks = 0
+        self._stop_resume_seek_timer()
+        try:
+            self._resume_seek_timer = eTimer()
+            self._resume_seek_timer.callback.append(lambda g=gen: self._try_apply_resume_seek(g))
+            self._resume_seek_timer.start(300, False)
+        except Exception:
+            self._resume_seek_timer = None
+
+    def _try_apply_resume_seek(self, gen):
+        if self._restored or self._resume_applied or gen != self._stream_gen:
+            self._stop_resume_seek_timer()
+            return
+        self._resume_seek_ticks += 1
+        try:
+            cur_srv = self.session.nav.getCurrentService()
+            seek = cur_srv.seek() if cur_srv is not None else None
+            if seek is None:
+                if self._resume_seek_ticks >= 20:
+                    self._stop_resume_seek_timer()
+                return
+            pos_r = seek.getPlayPosition()
+            len_r = seek.getLength()
+            has_pos = bool(pos_r and pos_r[0] == 0 and pos_r[1] >= 0)
+            has_len = bool(len_r and len_r[0] == 0 and len_r[1] > 0)
+            if not has_pos and not has_len and self._resume_seek_ticks < 6:
+                return
+            target_pts = int(self._resume_target_sec) * 90000
+            if has_len and len_r[1] > 90000 * 5 and target_pts >= (len_r[1] - 90000 * 3):
+                target_pts = max(0, int(len_r[1]) - 90000 * 5)
+            seek.seekTo(target_pts)
+            self._resume_applied = True
+            self._last_valid_pos_s = int(target_pts // 90000)
+            if has_len:
+                self._last_play_len_s = int(len_r[1] // 90000)
+            self._stop_resume_seek_timer()
+            self._schedule_post_seek_refresh()
+            self._show_bar()
+        except Exception:
+            if self._resume_seek_ticks >= 20:
+                self._stop_resume_seek_timer()
+
+    def _save_recording_resume_progress(self, finished=False):
+        if (
+            not self.is_recording
+            or not self._playback_started
+            or self._resume_saved
+            or self._resume_timer_item is None
+        ):
+            return
+        pos_s = -1
+        len_s = -1
+        try:
+            cur_srv = self.session.nav.getCurrentService()
+            seek = cur_srv.seek() if cur_srv is not None else None
+            if seek is not None:
+                pos_r = seek.getPlayPosition()
+                len_r = seek.getLength()
+                if pos_r and pos_r[0] == 0 and pos_r[1] >= 0:
+                    pos_s = int(pos_r[1] // 90000)
+                if len_r and len_r[0] == 0 and len_r[1] > 0:
+                    len_s = int(len_r[1] // 90000)
+        except Exception:
+            pass
+        if pos_s < 0:
+            pos_s = self._last_valid_pos_s
+        if len_s <= 0:
+            len_s = self._last_play_len_s
+        if len_s <= 0:
+            try:
+                b_ts = int(self._resume_timer_item.get("begin") or 0)
+                e_ts = int(self._resume_timer_item.get("end") or 0)
+                if b_ts > 0 and e_ts > b_ts:
+                    len_s = e_ts - b_ts
+            except Exception:
+                pass
+        # Pokud uzivatel ukoncil prehravac jeste pred dokoncenim skoku na ulozenou pozici, neprepiseme ji
+        if not finished and not self._resume_applied and self._resume_target_sec > 0 and pos_s < 5:
+            self._resume_saved = True
+            return
+        self._resume_saved = True
+        try:
+            _store_rec_resume_for_timer(
+                self._resume_timer_item,
+                max(0, pos_s),
+                max(0, len_s),
+                finished=bool(finished),
+                resolved_ts_path=self._resume_ts_path,
+            )
+        except Exception:
+            pass
+
     def _restore_old_service(self):
         if self._restored:
             return
+        self._save_recording_resume_progress(finished=False)
         self._restored = True
         self._stream_gen += 1
         self._pending_seek_sec = 0
@@ -6892,6 +7472,7 @@ class RemoteStreamPlayerScreen(Screen):
         self._pending_zap_idx = None
         self._pending_zap_ch = None
         self._stop_audio_check_timer()
+        self._stop_resume_seek_timer()
         self._stop_play_delay_timer()
         self._stop_retry_check_timer()
         self._stop_seek_commit_timer()
@@ -6983,9 +7564,12 @@ class RemoteStreamPlayerScreen(Screen):
             self._audio_check_timer = None
 
     def _on_service_info_updated(self):
-        if self._restored or self._audio_auto_applied:
+        if self._restored:
             return
-        self._try_apply_preferred_audio(self._stream_gen)
+        if self.is_recording and not self._resume_applied and self._resume_target_sec > 0:
+            self._try_apply_resume_seek(self._stream_gen)
+        if not self._audio_auto_applied:
+            self._try_apply_preferred_audio(self._stream_gen)
 
     def _try_apply_preferred_audio(self, gen):
         if self._restored or self._audio_auto_applied or gen != self._stream_gen:
@@ -7526,17 +8110,21 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_step=0, measure_fn=None
     st_color = _state_color(base_state)
     yellow_col = 0x00FFDD33
 
-    # Poradi sloupcu: 1. Datum a cas, 2. Stav, 3. Znacka prijimace, 4. Kanal | Nazev poradu
+    # Poradi sloupcu: 1. Datum a cas, 2. Stav (+ modry kruh u Hotovo), 3. Znacka boxu, 4. Kanal | Nazev poradu
     if is_fhd:
         col1_x, col1_w = 5, 355
         col2_x, col2_w = 370, 225
-        col3_x, col3_w = 605, 155
+        col3_x, col3_w = 615, 145
         col4_x, col4_w = 770, 995
+        circle_sz = 34
+        circle_x = 564
     else:
         col1_x, col1_w = 5, 250
         col2_x, col2_w = 260, 165
-        col3_x, col3_w = 430, 110
+        col3_x, col3_w = 436, 104
         col4_x, col4_w = 545, 640
+        circle_sz = 24
+        circle_x = 400
 
     # Sestaveni fazi blikani ve sloupci stavu (zavorky maji vzdy barvu stavu a pevnou sirku podle nejdelsiho slova)
     phases = []
@@ -7603,6 +8191,20 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_step=0, measure_fn=None
             )
         ]
 
+    circle_entries = []
+    if _is_timer_finished_recording(timer_item):
+        _rp, _rd, _rdone, prog_ratio = _get_rec_resume_info(timer_item)
+        pm = _get_progress_circle_pixmap(circle_sz, prog_ratio)
+        if pm is not None and _MCEntryPixmap is not None:
+            circle_y = max(0, (item_h - circle_sz) // 2)
+            circle_entries.append(
+                _MCEntryPixmap(
+                    pos=(circle_x, circle_y),
+                    size=(circle_sz, circle_sz),
+                    png=pm,
+                )
+            )
+
     return (
         [
             timer_item,
@@ -7615,6 +8217,7 @@ def _build_timer_entry(timer_item, is_fhd, item_h, blink_step=0, measure_fn=None
             ),
         ]
         + state_entries
+        + circle_entries
         + [
             MultiContentEntryText(
                 pos=(col3_x, 0),
@@ -14253,7 +14856,7 @@ def uninstall_plugin(session):
             stop_lan_sync_server()
             clear_timer_cache()
             uninstall_rec_stats_timer_hook()
-            for fpath in (TRUNCATED_RECS_FILE, HDD_DIRS_CACHE_FILE, REC_STATS_CACHE_FILE):
+            for fpath in (TRUNCATED_RECS_FILE, HDD_DIRS_CACHE_FILE, REC_STATS_CACHE_FILE, REC_RESUME_CACHE_FILE):
                 try:
                     if os.path.exists(fpath):
                         os.remove(fpath)
@@ -14928,18 +15531,60 @@ def start_timer_recording_playback(session, timer_item, on_finished=None):
         else ("PLAY [%s]" % tag if tag else "PLAY")
     )
 
+    def _launch_player_with_resume(play_url, play_sref, ts_path=""):
+        pos_s, dur_s, is_done, _ratio = _get_rec_resume_info(
+            timer_item, resolved_ts_path=ts_path
+        )
+        can_resume = (
+            (not is_done)
+            and pos_s >= 5
+            and (dur_s <= 0 or pos_s < (dur_s - 15))
+        )
+
+        def _open_player(start_sec):
+            session.openWithCallback(
+                _finish,
+                RemoteStreamPlayerScreen,
+                play_url,
+                play_sref,
+                play_title,
+                is_file_stream=True,
+                is_recording=True,
+                resume_sec=int(start_sec or 0),
+                resume_timer_item=timer_item,
+                resume_ts_path=ts_path,
+            )
+
+        if not can_resume:
+            _open_player(0)
+            return
+
+        if dur_s > 0:
+            time_info = "%s / %s" % (_format_resume_hms(pos_s), _format_resume_hms(dur_s))
+        else:
+            time_info = _format_resume_hms(pos_s)
+
+        def _on_resume_answer(answer):
+            if answer is None:
+                _finish()
+                return
+            _open_player(pos_s if answer else 0)
+
+        session.openWithCallback(
+            _on_resume_answer,
+            ResumePlaybackPromptScreen,
+            time_info_txt=time_info,
+            title_sub=str(timer_item.get("name") or ""),
+        )
+
     # Rychla zkratka: pokud je to lokalni casovac a soubor je primo zde, pustime hned
     if timer_item.get("is_local"):
         quick_local = _resolve_local_recording_path(timer_item)
         if quick_local:
-            session.openWithCallback(
-                _finish,
-                RemoteStreamPlayerScreen,
+            _launch_player_with_resume(
                 quick_local,
                 "1:0:0:0:0:0:0:0:0:0:" + quick_local,
-                play_title,
-                is_file_stream=True,
-                is_recording=True,
+                ts_path=quick_local,
             )
             return
 
@@ -14952,20 +15597,17 @@ def start_timer_recording_playback(session, timer_item, on_finished=None):
         "ok": False,
         "url": "",
         "sref": "",
+        "ts_path": "",
         "msg": "Achtung, die Aufnahme wurde von einem anderen Gerät als den Partner-Boxen gelöscht oder verschoben!",
         "is_error": False,
     }
 
     def _on_wait_closed(_res=None):
         if state["ok"] and state["url"]:
-            session.openWithCallback(
-                _finish,
-                RemoteStreamPlayerScreen,
+            _launch_player_with_resume(
                 state["url"],
                 state["sref"],
-                play_title,
-                is_file_stream=True,
-                is_recording=True,
+                ts_path=state.get("ts_path", ""),
             )
         else:
             mtype = MessageBox.TYPE_ERROR if state["is_error"] else MessageBox.TYPE_INFO
@@ -14995,6 +15637,7 @@ def start_timer_recording_playback(session, timer_item, on_finished=None):
             if mode == "LOCAL" and ts_path:
                 state["url"] = ts_path
                 state["sref"] = "1:0:0:0:0:0:0:0:0:0:" + ts_path
+                state["ts_path"] = ts_path
                 state["ok"] = True
                 return
             if mode == "REMOTE" and ts_path and play_box:
@@ -15005,6 +15648,7 @@ def start_timer_recording_playback(session, timer_item, on_finished=None):
                 )
                 state["url"] = _inject_stream_auth(play_box, file_url)
                 state["sref"] = "1:0:0:0:0:0:0:0:0:0:" + ts_path
+                state["ts_path"] = ts_path
                 state["ok"] = True
                 return
             state["ok"] = False
