@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.84 cz
+# Remote Timer Select - ver.4.85 cz
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.84"
+PLUGIN_VERSION = "4.85"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -3539,8 +3539,8 @@ DETAILED_HELP_SECTIONS = [
     [
         "7. Přehrávač živého streamu ze vzdáleného boxu",
         [
-            "INFO - zobrazí / skryje spodní lištu se stanicí a EPG.",
-            "OK / ŠIPKY - otevře seznam kanálů vzdáleného boxu (pokud je k dispozici; u streamu z nahrávaného kanálu OK jen přepíná lištu).",
+            "OK / INFO - zobrazí / skryje spodní lištu se stanicí a EPG.",
+            "ŠIPKY (NAHORU/DOLŮ/VLEVO/VPRAVO) - otevře seznam kanálů vzdáleného boxu (pokud je k dispozici).",
             "P+ / P- - přepíná přímo kanály ze seznamu bez otevírání okna (P+ směrem na konec, P- na začátek); při streamu z nahrávaného kanálu je přepínání blokováno.",
             "ŽLUTÉ / AUDIO - výběr zvukové stopy (při spuštění streamu se automaticky převezme zvuková stopa nastavená na vzdáleném boxu, případně jeho preferovaný jazyk).",
             "EXIT / STOP - ukončí stream a vrátí původní TV kanál. Hlídač na pozadí sám ukončí stream 30 s před plánovaným nahráváním na vzdáleném boxu."
@@ -6084,7 +6084,7 @@ class RemoteStreamPlayerScreen(Screen):
             self["stream_hint"] = Label("OK/INFO = lišta | PLAY/PAUZA | ±30s/±1m | ŽLUTÉ = zvuk | 1/3 4/6 7/9 | EXIT")
         else:
             self["stream_hint"] = Label(
-                "INFO = lišta | OK/ŠIPKY = seznam | P+/P- = kanál | ŽLUTÉ = zvuk | EXIT = TV"
+                "OK/INFO = lišta | ŠIPKY = seznam | P+/P- = kanál | ŽLUTÉ = zvuk | EXIT = TV"
                 if self._bouquet_items
                 else "OK / INFO = lišta  |  ŽLUTÉ = zvuk  |  EXIT / STOP = návrat na TV"
             )
@@ -6157,6 +6157,10 @@ class RemoteStreamPlayerScreen(Screen):
                         "down": self.keyOpenBouquet,
                         "left": self.keyOpenBouquet,
                         "right": self.keyOpenBouquet,
+                        "upUp": self._noop,
+                        "downUp": self._noop,
+                        "leftUp": self._noop,
+                        "rightUp": self._noop,
                     }
                 )
 
@@ -6578,14 +6582,7 @@ class RemoteStreamPlayerScreen(Screen):
         self._zap_bouquet_relative(-1)
 
     def keyOk(self):
-        if (
-            not self.is_recording
-            and not self._is_remote_rec
-            and self._bouquet_items
-            and self.stream_box is not None
-        ):
-            self.keyOpenBouquet()
-            return
+        # OK vzdy zobrazuje / skryva infolistu (u zaznamu i ziveho streamu); seznam kanalu oteviraji sipky
         self.keyToggleBar()
 
     def keyToggleBar(self):

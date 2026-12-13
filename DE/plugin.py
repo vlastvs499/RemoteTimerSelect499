@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.84 de
+# Remote Timer Select - ver.4.85 de
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.84"
+PLUGIN_VERSION = "4.85"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -3539,8 +3539,8 @@ DETAILED_HELP_SECTIONS = [
     [
         "7. Live-Stream-Player der entfernten Box",
         [
-            "INFO - zeigt / verbirgt die untere Leiste mit Sender und EPG.",
-            "OK / PFEILE - öffnet die Senderliste der entfernten Box (falls verfügbar; bei Stream vom aufgenommenen Sender schaltet OK nur die Leiste).",
+            "OK / INFO - zeigt / verbirgt die untere Leiste mit Sender und EPG.",
+            "PFEILE (AUF/AB/LINKS/RECHTS) - öffnet die Senderliste der entfernten Box (falls verfügbar).",
             "P+ / P- - schaltet direkt durch die Senderliste ohne Fenster (P+ Richtung Listenende, P- Richtung Anfang); beim Stream vom aufgenommenen Sender gesperrt.",
             "GELB / AUDIO - Auswahl der Tonspur (beim Stream-Start wird automatisch die auf der entfernten Box eingestellte Tonspur bzw. deren bevorzugte Sprache übernommen).",
             "EXIT / STOP - beendet den Stream und kehrt zum TV zurück. Der Hintergrund-Wächter beendet den Stream automatisch 30 s vor einem geplanten Timer auf der entfernten Box."
@@ -6090,7 +6090,7 @@ class RemoteStreamPlayerScreen(Screen):
             self["stream_hint"] = Label("OK/INFO = Leiste | PLAY/PAUSE | ±30s/±1m | GELB = Ton | 1/3 4/6 7/9 | EXIT")
         else:
             self["stream_hint"] = Label(
-                "INFO = Leiste | OK/PFEILE = Liste | P+/P- = Sender | GELB = Ton | EXIT = TV"
+                "OK/INFO = Leiste | PFEILE = Liste | P+/P- = Sender | GELB = Ton | EXIT = TV"
                 if self._bouquet_items
                 else "OK / INFO = Leiste  |  GELB = Ton  |  EXIT / STOP = zurück zum TV"
             )
@@ -6163,6 +6163,10 @@ class RemoteStreamPlayerScreen(Screen):
                         "down": self.keyOpenBouquet,
                         "left": self.keyOpenBouquet,
                         "right": self.keyOpenBouquet,
+                        "upUp": self._noop,
+                        "downUp": self._noop,
+                        "leftUp": self._noop,
+                        "rightUp": self._noop,
                     }
                 )
 
@@ -6584,14 +6588,7 @@ class RemoteStreamPlayerScreen(Screen):
         self._zap_bouquet_relative(-1)
 
     def keyOk(self):
-        if (
-            not self.is_recording
-            and not self._is_remote_rec
-            and self._bouquet_items
-            and self.stream_box is not None
-        ):
-            self.keyOpenBouquet()
-            return
+        # OK vzdy zobrazuje / skryva infolistu (u zaznamu i ziveho streamu); seznam kanalu oteviraji sipky
         self.keyToggleBar()
 
     def keyToggleBar(self):
