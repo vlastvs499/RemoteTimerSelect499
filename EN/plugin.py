@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.83 en
+# Remote Timer Select - ver.4.84 en
 import base64
 import calendar
 import ctypes
@@ -63,7 +63,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.83"
+PLUGIN_VERSION = "4.84"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -1947,6 +1947,253 @@ def _format_hhmm_range(begin_ts, end_ts):
     return ""
 
 
+_AUDIO_LANG_ALIASES = {
+    "cs": "ces", "cz": "ces", "ces": "ces", "cze": "ces", "czech": "ces", "cestina": "ces", "tschechisch": "ces",
+    "sk": "slk", "slk": "slk", "slo": "slk", "slovak": "slk", "slovencina": "slk", "slowakisch": "slk",
+    "de": "deu", "deu": "deu", "ger": "deu", "german": "deu", "deutsch": "deu", "nemcina": "deu",
+    "en": "eng", "eng": "eng", "english": "eng", "englisch": "eng", "anglictina": "eng",
+    "pl": "pol", "pol": "pol", "polish": "pol", "polnisch": "pol",
+    "hu": "hun", "hun": "hun", "hungarian": "hun", "ungarisch": "hun",
+    "fr": "fra", "fra": "fra", "fre": "fra", "french": "fra", "franzosisch": "fra",
+    "es": "spa", "spa": "spa", "spanish": "spa", "spanisch": "spa",
+    "it": "ita", "ita": "ita", "italian": "ita", "italienisch": "ita",
+    "ru": "rus", "rus": "rus", "russian": "rus", "russisch": "rus",
+    "nl": "nld", "nld": "nld", "dut": "nld", "dutch": "nld",
+    "uk": "ukr", "ukr": "ukr", "ukrainian": "ukr",
+    "ro": "ron", "ron": "ron", "rum": "ron", "romanian": "ron",
+    "hr": "hrv", "hrv": "hrv", "croatian": "hrv",
+    "sr": "srp", "srp": "srp", "serbian": "srp",
+    "bg": "bul", "bul": "bul", "bulgarian": "bul",
+    "tr": "tur", "tur": "tur", "turkish": "tur",
+    "pt": "por", "por": "por", "portuguese": "por",
+    "sv": "swe", "swe": "swe", "swedish": "swe",
+    "da": "dan", "dan": "dan", "danish": "dan",
+    "fi": "fin", "fin": "fin", "finnish": "fin",
+    "no": "nor", "nor": "nor", "norwegian": "nor",
+    "qaa": "qaa", "org": "org", "orig": "org", "original": "org",
+}
+_AUDIO_LANG_IGNORE = {
+    "", "none", "und", "unknown", "mis", "mul", "zxx",
+    "audio", "track", "mpeg", "ac3", "ac", "aac", "dts",
+    "eac3", "ddp", "dd", "he", "mp", "pcm", "lpcm", "raw",
+    "ch", "stereo", "dolby", "digital",
+}
+
+
+def _extract_audio_lang_tokens(raw_str):
+    if not raw_str:
+        return []
+    txt = str(raw_str).strip().lower()
+    if not txt or txt == "none":
+        return []
+    # Rozdeleni na alfanumericke tokeny, aby kodeky jako AC3 nebo MP2 zustaly pohromade
+    clean = []
+    cur = []
+    for ch in txt:
+        if ("a" <= ch <= "z") or ("0" <= ch <= "9"):
+            cur.append(ch)
+        else:
+            if cur:
+                clean.append("".join(cur))
+                cur = []
+    if cur:
+        clean.append("".join(cur))
+    out = []
+    for tok in clean:
+        if tok in _AUDIO_LANG_IGNORE:
+            continue
+        mapped = _AUDIO_LANG_ALIASES.get(tok)
+        if mapped:
+            if mapped not in out:
+                out.append(mapped)
+        elif tok.isalpha() and len(tok) in (2, 3):
+            if tok not in out:
+                out.append(tok)
+    return out
+
+
+def _is_ac3_audio_desc(desc_str):
+    d = str(desc_str or "").strip().lower()
+    return any(k in d for k in ("ac3", "ac-3", "eac3", "e-ac3", "dd+", "ddp", "dolby"))
+
+
+def _get_local_audio_pref_payload():
+    # Nacte aktivni zvukovou stopu (zvolenou pod zlutym tlacitkem) i systemove preference autolanguage
+    autolang = []
+    prefer_ac3 = False
+    try:
+        al = getattr(config, "autolanguage", None)
+        if al is not None:
+            for idx in range(1, 5):
+                opt = getattr(al, "audio_autoselect%d" % idx, None)
+                if opt is not None:
+                    for tok in _extract_audio_lang_tokens(getattr(opt, "value", "")):
+                        if tok not in autolang:
+                            autolang.append(tok)
+            for ac3_attr in ("audio_defaultac3", "audio_defaultddp"):
+                ac3_opt = getattr(al, ac3_attr, None)
+                if ac3_opt is not None and bool(getattr(ac3_opt, "value", False)):
+                    prefer_ac3 = True
+    except Exception:
+        pass
+
+    cur_sref = ""
+    cur_idx = -1
+    cur_lang = ""
+    cur_desc = ""
+    cur_pid = 0
+    try:
+        nav = getattr(NavigationInstance, "instance", None)
+        if nav is not None:
+            cref = nav.getCurrentlyPlayingServiceReference()
+            if cref is not None:
+                cur_sref = _normalize_sref(cref.toString())
+            csrv = nav.getCurrentService()
+            aud = csrv.audioTracks() if csrv is not None else None
+            if aud is not None:
+                n_tr = int(aud.getNumberOfTracks() or 0)
+                c_i = int(aud.getCurrentTrack())
+                if 0 <= c_i < n_tr:
+                    cur_idx = c_i
+                    ti = aud.getTrackInfo(c_i)
+                    if ti is not None:
+                        cur_lang = str(ti.getLanguage() or "").strip()
+                        cur_desc = str(ti.getDescription() or "").strip()
+                        if hasattr(ti, "getPID"):
+                            try:
+                                cur_pid = int(ti.getPID() or 0)
+                            except Exception:
+                                cur_pid = 0
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "sref": cur_sref,
+        "cur_index": int(cur_idx),
+        "cur_lang": cur_lang,
+        "cur_desc": cur_desc,
+        "cur_pid": int(cur_pid),
+        "prefer_ac3": bool(prefer_ac3),
+        "autolang": autolang,
+    }
+
+
+def _fetch_remote_audio_pref(box, timeout=2.0):
+    if not box or not box.get("ip"):
+        return None
+    url = "http://%s:%d/rt499_audio" % (box["ip"], HDD_DIRS_SYNC_PORT)
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(16384)
+        data = json.loads(raw.decode("utf-8", errors="ignore"))
+        if isinstance(data, dict) and data.get("ok"):
+            return data
+    except Exception:
+        pass
+    return None
+
+
+def _pick_best_audio_track(tracks, current_idx, target_sref, remote_pref=None, local_pref=None):
+    # Vybere nejvhodnejsi zvukovou stopu bez natvrdo zadaneho jazyka:
+    # 1. Aktivni stopa na vzdalenem boxu (pokud hraji stejny kanal)
+    # 2. Preferovane jazyky vzdaleneho boxu (autolanguage)
+    # 3. Preferovane jazyky lokalniho boxu (autolanguage)
+    if not tracks or len(tracks) <= 1:
+        return None
+
+    norm_target = _normalize_sref(target_sref)
+
+    enriched = []
+    for tr in tracks:
+        t_idx = int(tr.get("index", -1))
+        if t_idx < 0:
+            continue
+        t_lang_raw = str(tr.get("lang") or "")
+        t_desc_raw = str(tr.get("desc") or "")
+        t_pid = int(tr.get("pid") or 0)
+        enriched.append(
+            {
+                "index": t_idx,
+                "tokens": _extract_audio_lang_tokens(t_lang_raw),
+                "desc_low": t_desc_raw.strip().lower(),
+                "is_ac3": _is_ac3_audio_desc(t_desc_raw),
+                "pid": t_pid,
+            }
+        )
+    if len(enriched) <= 1:
+        return None
+
+    def _finish(chosen_idx):
+        if chosen_idx is None:
+            return None
+        if int(chosen_idx) == int(current_idx):
+            return None
+        return int(chosen_idx)
+
+    # 1. Presna shoda s aktivni zvukovou stopou vzdaleneho boxu (ze zluteho tlacitka)
+    if isinstance(remote_pref, dict):
+        rem_sref = _normalize_sref(remote_pref.get("sref") or "")
+        same_chan = bool(norm_target and rem_sref and rem_sref == norm_target)
+        if same_chan:
+            rem_pid = int(remote_pref.get("cur_pid") or 0)
+            rem_idx = int(remote_pref.get("cur_index", -1))
+            rem_desc = str(remote_pref.get("cur_desc") or "").strip().lower()
+            rem_is_ac3 = _is_ac3_audio_desc(rem_desc)
+            rem_tokens = _extract_audio_lang_tokens(remote_pref.get("cur_lang") or "")
+
+            # 1a. Presna shoda PID (pokud oba boxy uvadeji PID > 0)
+            if rem_pid > 0:
+                for tr in enriched:
+                    if tr["pid"] == rem_pid:
+                        return _finish(tr["index"])
+
+            # 1b. Shoda jazyka + typu kodeku (AC3 vs MPEG/AAC)
+            if rem_tokens:
+                lang_matches = [
+                    tr for tr in enriched if any(tk in tr["tokens"] for tk in rem_tokens)
+                ]
+                if lang_matches:
+                    if rem_desc:
+                        for tr in lang_matches:
+                            if tr["desc_low"] == rem_desc:
+                                return _finish(tr["index"])
+                        for tr in lang_matches:
+                            if tr["is_ac3"] == rem_is_ac3:
+                                return _finish(tr["index"])
+                    return _finish(lang_matches[0]["index"])
+
+            # 1c. Pokud kanal nema jazykove tagy (und), zkusime shodny index + kodek
+            if 0 <= rem_idx < len(enriched):
+                cand = enriched[rem_idx]
+                if not rem_desc or cand["desc_low"] == rem_desc or cand["is_ac3"] == rem_is_ac3:
+                    return _finish(cand["index"])
+
+    # 2. & 3. Vyber podle poradi preferovanych jazyku (nejprve vzdaleny box, pak lokalni)
+    for pref in (remote_pref, local_pref):
+        if not isinstance(pref, dict):
+            continue
+        pref_langs = []
+        for raw_l in (pref.get("autolang") or []):
+            for tk in _extract_audio_lang_tokens(raw_l):
+                if tk not in pref_langs:
+                    pref_langs.append(tk)
+        if not pref_langs:
+            continue
+        pref_ac3 = bool(pref.get("prefer_ac3", False))
+        for want_lang in pref_langs:
+            matches = [tr for tr in enriched if want_lang in tr["tokens"]]
+            if matches:
+                if pref_ac3:
+                    for tr in matches:
+                        if tr["is_ac3"]:
+                            return _finish(tr["index"])
+                return _finish(matches[0]["index"])
+
+    return None
+
+
 def _get_local_active_bouquet_payload():
     # Vrati prave aktivni bouquet tohoto prijimace (jen jeden seznam) vcetne aktualniho EPG
     bouquet_ref_str = ""
@@ -2466,6 +2713,15 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             self._send_json(200, _get_local_active_bouquet_payload())
+            return
+
+        if parsed.path == "/rt499_audio":
+            sender_ip = self.client_address[0] if self.client_address else ""
+            if not _is_private_lan_ip(sender_ip):
+                self.send_response(403)
+                self.end_headers()
+                return
+            self._send_json(200, _get_local_audio_pref_payload())
             return
 
         self.send_response(404)
@@ -3286,6 +3542,7 @@ DETAILED_HELP_SECTIONS = [
             "INFO - shows / hides the bottom bar with channel and EPG info.",
             "OK / ARROWS - opens the remote box channel list (when available; during a recorded channel stream OK toggles the bar).",
             "P+ / P- - switches channels directly from the list without opening the window (P+ toward end of list, P- toward start); blocked during a recorded channel stream.",
+            "YELLOW / AUDIO - select audio track (when starting a stream, the audio track set on the remote box or its preferred language is automatically applied).",
             "EXIT / STOP - stops the stream and returns to live TV. The background guard automatically stops the stream 30 s before a scheduled recording on the remote box."
         ]
     ],
@@ -3297,6 +3554,7 @@ DETAILED_HELP_SECTIONS = [
             "LEFT / RIGHT - jumps backward / forward by 30 seconds.",
             "DOWN / UP - jumps backward / forward by 1 minute.",
             "1/3, 4/6, 7/9 - jumps using Enigma2 seek settings (default ±15 s, ±1 min, ±5 min; repeated presses add up).",
+            "YELLOW / AUDIO - select audio track of the recording (automatically chosen based on the box's preferred audio language).",
             "EXIT / STOP - returns to All Timers (player closes automatically at end of recording)."
         ]
     ],
@@ -5489,6 +5747,160 @@ class BoxSelectorScreen(Screen):
         self.close(None)
 
 
+class AudioTrackSelectScreen(Screen):
+    # Prekryvne okno pro rucni vyber zvukove stopy (zlute tlacitko / AUDIO v prehravaci)
+    def __init__(self, session, tracks, current_idx=-1):
+        Screen.__init__(self, session)
+        self.setTitle("")
+        self.tracks = list(tracks or [])
+        self._init_idx = 0
+        for pos, tr in enumerate(self.tracks):
+            if int(tr.get("index", -1)) == int(current_idx):
+                self._init_idx = pos
+                break
+
+        desktop_w = 1920
+        desktop_h = 1080
+        try:
+            sz = getDesktop(0).size()
+            desktop_w = sz.width()
+            desktop_h = sz.height()
+        except Exception:
+            pass
+
+        is_fhd = desktop_w >= 1920
+        visible_rows = max(2, min(8, len(self.tracks)))
+        if is_fhd:
+            win_w = 820
+            pad_x = 30
+            bar_h, sep_h = 62, 2
+            title_font = 32
+            font_sz = 30
+            item_h = 52
+            hint_font = 22
+            hint_h = 38
+            gap_top, gap_bot, pad_bot = 12, 12, 10
+        else:
+            win_w = 580
+            pad_x = 20
+            bar_h, sep_h = 44, 1
+            title_font = 22
+            font_sz = 21
+            item_h = 38
+            hint_font = 16
+            hint_h = 28
+            gap_top, gap_bot, pad_bot = 8, 8, 8
+
+        list_y = bar_h + sep_h + gap_top
+        list_h = visible_rows * item_h
+        sep2_y = list_y + list_h + gap_bot
+        hint_y = sep2_y + sep_h + 4
+        win_h = hint_y + hint_h + pad_bot
+        pos_x = max(20, (desktop_w - win_w) // 2)
+        pos_y = max(20, (desktop_h - win_h) // 2)
+        inner_w = win_w - (2 * pad_x)
+
+        self.skin = (
+            '<screen name="AudioTrackSelectScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#18000000">'
+            '<eLabel position="0,0" size="%d,%d" backgroundColor="#0c181818" zPosition="0" />'
+            '<eLabel position="0,%d" size="%d,%d" backgroundColor="#003c3c3c" zPosition="1" />'
+            '<widget source="title_lbl" render="Label" position="%d,0" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" backgroundColor="#0c181818" transparent="1" valign="center" noWrap="1" zPosition="2" />'
+            '<widget name="list" position="%d,%d" size="%d,%d" font="Regular;%d" itemHeight="%d" backgroundColor="#18000000" transparent="1" scrollbarMode="showOnDemand" enableWrapAround="1" />'
+            '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#003c3c3c" zPosition="1" />'
+            '<widget source="hint_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" halign="center" valign="center" noWrap="1" />'
+            "</screen>"
+        ) % (
+            pos_x, pos_y, win_w, win_h,
+            win_w, bar_h,
+            bar_h, win_w, sep_h,
+            pad_x, inner_w, bar_h, title_font,
+            pad_x, list_y, inner_w, list_h, font_sz, item_h,
+            pad_x, sep2_y, inner_w, sep_h,
+            pad_x, hint_y, inner_w, hint_h, hint_font,
+        )
+
+        self["title_lbl"] = StaticText("Select audio track:")
+        self["hint_lbl"] = StaticText("OK = select audio   |   EXIT = cancel")
+
+        flags = RT_HALIGN_LEFT | RT_VALIGN_CENTER
+        mc_entries = []
+        for pos, tr in enumerate(self.tracks):
+            t_idx = int(tr.get("index", pos))
+            t_lang = str(tr.get("lang") or "").strip() or "Unknown"
+            t_desc = str(tr.get("desc") or "").strip()
+            lbl = "%d.  %s" % (pos + 1, t_lang)
+            if t_desc:
+                lbl += "  (%s)" % t_desc
+            is_cur = (t_idx == int(current_idx))
+            col = 0x00FFDD33 if is_cur else 0x00FFFFFF
+            mc_entries.append(
+                [
+                    (t_idx, lbl),
+                    MultiContentEntryText(
+                        pos=(10, 0),
+                        size=(inner_w - 20, item_h),
+                        font=0,
+                        flags=flags,
+                        text=lbl,
+                        color=col,
+                        color_sel=col,
+                    ),
+                ]
+            )
+
+        self["list"] = MenuList(
+            mc_entries,
+            enableWrapAround=True,
+            content=eListboxPythonMultiContent,
+        )
+        self["list"].l.setFont(0, gFont("Regular", font_sz))
+        self["list"].l.setItemHeight(item_h)
+
+        self["actions"] = ActionMap(
+            ["OkCancelActions", "ColorActions", "DirectionActions"],
+            {
+                "ok": self.keyOk,
+                "green": self.keyOk,
+                "cancel": self.keyCancel,
+                "red": self.keyCancel,
+                "yellow": self.keyCancel,
+                "up": self.keyUp,
+                "down": self.keyDown,
+            },
+            -2,
+        )
+        self.onLayoutFinish.append(self._select_initial)
+
+    def _select_initial(self):
+        try:
+            if self.tracks and 0 <= self._init_idx < len(self.tracks):
+                self["list"].moveToIndex(self._init_idx)
+        except Exception:
+            pass
+
+    def keyUp(self):
+        try:
+            self["list"].up()
+        except Exception:
+            pass
+
+    def keyDown(self):
+        try:
+            self["list"].down()
+        except Exception:
+            pass
+
+    def keyOk(self):
+        cur = self["list"].getCurrent()
+        if cur and isinstance(cur[0], tuple):
+            self.close(cur[0])
+        else:
+            self.close(None)
+
+    def keyCancel(self):
+        self.close(None)
+
+
 class RemoteStreamPlayerScreen(Screen):
     def __init__(
         self,
@@ -5552,6 +5964,11 @@ class RemoteStreamPlayerScreen(Screen):
         self._retry_check_timer = None
         self._stream_retry_count = 0
         self._stream_gen = 0
+        self._audio_check_timer = None
+        self._audio_auto_applied = False
+        self._audio_check_ticks = 0
+        self._remote_audio_pref = None
+        self._remote_audio_done = True
 
         desktop_w = 1920
         desktop_h = 1080
@@ -5664,17 +6081,19 @@ class RemoteStreamPlayerScreen(Screen):
             self["rec_lbl"] = Label("REC")
         self["stream_time"] = Label("")
         if self.is_recording:
-            self["stream_hint"] = Label("OK/INFO = bar | PLAY/PAUSE | LEFT/RIGHT = ±30s | UP/DOWN = ±1m | 1/3 4/6 7/9 | EXIT = back")
+            self["stream_hint"] = Label("OK/INFO = bar | PLAY/PAUSE | ±30s/±1m | YELLOW = audio | 1/3 4/6 7/9 | EXIT")
         else:
             self["stream_hint"] = Label(
-                "INFO = bar  |  OK / ARROWS = list  |  P+/P- = channel  |  EXIT / STOP = return to TV"
+                "INFO = bar | OK/ARROWS = list | P+/P- = channel | YELLOW = audio | EXIT = TV"
                 if self._bouquet_items
-                else "OK / INFO = bar   |   EXIT / STOP = return to TV"
+                else "OK / INFO = bar  |  YELLOW = audio  |  EXIT / STOP = return to TV"
             )
 
         action_map_dict = {
             "ok": self.keyOk,
             "info": self.keyToggleBar,
+            "yellow": self.keyAudioSelect,
+            "audioSelection": self.keyAudioSelect,
             "cancel": self.keyExit,
             "stop": self.keyExit,
             "leavePlayer": self.keyExit,
@@ -5684,6 +6103,8 @@ class RemoteStreamPlayerScreen(Screen):
         }
         action_contexts = [
             "OkCancelActions",
+            "ColorActions",
+            "InfobarAudioSelectionActions",
             "MediaPlayerActions",
             "MoviePlayerActions",
             "EPGSelectActions",
@@ -5741,19 +6162,22 @@ class RemoteStreamPlayerScreen(Screen):
 
         self["actions"] = ActionMap(action_contexts, action_map_dict, -2)
 
-        if self.is_recording:
-            try:
-                from Components.ServiceEventTracker import ServiceEventTracker
-                from enigma import iPlayableService
+        try:
+            from Components.ServiceEventTracker import ServiceEventTracker
+            from enigma import iPlayableService
 
-                self._event_tracker = ServiceEventTracker(
-                    screen=self,
-                    eventmap={
-                        iPlayableService.evEOF: self._on_recording_eof,
-                    },
-                )
-            except Exception:
-                self._event_tracker = None
+            ev_map = {
+                iPlayableService.evUpdatedInfo: self._on_service_info_updated,
+                iPlayableService.evStart: self._on_service_info_updated,
+            }
+            if self.is_recording:
+                ev_map[iPlayableService.evEOF] = self._on_recording_eof
+            self._event_tracker = ServiceEventTracker(
+                screen=self,
+                eventmap=ev_map,
+            )
+        except Exception:
+            self._event_tracker = None
 
         self.onLayoutFinish.append(self._refresh_progress_bar)
         self.onLayoutFinish.append(self._update_remote_rec_badge)
@@ -6345,6 +6769,7 @@ class RemoteStreamPlayerScreen(Screen):
                         streamed.setBufferSize(STREAM_BUFFER_BYTES)
             except Exception:
                 pass
+            self._start_auto_audio_sync(gen)
             if (
                 allow_retry
                 and not self.is_recording
@@ -6463,6 +6888,7 @@ class RemoteStreamPlayerScreen(Screen):
         self._stop_zap_debounce_timer()
         self._pending_zap_idx = None
         self._pending_zap_ch = None
+        self._stop_audio_check_timer()
         self._stop_play_delay_timer()
         self._stop_retry_check_timer()
         self._stop_seek_commit_timer()
@@ -6485,6 +6911,167 @@ class RemoteStreamPlayerScreen(Screen):
                 self.session.nav.playService(self.old_service)
             except Exception:
                 pass
+
+    def _stop_audio_check_timer(self):
+        if self._audio_check_timer is not None:
+            try:
+                self._audio_check_timer.stop()
+            except Exception:
+                pass
+            self._audio_check_timer = None
+
+    def _read_current_audio_tracks(self):
+        tracks = []
+        cur_idx = -1
+        try:
+            cur_srv = self.session.nav.getCurrentService()
+            aud = cur_srv.audioTracks() if cur_srv is not None else None
+            if aud is not None:
+                n_tr = int(aud.getNumberOfTracks() or 0)
+                cur_idx = int(aud.getCurrentTrack())
+                for i in range(n_tr):
+                    ti = aud.getTrackInfo(i)
+                    lang_s = str(ti.getLanguage() or "").strip() if ti is not None else ""
+                    desc_s = str(ti.getDescription() or "").strip() if ti is not None else ""
+                    pid_v = 0
+                    if ti is not None and hasattr(ti, "getPID"):
+                        try:
+                            pid_v = int(ti.getPID() or 0)
+                        except Exception:
+                            pid_v = 0
+                    tracks.append(
+                        {
+                            "index": i,
+                            "lang": lang_s,
+                            "desc": desc_s,
+                            "pid": pid_v,
+                        }
+                    )
+        except Exception:
+            return [], -1
+        return tracks, cur_idx
+
+    def _start_auto_audio_sync(self, gen):
+        self._audio_auto_applied = False
+        self._audio_check_ticks = 0
+        self._remote_audio_pref = None
+        self._remote_audio_done = bool(self.is_recording or self.stream_box is None)
+        self._stop_audio_check_timer()
+
+        if not self._remote_audio_done and self.stream_box is not None:
+            box_ref = self.stream_box
+
+            def _fetch_worker():
+                pref = _fetch_remote_audio_pref(box_ref, timeout=2.0)
+                if gen == self._stream_gen and not self._restored:
+                    self._remote_audio_pref = pref
+                    self._remote_audio_done = True
+
+            try:
+                threading.Thread(target=_fetch_worker, daemon=True).start()
+            except Exception:
+                self._remote_audio_done = True
+
+        try:
+            self._audio_check_timer = eTimer()
+            self._audio_check_timer.callback.append(lambda g=gen: self._try_apply_preferred_audio(g))
+            self._audio_check_timer.start(450, False)
+        except Exception:
+            self._audio_check_timer = None
+
+    def _on_service_info_updated(self):
+        if self._restored or self._audio_auto_applied:
+            return
+        self._try_apply_preferred_audio(self._stream_gen)
+
+    def _try_apply_preferred_audio(self, gen):
+        if self._restored or self._audio_auto_applied or gen != self._stream_gen:
+            self._stop_audio_check_timer()
+            return
+        self._audio_check_ticks += 1
+        # Kdyz cekame na odpoved /rt499_audio ze vzdaleneho boxu, pockame az ~2.2s (5 tiku)
+        if not self._remote_audio_done and self._audio_check_ticks < 5:
+            return
+
+        tracks, cur_idx = self._read_current_audio_tracks()
+        if not tracks:
+            if self._audio_check_ticks >= 12:
+                self._stop_audio_check_timer()
+            return
+
+        # Pokud ma stream jen 1 stopu, pockame jeste 2 tiky (GStreamer nekdy prida dalsi stopy pozdeji)
+        if len(tracks) == 1 and self._audio_check_ticks < 4:
+            return
+
+        local_pref = _get_local_audio_pref_payload()
+        chosen = _pick_best_audio_track(
+            tracks,
+            cur_idx,
+            self.target_sref,
+            remote_pref=self._remote_audio_pref,
+            local_pref=local_pref,
+        )
+        if chosen is not None:
+            try:
+                cur_srv = self.session.nav.getCurrentService()
+                aud = cur_srv.audioTracks() if cur_srv is not None else None
+                if aud is not None:
+                    aud.selectTrack(int(chosen))
+            except Exception:
+                pass
+        self._audio_auto_applied = True
+        self._stop_audio_check_timer()
+
+    def keyAudioSelect(self):
+        if self._restored:
+            return
+        tracks, cur_idx = self._read_current_audio_tracks()
+        if not tracks:
+            try:
+                self.session.open(
+                    DarkOverlayNoticeScreen,
+                    "No audio tracks available.",
+                    timeout=2,
+                    border_color="#00ffcc33",
+                    text_color="#00ffcc33",
+                )
+            except Exception:
+                pass
+            return
+
+        def _on_audio_picked(res):
+            if not res or self._restored:
+                return
+            sel_idx, sel_lbl = res
+            self._audio_auto_applied = True
+            self._stop_audio_check_timer()
+            try:
+                cur_srv = self.session.nav.getCurrentService()
+                aud = cur_srv.audioTracks() if cur_srv is not None else None
+                if aud is not None:
+                    aud.selectTrack(int(sel_idx))
+            except Exception:
+                pass
+            try:
+                self.session.open(
+                    DarkOverlayNoticeScreen,
+                    "Audio: %s" % sel_lbl,
+                    timeout=2,
+                    border_color="#0055ff55",
+                    text_color="#00ffffff",
+                )
+            except Exception:
+                pass
+
+        try:
+            self.session.openWithCallback(
+                _on_audio_picked,
+                AudioTrackSelectScreen,
+                tracks,
+                current_idx=cur_idx,
+            )
+        except Exception:
+            pass
 
     def keyRecord(self):
         msg = (
@@ -6754,7 +7341,7 @@ class RemoteStreamPlayerScreen(Screen):
         self._is_remote_rec = True
         self._remote_rec_started_m = time.monotonic()
         try:
-            self["stream_hint"].setText("OK / INFO = bar   |   EXIT / STOP = return to TV")
+            self["stream_hint"].setText("OK / INFO = bar  |  YELLOW = audio  |  EXIT / STOP = return to TV")
         except Exception:
             pass
 
