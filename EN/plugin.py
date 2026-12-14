@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.88 en
+# Remote Timer Select - ver.4.89 en
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.88"
+PLUGIN_VERSION = "4.89"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -3903,6 +3903,7 @@ DETAILED_HELP_SECTIONS = [
             "OK / INFO - shows / hides the bottom bar with channel and EPG info.",
             "ARROWS (UP/DOWN/LEFT/RIGHT) - opens the remote box channel list (when available).",
             "P+ / P- - switches channels directly from the list without opening the window (P+ toward end of list, P- toward start); blocked during a recorded channel stream.",
+            "REC - starts an instant recording of the watched channel on the streaming box (opens the margin and folder window directly; after confirmation the stream continues with the REC indicator).",
             "YELLOW / AUDIO - select audio track (when starting a stream, the audio track set on the remote box or its preferred language is automatically applied).",
             "EXIT / STOP - stops the stream and returns to live TV. The background guard automatically stops the stream 30 s before a scheduled recording on the remote box."
         ]
@@ -6512,6 +6513,7 @@ class RemoteStreamPlayerScreen(Screen):
         self._bouquet_title = str(bouquet_title or '').strip()
         self._bouquet_open = False
         self._bouquet_dlg = None
+        self._rec_dialog_open = False
         self._switch_poll_timer = None
         self._switch_gen = 0
         self._zap_debounce_timer = None
@@ -6641,7 +6643,7 @@ class RemoteStreamPlayerScreen(Screen):
             self["stream_hint"] = Label("OK/INFO = bar | PLAY/PAUSE | ±30s/±1m | YELLOW = audio | 1/3 4/6 7/9 | EXIT")
         else:
             self["stream_hint"] = Label(
-                "OK/INFO = bar | ARROWS = list | P+/P- = channel | YELLOW = audio | EXIT = TV"
+                "OK/INFO = bar | ARROWS = list | P+/P- = channel | REC = record | YELLOW = audio | EXIT"
                 if self._bouquet_items
                 else "OK / INFO = bar  |  YELLOW = audio  |  EXIT / STOP = return to TV"
             )
@@ -7741,18 +7743,136 @@ class RemoteStreamPlayerScreen(Screen):
         except Exception:
             pass
 
+    def _build_current_stream_channel_dict(self):
+        if isinstance(self._pending_zap_ch, dict) and self._pending_zap_ch.get("sref"):
+            return dict(self._pending_zap_ch)
+        sref_clean = str(self.target_sref or "").strip()
+        if not sref_clean:
+            return None
+        cur_norm = _normalize_sref(sref_clean)
+        for it in (self._bouquet_items or []):
+            if isinstance(it, dict) and _normalize_sref(it.get("sref") or "") == cur_norm:
+                ch_copy = dict(it)
+                le_n, le_b, le_d = _lookup_local_epg_now(sref_clean)
+                if le_n:
+                    ch_copy["ename"] = le_n
+                if le_b > 0 and le_d > 0:
+                    ch_copy["ebegin"] = le_b
+                    ch_copy["edur"] = le_d
+                return ch_copy
+        sname = _get_service_name_safe(sref_clean)
+        ename = ""
+        if self._title_prefix and self.title_txt.startswith(self._title_prefix + " - "):
+            ename = self.title_txt[len(self._title_prefix) + 3 :].strip()
+        eb = int(self._epg_begin or 0)
+        ee = int(self._epg_end or 0)
+        ed = (ee - eb) if (eb > 0 and ee > eb) else 0
+        return {
+            "sref": sref_clean,
+            "name": sname,
+            "ename": ename,
+            "ebegin": eb,
+            "edur": ed,
+        }
+
+    def _trigger_remote_instant_rec(self, rec_ch):
+        if (
+            self._restored
+            or self.is_recording
+            or self._rec_dialog_open
+            or self.stream_box is None
+            or not isinstance(rec_ch, dict)
+            or not rec_ch.get("sref")
+        ):
+            return
+        self._rec_dialog_open = True
+        # Uvolnime tuner streamujiciho boxu a pozastavime hlidac po dobu nastaveni posunu casu
+        self._stop_zap_debounce_timer()
+        self._pending_zap_idx = None
+        self._pending_zap_ch = None
+        self._stream_gen += 1
+        self._stop_audio_check_timer()
+        self._stop_play_delay_timer()
+        self._stop_retry_check_timer()
+        self._stop_rec_guard_timer()
+        try:
+            self.session.nav.stopService()
+        except Exception:
+            pass
+
+        def _on_rec_cancel():
+            self._rec_dialog_open = False
+            if self._restored:
+                return
+            if self.guard_recording and self._rec_guard_timer is None:
+                try:
+                    self._rec_guard_timer = eTimer()
+                    self._rec_guard_timer.callback.append(self._check_remote_rec_guard)
+                    self._rec_guard_timer.start(5000, False)
+                except Exception:
+                    self._rec_guard_timer = None
+            self._stream_retry_count = 0
+            self._play_current_stream(with_delay=False, allow_retry=True)
+            self._show_bar()
+
+        def _on_rec_started(rec_spec):
+            self._rec_dialog_open = False
+            if self._restored:
+                return
+            self._switch_to_recorded_channel(rec_spec)
+
+        _start_instant_rec_from_bouquet_channel(
+            self.session,
+            self.stream_box,
+            rec_ch,
+            on_rec_started=_on_rec_started,
+            on_cancel=_on_rec_cancel,
+        )
+
     def keyRecord(self):
-        msg = (
-            "Recording during playback is not possible, stop playback (EXIT) first."
-            if self.is_recording
-            else "Stop the stream (Exit) and schedule the recording."
-        )
-        self.session.open(
-            MessageBox,
-            msg,
-            MessageBox.TYPE_INFO,
-            timeout=5,
-        )
+        if self._restored or self._bouquet_open or self._rec_dialog_open:
+            return
+        if self.is_recording:
+            self.session.open(
+                MessageBox,
+                "Recording during playback is not possible, stop playback (EXIT) first.",
+                MessageBox.TYPE_INFO,
+                timeout=5,
+            )
+            return
+        if self.stream_box is None or not self.target_sref:
+            self.session.open(
+                MessageBox,
+                "Stop the stream (Exit) and schedule the recording.",
+                MessageBox.TYPE_INFO,
+                timeout=5,
+            )
+            return
+        is_busy_rec = bool(self._is_remote_rec)
+        if not is_busy_rec:
+            try:
+                if get_remote_recording_info(self.stream_box)[0] != 0:
+                    is_busy_rec = True
+            except Exception:
+                pass
+        if is_busy_rec:
+            self.session.open(
+                MessageBox,
+                "Box %s is already recording!" % str(self.stream_box.get("name") or ""),
+                MessageBox.TYPE_INFO,
+                timeout=4,
+            )
+            return
+        rec_ch = self._build_current_stream_channel_dict()
+        if not rec_ch or not rec_ch.get("sref"):
+            self.session.open(
+                MessageBox,
+                "Stop the stream (Exit) and schedule the recording.",
+                MessageBox.TYPE_INFO,
+                timeout=5,
+            )
+            return
+        self._trigger_remote_instant_rec(rec_ch)
 
     def keyOpenBouquet(self):
         if (
@@ -7796,43 +7916,7 @@ class RemoteStreamPlayerScreen(Screen):
                 and isinstance(picked[1], dict)
                 and picked[1].get("sref")
             ):
-                rec_ch = picked[1]
-                # Uvolnime tuner vzdaleneho boxu a pozastavime hlidac po dobu nastaveni zaznamu
-                self._stream_gen += 1
-                self._stop_play_delay_timer()
-                self._stop_retry_check_timer()
-                self._stop_rec_guard_timer()
-                try:
-                    self.session.nav.stopService()
-                except Exception:
-                    pass
-
-                def _on_rec_cancel():
-                    if self._restored:
-                        return
-                    if self.guard_recording and self._rec_guard_timer is None:
-                        try:
-                            self._rec_guard_timer = eTimer()
-                            self._rec_guard_timer.callback.append(self._check_remote_rec_guard)
-                            self._rec_guard_timer.start(5000, False)
-                        except Exception:
-                            self._rec_guard_timer = None
-                    self._stream_retry_count = 0
-                    self._play_current_stream(with_delay=False, allow_retry=True)
-                    self._show_bar()
-
-                def _on_rec_started(rec_spec):
-                    if self._restored:
-                        return
-                    self._switch_to_recorded_channel(rec_spec)
-
-                _start_instant_rec_from_bouquet_channel(
-                    self.session,
-                    self.stream_box,
-                    rec_ch,
-                    on_rec_started=_on_rec_started,
-                    on_cancel=_on_rec_cancel,
-                )
+                self._trigger_remote_instant_rec(picked[1])
                 return
 
             if not isinstance(picked, dict) or not picked.get("sref"):
