@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.86 de
+# Remote Timer Select - ver.4.88 de
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.86"
+PLUGIN_VERSION = "4.88"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -110,14 +110,35 @@ REMOTE_LOCATIONS_CACHE = {}
 _TRUNCATED_INSTANT_RECS = {}
 
 
+_RESERVED_LOCAL_NAMES = {
+    "",
+    "l",
+    "local",
+    "localhost",
+    "lokal",
+    "tento",
+    "tento box",
+    "diese box",
+    "this box",
+}
+
+
+def _is_reserved_local_name(name_val):
+    return str(name_val or "").strip().lower() in _RESERVED_LOCAL_NAMES
+
+
+def _is_reserved_local_tag(tag_val):
+    return str(tag_val or "").strip().upper() == "L"
+
+
 def _get_default_local_box_name():
     try:
         hn = str(socket.gethostname() or "").strip()
-        if hn and hn.lower() != "localhost":
+        if hn and not _is_reserved_local_name(hn):
             return hn
     except Exception:
         pass
-    return "Local"
+    return ""
 
 
 def init_plugin_config():
@@ -3529,10 +3550,11 @@ def _derive_remote_tag(box_name, explicit_tag="", local_tag_val="", used_tags=No
     used = set(str(t or "").strip().upper() for t in (used_tags or []))
     used.add("L")
     ex = str(explicit_tag or "").strip()
-    if ex:
+    # Vzdalena znacka boxu NIKDY nesmi byt L (L je vyhrazeno pro mistni box na kazdem prijimaci)
+    if ex and not _is_reserved_local_tag(ex):
         return ex[:2]
     lt = str(local_tag_val or "").strip()
-    if lt and lt.upper() != "L" and lt.upper() not in used:
+    if lt and not _is_reserved_local_tag(lt) and lt.upper() not in used:
         return lt[:2]
     alnum = "".join(ch for ch in str(box_name or "").strip() if ch.isalnum()).upper()
     if len(alnum) >= 2 and alnum[:2] not in used:
@@ -3548,8 +3570,10 @@ def _derive_remote_tag(box_name, explicit_tag="", local_tag_val="", used_tags=No
 
 
 def _sanitize_cluster_boxes(raw_boxes):
-    # Ocisti a deduplikuje seznam boxu podle IP, seradi vzestupne podle posledniho oktetu IP
+    # Ocisti a deduplikuje seznam boxu podle IP, vzdy odstrani rezervovane nazvy Local a znacku L
+    # a seradi vzestupne podle posledniho oktetu IP
     by_ip = {}
+    used_tags = set(["L"])
     for item in (raw_boxes or []):
         if not isinstance(item, dict):
             continue
@@ -3565,13 +3589,20 @@ def _sanitize_cluster_boxes(raw_boxes):
         if port_v < 1 or port_v > 65535:
             port_v = 80
         name_v = str(item.get("name") or "").strip()[:40]
-        tag_v = str(item.get("tag") or "").strip()[:6]
+        if _is_reserved_local_name(name_v):
+            name_v = "Box%d" % parts[3]
+        raw_tag = str(item.get("tag") or "").strip()[:2]
+        if not raw_tag or _is_reserved_local_tag(raw_tag):
+            tag_v = _derive_remote_tag(name_v, explicit_tag="", local_tag_val="", used_tags=used_tags)
+        else:
+            tag_v = raw_tag
+        used_tags.add(tag_v.upper())
         user_v = str(item.get("user") or "").strip()[:64]
         pass_v = str(item.get("password") or "")[:64]
         by_ip[norm_ip] = {
             "ip": norm_ip,
-            "name": name_v or ("Box%d" % parts[3]),
-            "tag": tag_v or (name_v[:2].upper() if name_v else ("B%d" % (parts[3] % 10))),
+            "name": name_v,
+            "tag": tag_v,
             "port": port_v,
             "user": user_v,
             "password": pass_v,
@@ -3698,9 +3729,12 @@ def _apply_synced_boxes_config(cluster_boxes, my_ip, set_local_tag_l=True, trigg
 
 def _build_cluster_from_local_config():
     # Sestavi kompletni seznam vsech boxu (vcetne tohoto lokalniho) z aktualni konfigurace
+    # a zkontroluje, ze zadny box nebude rozeslan jako Local nebo se znackou L.
+    # Vraci (local_ip, cluster, self_entry, err_code, err_arg)
     cfg = config.plugins.remotetimerselect
     raw_entries = []
     first_ip = ""
+    slot_meta = []
     for idx in range(1, MAX_REMOTE_BOX_SLOTS + 1):
         b_cfg = getattr(cfg, "box%d" % idx, None)
         if b_cfg is None:
@@ -3710,11 +3744,14 @@ def _build_cluster_from_local_config():
             continue
         if not first_ip:
             first_ip = ip_s
+        b_name = str(b_cfg.name.value or "").strip()
+        b_tag = str(b_cfg.tag.value or "").strip()
+        slot_meta.append((idx, ip_s, b_name, b_tag))
         raw_entries.append(
             {
                 "ip": ip_s,
-                "name": str(b_cfg.name.value or "").strip() or ("Box%d" % idx),
-                "tag": str(b_cfg.tag.value or "").strip() or ("B%d" % idx),
+                "name": b_name or ("Box%d" % idx),
+                "tag": b_tag or ("B%d" % idx),
                 "port": int(b_cfg.port.value),
                 "user": str(b_cfg.user.value or "").strip(),
                 "password": str(b_cfg.password.value or ""),
@@ -3723,22 +3760,41 @@ def _build_cluster_from_local_config():
 
     local_ip = _get_local_lan_ip(first_ip)
     if not local_ip:
-        return "", []
+        return "", [], None, "NO_LOCAL_IP", None
 
-    has_self = any(b["ip"] == local_ip for b in raw_entries)
-    if not has_self:
+    # Kontrola vzdalenych slotu (nesmi mit Local ani znacku L)
+    self_in_slots = None
+    for idx, ip_s, b_name, b_tag in slot_meta:
+        if ip_s == local_ip:
+            self_in_slots = (idx, b_name, b_tag)
+            continue
+        if _is_reserved_local_name(b_name) or _is_reserved_local_tag(b_tag):
+            return local_ip, [], None, "BAD_REMOTE_BOX", idx
+
+    if self_in_slots is not None:
+        _s_idx, s_name, s_tag = self_in_slots
+        if _is_reserved_local_name(s_name):
+            return local_ip, [], None, "BAD_LOCAL_NAME", None
+        if _is_reserved_local_tag(s_tag):
+            return local_ip, [], None, "BAD_LOCAL_TAG", None
+    else:
+        raw_l_name = str(cfg.local_name.value or "").strip()
+        if _is_reserved_local_name(raw_l_name):
+            return local_ip, [], None, "BAD_LOCAL_NAME", None
+        raw_l_rtag = str(cfg.local_remote_tag.value or "").strip()
+        if _is_reserved_local_tag(raw_l_rtag):
+            return local_ip, [], None, "BAD_LOCAL_TAG", None
         used_tags = [b["tag"] for b in raw_entries]
-        l_name = str(cfg.local_name.value or "").strip() or _get_default_local_box_name()
         l_rtag = _derive_remote_tag(
-            l_name,
-            explicit_tag=str(cfg.local_remote_tag.value or "").strip(),
+            raw_l_name,
+            explicit_tag=raw_l_rtag,
             local_tag_val=str(cfg.local_tag.value or "").strip(),
             used_tags=used_tags,
         )
         raw_entries.append(
             {
                 "ip": local_ip,
-                "name": l_name,
+                "name": raw_l_name,
                 "tag": l_rtag,
                 "port": _get_local_openwebif_port(),
                 "user": "",
@@ -3747,7 +3803,8 @@ def _build_cluster_from_local_config():
         )
 
     cluster = _sanitize_cluster_boxes(raw_entries)
-    return local_ip, cluster
+    self_entry = next((b for b in cluster if b["ip"] == local_ip), None)
+    return local_ip, cluster, self_entry, "", None
 
 
 def _push_boxes_config_to_peer(target_box, cluster_boxes, sender_ip, timeout=5.0):
@@ -3869,6 +3926,7 @@ DETAILED_HELP_SECTIONS = [
             "LINKS / RECHTS - schaltet Ja/Nein-Optionen und Zahlenwerte um.",
             "GRÜN - speichert die Einstellungen und schließt das Fenster.",
             "GELB (Namen senden) - sendet Namen und IPs aller Boxen per Knopfdruck an alle anderen Boxen mit Plugin (jede Box erhält lokal L, andere Boxen werden aufsteigend nach dem letzten IP-Oktett sortiert).",
+            "Eigene Box vor dem Senden richtig ausfüllen: 'Kennung dieser Box' auf L lassen (jede Box ist für sich selbst lokal). Bei 'Name dieser Box für andere Boxen' den echten Namen eintragen (z. B. SF8008 oder Wohnzimmer, nicht Local) und bei 'Kennung dieser Box für andere' 1-2 Zeichen angeben (nicht L, oder leer lassen für Automatik). Die anderen Boxen sehen diese Box dann unter diesem Namen und dieser Kennung.",
             "BLAU (Plugin aktualisieren) - prüft und startet ein Plugin-Update von GitHub (aktualisiert eine Box oder alle Boxen gleichzeitig).",
             "ROT / EXIT - schließt die Einstellungen ohne Speichern."
         ]
@@ -4124,15 +4182,15 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             ),
             (
                 getConfigListEntry("\\c0055dd55" + "Kennung dieser Box (max. 2 Zeichen)", cfg.local_tag),
-                "Kurze Kennung (max. 2 Zeichen) im EPG und in der Timer-Übersicht für diese lokale Box (Standard: L).",
+                "Kurze Kennung (max. 2 Zeichen) für diese lokale Box (Standard L - jede Box ist für sich lokal).",
             ),
             (
-                getConfigListEntry("\\c0055dd55" + "Name dieser Box (zum Senden)", cfg.local_name),
-                "Name dieser Box, unter dem sie beim Senden mit der gelben Taste in die anderen Boxen eingetragen wird.",
+                getConfigListEntry("\\c0055dd55" + "Name dieser Box für andere Boxen", cfg.local_name),
+                "Name dieser Box, unter dem die anderen Boxen sie nach dem Senden sehen (nicht Local, z. B. SF8008 oder Wohnzimmer).",
             ),
             (
-                getConfigListEntry("\\c0055dd55" + "Kennung für andere Boxen (max. 2 Zeichen)", cfg.local_remote_tag),
-                "Kurze Kennung dieser Box für die anderen Boxen (leer = automatisch aus dem Namen).",
+                getConfigListEntry("\\c0055dd55" + "Kennung dieser Box für andere (nicht L)", cfg.local_remote_tag),
+                "Kurze Kennung (max. 2 Zeichen) für andere Boxen (nicht L; leer = automatisch aus dem Namen).",
             ),
             (
                 getConfigListEntry(" ", self._spacer_item),
@@ -4477,13 +4535,37 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         if self._sync_boxes_busy:
             return
         self._save_form_entries_only()
-        local_ip, cluster = _build_cluster_from_local_config()
-        if not local_ip:
+        local_ip, cluster, self_entry, err_code, err_arg = _build_cluster_from_local_config()
+        if err_code == "NO_LOCAL_IP" or not local_ip:
             self.session.open(
                 MessageBox,
                 "Lokale IP-Adresse dieser Box konnte nicht ermittelt werden.",
                 MessageBox.TYPE_ERROR,
                 timeout=5,
+            )
+            return
+        if err_code == "BAD_LOCAL_NAME":
+            self.session.open(
+                MessageBox,
+                "Bitte zuerst 'Name dieser Box für andere Boxen' ausfüllen (z. B. SF8008 oder Wohnzimmer)!\nDarf nicht leer oder 'Local' sein, da jede Box für sich selbst lokal (L) ist.",
+                MessageBox.TYPE_INFO,
+                timeout=7,
+            )
+            return
+        if err_code == "BAD_LOCAL_TAG":
+            self.session.open(
+                MessageBox,
+                "Im Feld 'Kennung dieser Box für andere' darf nicht 'L' stehen!\nL ist immer für die lokale Box reserviert — bitte andere Kennung (z. B. V, SF) eingeben oder leer lassen.",
+                MessageBox.TYPE_INFO,
+                timeout=7,
+            )
+            return
+        if err_code == "BAD_REMOTE_BOX":
+            self.session.open(
+                MessageBox,
+                "Bei Box %d darf weder der Name 'Local' noch die Kennung 'L' verwendet werden!\nDie Kennung L ist auf jeder Box für die lokale Box reserviert." % int(err_arg or 1),
+                MessageBox.TYPE_INFO,
+                timeout=7,
             )
             return
         targets = [b for b in cluster if b["ip"] != local_ip]
@@ -4496,19 +4578,24 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             )
             return
 
-        # Usporadame Box 1..4 podle posledniho trojcisli IP i na tomto odesilajicim boxu
+        # Usporadame Box 1..4 podle posledniho trojcisli IP a nastavime L pro lokalni box i zde
         _apply_synced_boxes_config(
             cluster,
             my_ip=local_ip,
-            set_local_tag_l=False,
+            set_local_tag_l=True,
             trigger_bg_sync=False,
         )
         self._refresh_setup_list()
 
+        self_summary = (
+            "%s [%s] (%s)" % (self_entry["name"], self_entry["tag"], self_entry["ip"])
+            if isinstance(self_entry, dict)
+            else local_ip
+        )
         target_summary = ", ".join(
             "%s [%s] (%s)" % (b["name"], b["tag"], b["ip"]) for b in targets
         )
-        confirm_msg = "Namen und IPs (%d Boxen) an alle Zielboxen senden?\n(Auf jeder Box wird die eigene Box als L markiert und die anderen aufsteigend nach dem letzten IP-Oktett sortiert.)\n\nZiele: %s" % (len(cluster), target_summary)
+        confirm_msg = "Namen und IPs (%d Boxen) an alle Zielboxen senden?\n(Jede Box erhält für sich L und die anderen werden aufsteigend nach dem letzten IP-Oktett sortiert.)\n\nDiese Box wird auf anderen Boxen gespeichert als:\n  %s\n\nZiele: %s" % (len(cluster), self_summary, target_summary)
 
         def _on_confirm(answer):
             if answer:
