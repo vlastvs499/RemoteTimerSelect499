@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.90 cz
+# Remote Timer Select - ver.4.91 cz
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.90"
+PLUGIN_VERSION = "4.91"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -3389,12 +3389,27 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, _get_local_audio_pref_payload())
             return
 
+        if parsed.path == "/rt499_movedirs":
+            sender_ip = self.client_address[0] if self.client_address else ""
+            if not _is_private_lan_ip(sender_ip):
+                self.send_response(403)
+                self.end_headers()
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            q_path = (qs.get("path") or [""])[0]
+            try:
+                dirs, cdir = _collect_move_folders_for_source("LOCAL", q_path, None)
+                self._send_json(200, {"ok": bool(dirs), "dirs": dirs, "cur_dir": cdir})
+            except Exception as mde:
+                self._send_json(200, {"ok": False, "dirs": [], "cur_dir": "", "err": str(mde)})
+            return
+
         self.send_response(404)
         self.end_headers()
 
     def do_POST(self):
         req_path = self.path.split("?", 1)[0]
-        if req_path not in ("/rt499_dirs", "/rt499_recstats", "/rt499_update", "/rt499_sync_timers", "/rt499_hello", "/rt499_sync_boxes", "/rt499_moverec", "/rt499_updatetimerpath"):
+        if req_path not in ("/rt499_dirs", "/rt499_recstats", "/rt499_update", "/rt499_sync_timers", "/rt499_hello", "/rt499_sync_boxes", "/rt499_moverec", "/rt499_updatetimerpath", "/rt499_deleterec"):
             self.send_response(404)
             self.end_headers()
             return
@@ -3466,10 +3481,36 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
                     t_spec = data if isinstance(data, dict) else {}
                     nd = str(t_spec.get("new_dirname") or "").strip()
                     nf = str(t_spec.get("new_filename") or "").strip()
-                    ok_u = _update_local_timer_path_raw(_GLOBAL_SESSION, t_spec, nd, nf)
-                    self._send_json(200, {"ok": bool(ok_u)})
+                    resolved_dir, resolved_fn = _resolve_moved_path_on_local_box(t_spec, nd, nf)
+                    ok_u = _update_local_timer_path_raw(
+                        _GLOBAL_SESSION, t_spec, resolved_dir, resolved_fn
+                    )
+                    self._send_json(
+                        200,
+                        {
+                            "ok": bool(ok_u),
+                            "dirname": resolved_dir,
+                            "filename": resolved_fn,
+                        },
+                    )
                 except Exception as ue:
                     self._send_json(200, {"ok": False, "err": str(ue)})
+                return
+            if req_path == "/rt499_deleterec":
+                try:
+                    f_p = str(data.get("file") or "").strip() if isinstance(data, dict) else ""
+                    if (
+                        not f_p.startswith("/")
+                        or "/../" in f_p
+                        or f_p.endswith("/..")
+                        or not f_p.lower().endswith(".ts")
+                    ):
+                        self._send_json(200, {"ok": False, "err": "Invalid path"})
+                        return
+                    ok_d = _delete_local_ts_files_threadsafe(f_p)
+                    self._send_json(200, {"ok": bool(ok_d)})
+                except Exception as de:
+                    self._send_json(200, {"ok": False, "err": str(de)})
                 return
             if req_path == "/rt499_update":
                 rem_ts = int(data.get("remote_ts") or 0) if isinstance(data, dict) else 0
@@ -9595,10 +9636,16 @@ def _resolve_same_folder_for_target_box(timer_item, target_box):
     # Prelozi puvodni slozku zaznamu na odpovidajici cestu na cilovem boxu (stejna fyzicka slozka)
     _ts, _bn, dir_part, rel_sub = _extract_timer_rel_info(timer_item)
     orig_dir = _normalize_dir_path(timer_item.get("dirname") or dir_part or "")
+    rel_cands = []
+    if rel_sub:
+        rel_cands.append(rel_sub)
+    for rc in _extract_rel_sub_candidates(orig_dir):
+        if rc not in rel_cands:
+            rel_cands.append(rc)
 
     if target_box is None:
         local_roots = []
-        for r in _get_local_hdd_roots():
+        for r in _get_all_local_media_roots():
             nr = _normalize_dir_path(r)
             if nr and nr not in local_roots:
                 local_roots.append(nr)
@@ -9614,24 +9661,26 @@ def _resolve_same_folder_for_target_box(timer_item, target_box):
             if m_fs not in _VIRTUAL_STORAGE_FS and best_mp not in ("/", "/media/", "/mnt/", "/media/net/"):
                 return orig_dir
 
-        if rel_sub:
-            for r in local_roots:
-                cand = _normalize_dir_path(r + rel_sub)
-                if cand and os.path.isdir(cand):
-                    return cand
-            suffix = "/" + rel_sub
-            suffix_low = suffix.lower()
-            for cd in cached_dirs:
-                ncd = _normalize_dir_path(cd)
-                if ncd.endswith(suffix) and os.path.isdir(ncd):
-                    return ncd
-            for cd in cached_dirs:
-                ncd = _normalize_dir_path(cd)
-                if ncd.lower().endswith(suffix_low) and os.path.isdir(ncd):
-                    return ncd
+        if rel_cands:
+            for rc in rel_cands:
+                for r in local_roots:
+                    cand = _normalize_dir_path(r + rc)
+                    if cand and os.path.isdir(cand):
+                        return cand
+                suffix = "/" + rc
+                suffix_low = suffix.lower()
+                for cd in cached_dirs:
+                    ncd = _normalize_dir_path(cd)
+                    if ncd.endswith(suffix) and os.path.isdir(ncd):
+                        return ncd
+                for cd in cached_dirs:
+                    ncd = _normalize_dir_path(cd)
+                    if ncd.lower().endswith(suffix_low) and os.path.isdir(ncd):
+                        return ncd
+            primary_rel = rel_cands[0]
             for r in local_roots:
                 if os.path.isdir(r):
-                    cand = _normalize_dir_path(r + rel_sub)
+                    cand = _normalize_dir_path(r + primary_rel)
                     try:
                         os.makedirs(cand, exist_ok=True)
                         if os.path.isdir(cand):
@@ -9672,15 +9721,16 @@ def _resolve_same_folder_for_target_box(timer_item, target_box):
     if orig_dir and orig_dir in all_rem:
         return orig_dir
 
-    if rel_sub:
-        suffix = "/" + rel_sub
-        suffix_low = suffix.lower()
-        for d in all_rem:
-            if d.endswith(suffix):
-                return d
-        for d in all_rem:
-            if d.lower().endswith(suffix_low):
-                return d
+    if rel_cands:
+        for rc in rel_cands:
+            suffix = "/" + rc
+            suffix_low = suffix.lower()
+            for d in all_rem:
+                if d.endswith(suffix):
+                    return d
+            for d in all_rem:
+                if d.lower().endswith(suffix_low):
+                    return d
         base_root = ""
         if rem_roots:
             base_root = rem_roots[0]
@@ -9692,7 +9742,7 @@ def _resolve_same_folder_for_target_box(timer_item, target_box):
             except Exception:
                 base_root = ""
         if base_root:
-            return _normalize_dir_path(base_root + rel_sub)
+            return _normalize_dir_path(base_root + rel_cands[0])
         return orig_dir or None
 
     # Puvodni slozka byla primo koren movie/ -> vybereme koren movie/ na cilovem boxu
@@ -9939,9 +9989,51 @@ def _update_local_timer_path_raw(session, timer_spec, new_dirname, new_filename)
     return True
 
 
+def _resolve_moved_path_on_local_box(timer_spec, new_dirname, new_filename):
+    # Prelozi presunutou cestu na skutecny lokalni mount tohoto boxu (vcetne ruznych nazvu mountu)
+    nd = _normalize_dir_path(new_dirname)
+    fn_raw = str(new_filename or "").strip()
+    base_no_ext = ""
+    if fn_raw:
+        fn_clean = fn_raw[:-3] if fn_raw.lower().endswith(".ts") else fn_raw
+        base_no_ext = os.path.basename(fn_clean)
+
+    # 1. Pokud soubor primo existuje na predane ceste, neni co prekladat
+    if fn_raw and fn_raw.startswith("/"):
+        cand_ts = fn_raw if fn_raw.lower().endswith(".ts") else (fn_raw + ".ts")
+        if os.path.isfile(cand_ts):
+            r_dir = _normalize_dir_path(os.path.dirname(cand_ts))
+            return r_dir, cand_ts[:-3]
+
+    # 2. Dohledani presunuteho .ts souboru napric vsemi lokalnimi a sitovymi mounty tohoto boxu
+    probe_timer = {
+        "filename": fn_raw,
+        "dirname": nd,
+        "name": str((timer_spec or {}).get("name") or ""),
+        "begin": int((timer_spec or {}).get("begin") or 0),
+        "end": int((timer_spec or {}).get("end") or 0),
+    }
+    found_ts, _is_net, _srv = _find_recording_on_local_fs(
+        probe_timer, physical_only=False, allow_deep_scan=True
+    )
+    if found_ts and found_ts.startswith("/"):
+        r_dir = _normalize_dir_path(os.path.dirname(found_ts))
+        r_fn = found_ts[:-3] if found_ts.lower().endswith(".ts") else found_ts
+        return r_dir, r_fn
+
+    # 3. Zaloha: preklad slozky podle lokalnich mountu
+    mapped_dir = _resolve_same_folder_for_target_box({"dirname": nd, "filename": fn_raw}, None)
+    if mapped_dir:
+        m_dir = _normalize_dir_path(mapped_dir)
+        m_fn = (m_dir + base_no_ext) if (m_dir and base_no_ext) else fn_raw
+        return m_dir, m_fn
+
+    return nd, fn_raw
+
+
 def _push_remote_timer_path_update(box, timer_item, new_dirname, new_filename, timeout=4.0):
     if not box or not box.get("ip"):
-        return False
+        return False, "", ""
     url = "http://%s:%d/rt499_updatetimerpath" % (box["ip"], HDD_DIRS_SYNC_PORT)
     body = json.dumps(
         {
@@ -9963,9 +10055,15 @@ def _push_remote_timer_path_update(box, timer_item, new_dirname, new_filename, t
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read(8192)
         data = json.loads(raw.decode("utf-8", errors="ignore"))
-        return bool(isinstance(data, dict) and data.get("ok"))
+        if isinstance(data, dict) and data.get("ok"):
+            return (
+                True,
+                str(data.get("dirname") or "").strip(),
+                str(data.get("filename") or "").strip(),
+            )
+        return False, "", ""
     except Exception:
-        return False
+        return False, "", ""
 
 
 def _move_remote_recording_via_sync(host_box, src_ts_path, dest_dir, timeout=20.0):
@@ -9998,24 +10096,41 @@ def _move_remote_recording_via_sync(host_box, src_ts_path, dest_dir, timeout=20.
 
 
 def _collect_move_folders_for_source(mode, ts_path, host_box):
-    # Sestavi seznam vsech slozek na stejnem disku/korenu, kde lezi presouvany zaznam
-    cur_dir = _normalize_dir_path(os.path.dirname(ts_path)) if ts_path else ""
+    # Sestavi seznam vsech slozek na stejnem disku/mountu, kde lezi presouvany zaznam
+    raw_p = str(ts_path or "").strip()
+    if not raw_p:
+        return [], ""
+    if raw_p.endswith("/"):
+        cur_dir = _normalize_dir_path(raw_p)
+    else:
+        cur_dir = _normalize_dir_path(os.path.dirname(raw_p))
     if not cur_dir:
         return [], ""
 
     if mode == "LOCAL":
         roots = []
-        for r in _get_local_hdd_roots():
-            nr = _normalize_dir_path(r)
-            if nr and nr not in roots:
-                roots.append(nr)
+
+        def _add_root(p):
+            np = _normalize_dir_path(p)
+            if np and np not in roots:
+                roots.append(np)
+
+        for r in _get_all_local_media_roots():
+            _add_root(r)
         with _HDD_DIRS_LOCK:
             for r in HDD_DIRS_CACHE.get("local_roots", []):
-                nr = _normalize_dir_path(r)
-                if nr and nr not in roots:
-                    roots.append(nr)
+                _add_root(r)
             cached_dirs = list(HDD_DIRS_CACHE.get("local_dirs", []))
 
+        # Pridame skutecny mount point cur_dir z /proc/mounts (funguje pro USB, NFS i CIFS bez /movie/)
+        _is_net, _srv_ip, _fs, best_mp = _detect_mount_info(cur_dir)
+        if best_mp and best_mp not in ("/", "/media/", "/mnt/", "/media/net/", "/mnt/net/"):
+            mv_mp = _normalize_dir_path(best_mp + "movie/")
+            if mv_mp and (cur_dir == mv_mp or cur_dir.startswith(mv_mp)):
+                _add_root(mv_mp)
+            _add_root(best_mp)
+
+        # Vybereme nejspecifictejsi koren (napr. /media/hdd/movie/ nad /media/hdd/)
         match_root = ""
         for r in sorted(roots, key=len, reverse=True):
             if cur_dir == r or cur_dir.startswith(r):
@@ -10032,14 +10147,21 @@ def _collect_move_folders_for_source(mode, ts_path, host_box):
                 or _normalize_dir_path(d).startswith(match_root)
             )
         ]
-        # Pokud cache neobsahuje podslozky nebo je picker vypnuty, naskenujeme koren primo
+        # Pokud cache neobsahuje podslozky nebo jde o jiny mount, naskenujeme koren primo
         if len(dirs) <= 1 and os.path.isdir(match_root):
             try:
-                scanned = _scan_hdd_dirs_for_roots([match_root])
+                scanned = _deep_scan_local_dirs([match_root], max_depth=4, max_dirs=HDD_DIRS_MAX_COUNT)
                 if scanned:
                     dirs = scanned
             except Exception:
                 pass
+            if len(dirs) <= 1:
+                try:
+                    scanned2 = _scan_hdd_dirs_for_roots([match_root])
+                    if scanned2:
+                        dirs = scanned2
+                except Exception:
+                    pass
         if match_root and match_root not in dirs:
             dirs.insert(0, match_root)
         elif match_root in dirs:
@@ -10049,7 +10171,28 @@ def _collect_move_folders_for_source(mode, ts_path, host_box):
             dirs.append(cur_dir)
         return _sanitize_dir_list(dirs, max_items=HDD_DIRS_MAX_COUNT), cur_dir
 
-    # REMOTE mode: nacteme slozky ze vzdaleneho HDD serveru
+    # REMOTE mode: nejprve se zeptame primo host_boxu pres /rt499_movedirs (funguje pro jakykoli mount/NAS/USB)
+    if host_box and host_box.get("ip"):
+        try:
+            url_md = "http://%s:%d/rt499_movedirs?%s" % (
+                host_box["ip"],
+                HDD_DIRS_SYNC_PORT,
+                urllib.parse.urlencode({"path": raw_p}),
+            )
+            req_md = urllib.request.Request(url_md, method="GET")
+            with urllib.request.urlopen(req_md, timeout=4.0) as resp:
+                raw_md = resp.read(131072)
+            md_data = json.loads(raw_md.decode("utf-8", errors="ignore"))
+            if isinstance(md_data, dict) and md_data.get("ok") and isinstance(md_data.get("dirs"), list) and md_data["dirs"]:
+                md_dirs = _sanitize_dir_list(md_data["dirs"], max_items=HDD_DIRS_MAX_COUNT)
+                md_cur = _normalize_dir_path(md_data.get("cur_dir") or cur_dir) or cur_dir
+                if md_cur not in md_dirs:
+                    md_dirs.append(md_cur)
+                return md_dirs, md_cur
+        except Exception:
+            pass
+
+    # Zaloha pro starsi boxy bez /rt499_movedirs
     rem_roots = []
     rem_dirs = []
     if host_box and host_box.get("ip"):
@@ -12353,11 +12496,16 @@ class CombinedTimersScreen(Screen):
                 t_new_dir = _normalize_dir_path(t_new_dir)
                 t_new_fn = (t_new_dir + base_no_ext) if (t_new_dir and base_no_ext) else ""
 
-                # Aktualizace casovace na vzdalenem boxu (lokalni se provede v hlavnim vlakne v _on_move_done)
+                # Aktualizace casovace na vzdalenem boxu (vzdaleny box si cestu overi proti svym mountum)
                 if not t_item.get("is_local") and t_item.get("box"):
-                    _push_remote_timer_path_update(
+                    _ok_u, rem_res_dir, rem_res_fn = _push_remote_timer_path_update(
                         t_item["box"], t_item, t_new_dir, t_new_fn, timeout=4.0
                     )
+                    if _ok_u:
+                        if rem_res_dir:
+                            t_new_dir = _normalize_dir_path(rem_res_dir)
+                        if rem_res_fn:
+                            t_new_fn = rem_res_fn
 
                 mv_state["new_ts_path"] = new_ts
                 mv_state["timer_new_dir"] = t_new_dir
@@ -18325,7 +18473,7 @@ def _delete_recording_for_timer(timer_item):
     # 1. Lokalni HDD nebo pripojeny sitovy mount (vcetne podslozek a zalohy pres .ts.meta)
     try:
         local_ts, _is_net, _srv_ip = _find_recording_on_local_fs(
-            timer_item, physical_only=False
+            timer_item, physical_only=False, allow_deep_scan=True
         )
         if local_ts and _delete_local_ts_files_threadsafe(local_ts):
             return True, "Nahrávka smazána"
@@ -18358,6 +18506,22 @@ def _delete_recording_for_timer(timer_item):
             statetext = _xml_text(root, "e2statetext", "Bez odpovědi")
             if state_ok:
                 return True, statetext
+            # Zaloha pro libovolny mount pres port 49980 (/rt499_deleterec)
+            try:
+                del_url = "http://%s:%d/rt499_deleterec" % (target_box["ip"], HDD_DIRS_SYNC_PORT)
+                del_body = json.dumps({"file": ts_p}).encode("utf-8")
+                del_req = urllib.request.Request(
+                    del_url,
+                    data=del_body,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(del_req, timeout=5.0) as d_resp:
+                    d_data = json.loads(d_resp.read(8192).decode("utf-8", errors="ignore"))
+                if isinstance(d_data, dict) and d_data.get("ok"):
+                    return True, "Nahrávka smazána"
+            except Exception:
+                pass
     except Exception:
         pass
 
