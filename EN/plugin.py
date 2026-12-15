@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.89 en
+# Remote Timer Select - ver.4.90 en
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.89"
+PLUGIN_VERSION = "4.90"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -960,11 +960,224 @@ def _get_timer_entry_filename(timer_obj):
     return ""
 
 
-def _find_recording_on_local_fs(timer_item, physical_only=False):
+_MOUNT_SKIP_FS = {
+    "autofs", "tmpfs", "devtmpfs", "proc", "sysfs", "cgroup", "cgroup2",
+    "squashfs", "overlay", "rpc_pipefs", "debugfs", "tracefs", "devpts",
+    "mqueue", "hugetlbfs", "fusectl", "securityfs", "pstore", "configfs",
+}
+_GENERIC_MOUNT_SEGS = {
+    "media", "mnt", "net", "autofs", "hdd", "usb", "cf", "sd", "mmc",
+    "movie", "movies", "share", "public", "harddisk", "disk", "nas", "storage",
+}
+
+
+def _get_all_local_media_roots(mounts_file="/proc/mounts"):
+    # Vrati vychozi cesty OpenATV plus vsechny pripojene lokalni i sitove mounty v /media/ a /mnt/
+    roots = []
+
+    def _add(p):
+        np = _normalize_dir_path(p)
+        if np and np not in roots:
+            roots.append(np)
+
+    for r in _get_local_hdd_roots():
+        _add(r)
+
+    try:
+        with open(mounts_file, "r") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                m_mp = parts[1].replace("\040", " ")
+                m_fs = parts[2].lower()
+                if m_fs in _MOUNT_SKIP_FS:
+                    continue
+                mp_norm = _normalize_dir_path(m_mp)
+                if not mp_norm:
+                    continue
+                if not (mp_norm.startswith("/media/") or mp_norm.startswith("/mnt/")):
+                    continue
+                mv_sub = mp_norm + "movie/"
+                try:
+                    if os.path.isdir(mv_sub):
+                        _add(mv_sub)
+                except Exception:
+                    pass
+                _add(mp_norm)
+    except Exception:
+        pass
+    return roots
+
+
+def _extract_rel_sub_candidates(dir_part, mounts_file="/proc/mounts"):
+    # Z libovolne cesty vytvori seznam moznych relativnich podslozek nezavisle na nazvu mountu
+    if not dir_part:
+        return []
+    nd = _normalize_dir_path(dir_part)
+    if not nd:
+        return []
+
+    cands = []
+
+    def _add_rel(sub_str):
+        clean = str(sub_str or "").strip("/")
+        if clean:
+            val = clean + "/"
+            if val not in cands:
+                cands.append(val)
+
+    low_dir = nd.lower()
+    mv_pos = low_dir.rfind("/movie/")
+    if mv_pos >= 0:
+        _add_rel(nd[mv_pos + 7:])
+
+    known_roots = []
+    with _HDD_DIRS_LOCK:
+        known_roots.extend(HDD_DIRS_CACHE.get("local_roots", []))
+        for info in HDD_DIRS_CACHE.get("remote", {}).values():
+            if isinstance(info, dict):
+                known_roots.extend(info.get("roots", []))
+    try:
+        with open(mounts_file, "r") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                m_mp = _normalize_dir_path(parts[1].replace("\040", " "))
+                if m_mp and (m_mp.startswith("/media/") or m_mp.startswith("/mnt/")):
+                    known_roots.append(m_mp)
+                    known_roots.append(m_mp + "movie/")
+    except Exception:
+        pass
+
+    for kr in sorted(_sanitize_dir_list(known_roots, max_items=60), key=len, reverse=True):
+        if nd == kr:
+            break
+        if nd.startswith(kr):
+            _add_rel(nd[len(kr):])
+
+    # Univerzalni zaloha pro cizi mount bez /movie/ (napr. /media/net/HarddiskSF8008/Filmy/Akcni/)
+    segs = [s for s in nd.strip("/").split("/") if s]
+    if len(segs) >= 2:
+        # Preskocime typicky mount prefix (/media/net/<share>/ nebo /mnt/net/<share>/ nebo /media/<dev>/)
+        if segs[0].lower() in ("media", "mnt"):
+            if len(segs) >= 4 and segs[1].lower() in ("net", "autofs"):
+                _add_rel("/".join(segs[3:]))
+            elif len(segs) >= 3:
+                _add_rel("/".join(segs[2:]))
+        # Posledni 1 az 3 slozky, pokud prvni z nich neni obecny nazev mountu
+        for tail_n in (3, 2, 1):
+            if len(segs) >= tail_n:
+                tail = segs[-tail_n:]
+                if tail[0].lower() not in _GENERIC_MOUNT_SEGS:
+                    _add_rel("/".join(tail))
+
+    return cands
+
+
+def _deep_scan_local_dirs(target_roots, max_depth=4, max_dirs=300):
+    # Bezpecne dohledani podslozek bez smycek symlinku pro pripady vypnute cache slozek
+    found_dirs = []
+    seen_real = set()
+    queue = []
+    for r in target_roots:
+        nr = _normalize_dir_path(r)
+        if not nr or not os.path.isdir(nr):
+            continue
+        try:
+            rp = os.path.realpath(nr)
+        except Exception:
+            rp = nr
+        if rp in seen_real:
+            continue
+        seen_real.add(rp)
+        queue.append((nr, 0))
+        found_dirs.append(nr)
+
+    while queue and len(found_dirs) < max_dirs:
+        cur_d, depth = queue.pop(0)
+        if depth >= max_depth:
+            continue
+        try:
+            with os.scandir(cur_d) as it:
+                for entry in it:
+                    if not entry.name or entry.name.startswith("."):
+                        continue
+                    try:
+                        if not entry.is_dir(follow_symlinks=False):
+                            continue
+                    except Exception:
+                        continue
+                    sub_d = _normalize_dir_path(entry.path)
+                    if not sub_d:
+                        continue
+                    try:
+                        rp = os.path.realpath(sub_d)
+                    except Exception:
+                        rp = sub_d
+                    if rp in seen_real:
+                        continue
+                    seen_real.add(rp)
+                    found_dirs.append(sub_d)
+                    queue.append((sub_d, depth + 1))
+                    if len(found_dirs) >= max_dirs:
+                        break
+        except Exception:
+            continue
+    return found_dirs
+
+
+def _lookup_local_timer_filename_fallback(q_timer):
+    # Dohleda skutecny Filename/PVRFilename a dirname z mistniho RecordTimer (pro OpenATV 8.0 / chybejici e2filename)
+    if not isinstance(q_timer, dict):
+        return "", ""
+    try:
+        nav = getattr(NavigationInstance, "instance", None)
+        rec_timer = getattr(nav, "RecordTimer", None) if nav is not None else None
+        if rec_timer is None:
+            return "", ""
+        t_name = str(q_timer.get("name") or "").strip().lower()
+        t_begin = int(q_timer.get("begin") or 0)
+        t_end = int(q_timer.get("end") or 0)
+        if not t_name and t_begin <= 0:
+            return "", ""
+        all_objs = list(getattr(rec_timer, "processed_timers", [])) + list(
+            getattr(rec_timer, "timer_list", [])
+        )
+        for cand in all_objs:
+            try:
+                cb = int(getattr(cand, "begin", 0) or 0)
+                ce = int(getattr(cand, "end", 0) or 0)
+                cn = str(getattr(cand, "name", "") or "").strip().lower()
+                if t_begin > 0 and abs(cb - t_begin) > 60:
+                    continue
+                if t_end > 0 and abs(ce - t_end) > 60:
+                    continue
+                if t_name and cn != t_name:
+                    continue
+                fn = _get_timer_entry_filename(cand)
+                dn = str(getattr(cand, "dirname", "") or "").strip()
+                if fn or dn:
+                    return fn, dn
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return "", ""
+
+
+def _find_recording_on_local_fs(timer_item, physical_only=False, allow_deep_scan=False):
     ts_path, basename, dir_part, rel_sub = _extract_timer_rel_info(timer_item)
+    rel_cands = []
+    if rel_sub:
+        rel_cands.append(rel_sub)
+    for rc in _extract_rel_sub_candidates(dir_part):
+        if rc not in rel_cands:
+            rel_cands.append(rc)
 
     raw_roots = []
-    for r in _get_local_hdd_roots():
+    for r in _get_all_local_media_roots():
         nr = _normalize_dir_path(r)
         if nr and nr not in raw_roots:
             raw_roots.append(nr)
@@ -990,7 +1203,7 @@ def _find_recording_on_local_fs(timer_item, physical_only=False):
     if physical_only and not target_roots:
         return "", True, net_srv_ip
 
-    # Sestaveni prioritniho seznamu cilovych adresaru
+    # Sestaveni prioritniho seznamu cilovych adresaru napric vsemi mounty
     cand_dirs = []
 
     def _add_cand(d):
@@ -1005,8 +1218,8 @@ def _find_recording_on_local_fs(timer_item, physical_only=False):
     if dir_part:
         _add_cand(dir_part)
     for r in target_roots:
-        if rel_sub:
-            _add_cand(r + rel_sub)
+        for rc in rel_cands:
+            _add_cand(r + rc)
         _add_cand(r)
 
     # 1. Rychla kontrola podle presneho nazvu souboru (stat ~1 ms)
@@ -1032,11 +1245,28 @@ def _find_recording_on_local_fs(timer_item, physical_only=False):
             if os.path.isfile(cand_file):
                 return cand_file, False, net_srv_ip
 
-    # 2. Zaloha podle .ts.meta v cilove a korenove slozce (pokud chybi Filename)
+    # 1b. Hluboke prohledani podslozek (kdyz je vypnuty picker nebo se lisi struktura mountu)
+    deep_dirs = []
+    if allow_deep_scan and target_roots:
+        deep_dirs = _deep_scan_local_dirs(target_roots, max_depth=4, max_dirs=300)
+        if basename:
+            for ddir in deep_dirs:
+                if ddir in cand_dirs:
+                    continue
+                cand_file = ddir + basename
+                if os.path.isfile(cand_file):
+                    return cand_file, False, net_srv_ip
+
+    # 2. Zaloha podle .ts.meta v cilove, korenove a pripadne hluboce naskenovane slozce
     target_name = str(timer_item.get("name") or "").strip().lower()
     target_begin = int(timer_item.get("begin") or 0)
     if target_name:
-        for sdir in cand_dirs:
+        meta_dirs = list(cand_dirs)
+        if allow_deep_scan and deep_dirs:
+            for ddir in deep_dirs:
+                if ddir not in meta_dirs:
+                    meta_dirs.append(ddir)
+        for sdir in meta_dirs:
             if not os.path.isdir(sdir):
                 continue
             try:
@@ -2915,8 +3145,98 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _serve_ts_stream(self, parsed, head_only=False):
+        sender_ip = self.client_address[0] if self.client_address else ""
+        if not _is_private_lan_ip(sender_ip):
+            self.send_response(403)
+            self.end_headers()
+            return
+        qs = urllib.parse.parse_qs(parsed.query)
+        raw_file = (qs.get("file") or [""])[0]
+        f_path = str(raw_file or "").strip()
+        if (
+            not f_path.startswith("/")
+            or "/../" in f_path
+            or f_path.endswith("/..")
+            or not f_path.lower().endswith(".ts")
+            or not os.path.isfile(f_path)
+        ):
+            self.send_response(404)
+            self.end_headers()
+            return
+        try:
+            total_sz = int(os.path.getsize(f_path))
+        except Exception:
+            self.send_response(404)
+            self.end_headers()
+            return
+
+        start = 0
+        end = max(0, total_sz - 1)
+        is_partial = False
+        rng_hdr = str(self.headers.get("Range") or "").strip()
+        if rng_hdr.lower().startswith("bytes=") and total_sz > 0:
+            try:
+                spec = rng_hdr[6:].split(",", 1)[0].strip()
+                p_start, p_end = spec.split("-", 1)
+                if p_start == "":
+                    suffix = int(p_end)
+                    start = max(0, total_sz - suffix)
+                    end = total_sz - 1
+                else:
+                    start = int(p_start)
+                    end = int(p_end) if p_end else (total_sz - 1)
+                if start < 0 or start >= total_sz or end < start:
+                    self.send_response(416)
+                    self.send_header("Content-Range", "bytes */%d" % total_sz)
+                    self.end_headers()
+                    return
+                if end >= total_sz:
+                    end = total_sz - 1
+                is_partial = True
+            except Exception:
+                start = 0
+                end = max(0, total_sz - 1)
+                is_partial = False
+
+        content_len = (end - start + 1) if total_sz > 0 else 0
+        self.send_response(206 if is_partial else 200)
+        self.send_header("Content-Type", "video/mp2t")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(content_len))
+        if is_partial:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, total_sz))
+        self.end_headers()
+        if head_only or content_len <= 0:
+            return
+
+        try:
+            with open(f_path, "rb") as f:
+                if start > 0:
+                    f.seek(start)
+                rem = content_len
+                while rem > 0:
+                    chunk = f.read(min(262144, rem))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    rem -= len(chunk)
+        except Exception:
+            pass
+
+    def do_HEAD(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/rt499_stream":
+            self._serve_ts_stream(parsed, head_only=True)
+            return
+        self.send_response(404)
+        self.end_headers()
+
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/rt499_stream":
+            self._serve_ts_stream(parsed, head_only=False)
+            return
         if parsed.path == "/rt499_dirs":
             with _HDD_DIRS_LOCK:
                 payload = {
@@ -2945,6 +3265,7 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
                 q_end = int((qs.get("end") or ["0"])[0])
             except Exception:
                 q_end = 0
+            q_allow_any = str((qs.get("allow_any") or ["0"])[0]).strip() == "1"
             q_timer = {
                 "filename": q_fn,
                 "dirname": q_dir,
@@ -2952,10 +3273,30 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
                 "begin": q_begin,
                 "end": q_end,
             }
+            if not q_fn:
+                loc_fn, loc_dir = _lookup_local_timer_filename_fallback(q_timer)
+                if loc_fn:
+                    q_timer["filename"] = loc_fn
+                if loc_dir and not q_dir:
+                    q_timer["dirname"] = loc_dir
             found_path, is_net, hdd_host_ip = _find_recording_on_local_fs(
                 q_timer,
-                physical_only=True,
+                physical_only=(not q_allow_any),
+                allow_deep_scan=True,
             )
+            if not found_path and q_fn:
+                # Pokud predany filename pochazel z jineho mountu, zkusime dohledat i pres mistni RecordTimer
+                loc_fn, loc_dir = _lookup_local_timer_filename_fallback(q_timer)
+                if loc_fn and loc_fn != q_fn:
+                    q_timer2 = dict(q_timer)
+                    q_timer2["filename"] = loc_fn
+                    if loc_dir:
+                        q_timer2["dirname"] = loc_dir
+                    found_path, is_net, hdd_host_ip = _find_recording_on_local_fs(
+                        q_timer2,
+                        physical_only=(not q_allow_any),
+                        allow_deep_scan=True,
+                    )
             f_dur, f_size = (
                 _get_local_recording_stats(found_path, q_timer)
                 if found_path
@@ -15348,19 +15689,20 @@ def _remote_file_exists_safe(box, ts_path, timeout=2.5):
     return exists, timed_out
 
 
-def _query_remote_findrec(box, timer_item, timeout=2.5):
+def _query_remote_findrec(box, timer_item, timeout=2.5, allow_any=False):
     # Rychly dotaz mimo OpenWebif pres port 49980 (/rt499_findrec)
     if not box or not box.get("ip"):
         return False, "", False, "", 0, 0
-    qs = urllib.parse.urlencode(
-        {
-            "filename": str(timer_item.get("filename") or ""),
-            "dirname": str(timer_item.get("dirname") or ""),
-            "name": str(timer_item.get("name") or ""),
-            "begin": str(int(timer_item.get("begin") or 0)),
-            "end": str(int(timer_item.get("end") or 0)),
-        }
-    )
+    q_params = {
+        "filename": str(timer_item.get("filename") or ""),
+        "dirname": str(timer_item.get("dirname") or ""),
+        "name": str(timer_item.get("name") or ""),
+        "begin": str(int(timer_item.get("begin") or 0)),
+        "end": str(int(timer_item.get("end") or 0)),
+    }
+    if allow_any:
+        q_params["allow_any"] = "1"
+    qs = urllib.parse.urlencode(q_params)
     url = "http://%s:%d/rt499_findrec?%s" % (box["ip"], HDD_DIRS_SYNC_PORT, qs)
     try:
         req = urllib.request.Request(url, method="GET")
@@ -15512,9 +15854,9 @@ def _fallback_timer_duration_sec(timer_item):
 
 
 def _resolve_recording_source_full(timer_item, need_stats=False):
-    # 1. Nejprve zkusime lokalni soubor / pripojeny sitovy disk primo na tomto boxu
+    # 1. Nejprve zkusime lokalni soubor / jakykoli pripojeny sitovy disk primo na tomto boxu
     local_ts, _is_net, local_net_srv = _find_recording_on_local_fs(
-        timer_item, physical_only=False
+        timer_item, physical_only=False, allow_deep_scan=(not need_stats)
     )
     if local_ts:
         dur_s, sz_b = (
@@ -15612,6 +15954,32 @@ def _resolve_recording_source_full(timer_item, need_stats=False):
                     queue.insert(0, target_b)
         if not supported and not is_net:
             fallback_boxes.append(cand_box)
+
+    # 2b. Univerzalni druhy pruchod (/rt499_findrec s allow_any=1):
+    # pokud soubor lezi na NASu, jinem mountu nebo USB disku boxu, ktery zaznam poridil,
+    # dotazeme se nejprve primo boxu casovace a pak ostatnich dostupnych boxu
+    retry_any_boxes = []
+    seen_any = set()
+    for cand_b in ([timer_box] if timer_box else []) + list(active_boxes):
+        if not cand_b or not cand_b.get("ip"):
+            continue
+        cip = str(cand_b["ip"]).strip()
+        if not cip or cip in seen_any:
+            continue
+        seen_any.add(cip)
+        retry_any_boxes.append(cand_b)
+
+    for cand_box in retry_any_boxes:
+        supported, found_path, _is_net2, _host2, f_dur, f_size = _query_remote_findrec(
+            cand_box, timer_item, timeout=3.0, allow_any=True
+        )
+        if found_path:
+            if need_stats:
+                if f_size <= 0:
+                    _ex, _to, f_size = _remote_file_stat_safe(cand_box, found_path, timeout=2.0)
+                if f_dur <= 0:
+                    f_dur = _fallback_timer_duration_sec(timer_item)
+            return "REMOTE", found_path, cand_box, f_dur, f_size
 
     # 3. Bezpecna zaloha pres OpenWebif pro boxy bez portu 49980 (nikdy na sitovych boxech bez HDD)
     if fallback_boxes:
@@ -15806,12 +16174,28 @@ def start_timer_recording_playback(session, timer_item, on_finished=None):
                 state["ok"] = True
                 return
             if mode == "REMOTE" and ts_path and play_box:
-                file_url = "http://%s:%d/file?%s" % (
+                stream_url = ""
+                # Univerzalni HTTP stream primo z pluginu (port 49980, funguje pro libovolny mount bez omezeni OpenWebif)
+                rt_url = "http://%s:%d/rt499_stream?%s" % (
                     play_box["ip"],
-                    play_box["port"],
+                    HDD_DIRS_SYNC_PORT,
                     urllib.parse.urlencode({"file": ts_path}),
                 )
-                state["url"] = _inject_stream_auth(play_box, file_url)
+                try:
+                    h_req = urllib.request.Request(rt_url, method="HEAD")
+                    with urllib.request.urlopen(h_req, timeout=2.0) as h_resp:
+                        if getattr(h_resp, "status", 200) in (200, 206):
+                            stream_url = rt_url
+                except Exception:
+                    stream_url = ""
+                if not stream_url:
+                    file_url = "http://%s:%d/file?%s" % (
+                        play_box["ip"],
+                        play_box["port"],
+                        urllib.parse.urlencode({"file": ts_path}),
+                    )
+                    stream_url = _inject_stream_auth(play_box, file_url)
+                state["url"] = stream_url
                 state["sref"] = "1:0:0:0:0:0:0:0:0:0:" + ts_path
                 state["ts_path"] = ts_path
                 state["ok"] = True
