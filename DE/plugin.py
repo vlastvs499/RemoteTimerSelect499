@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.92 de
+# Remote Timer Select - ver.4.93 de
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.92"
+PLUGIN_VERSION = "4.93"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -257,6 +257,114 @@ def _mark_recent_zap_box(box, duration_sec=RECENT_ZAP_HIGHLIGHT_SEC):
     until_m = now_m + max(1.0, float(duration_sec or RECENT_ZAP_HIGHLIGHT_SEC))
     with _RECENT_ZAP_LOCK:
         _RECENT_ZAP_UNTIL[key] = until_m
+
+
+ZAP_LIST_TTL_SEC = 60
+
+
+def _is_expired_justplay_timer(timer_item, now_ts=None):
+    # Casovac "pouze prepnout" (justplay) po 1 minute od prepnuti nebo po skonceni vyprsi a mizi ze seznamu
+    if not isinstance(timer_item, dict):
+        return False
+    if not timer_item.get("justplay"):
+        return False
+    if now_ts is None:
+        now_ts = int(time.time())
+    st = str(timer_item.get("state") or "0")
+    try:
+        b_ts = int(timer_item.get("begin") or 0)
+        e_ts = int(timer_item.get("end") or 0)
+    except Exception:
+        b_ts, e_ts = 0, 0
+    if st == "3":
+        return True
+    if st == "2":
+        if e_ts > 0 and e_ts <= now_ts:
+            return True
+        if b_ts <= 0 or (now_ts - b_ts) >= ZAP_LIST_TTL_SEC:
+            return True
+        return False
+    if e_ts > 0 and e_ts <= now_ts:
+        return True
+    return False
+
+
+def _is_expired_local_justplay_obj(t_obj, now_ts=None):
+    if t_obj is None or not bool(getattr(t_obj, "justplay", False)):
+        return False
+    if now_ts is None:
+        now_ts = int(time.time())
+    return _is_expired_justplay_timer(
+        {
+            "justplay": True,
+            "state": str(getattr(t_obj, "state", 0)),
+            "begin": int(getattr(t_obj, "begin", 0) or 0),
+            "end": int(getattr(t_obj, "end", 0) or 0),
+        },
+        now_ts=now_ts,
+    )
+
+
+def _schedule_local_justplay_cleanup(session, entry, delay_sec=65):
+    try:
+        tm = eTimer()
+        _ACTIVE_POLL_TIMERS.append(tm)
+
+        def _do_clean():
+            try:
+                tm.stop()
+            except Exception:
+                pass
+            try:
+                _ACTIVE_POLL_TIMERS.remove(tm)
+            except Exception:
+                pass
+            try:
+                nav = getattr(session, "nav", None) if session is not None else None
+                if nav is None:
+                    nav = getattr(NavigationInstance, "instance", None)
+                rec_timer = getattr(nav, "RecordTimer", None) if nav is not None else None
+                if rec_timer is not None and entry is not None:
+                    try:
+                        rec_timer.removeEntry(entry)
+                    except Exception:
+                        pass
+                    if hasattr(rec_timer, "saveTimer"):
+                        rec_timer.saveTimer()
+            except Exception:
+                pass
+
+        tm.callback.append(_do_clean)
+        tm.start(max(5000, int(delay_sec) * 1000), True)
+    except Exception:
+        pass
+
+
+def _schedule_remote_justplay_cleanup(box, sref, begin_ts, end_ts, delay_sec=65):
+    if not box or not box.get("ip"):
+        return
+    box_copy = dict(box)
+    t_snap = {
+        "sref": str(sref or ""),
+        "begin": int(begin_ts or 0),
+        "end": int(end_ts or 0),
+    }
+
+    def _clean_worker():
+        time.sleep(max(5, int(delay_sec)))
+        try:
+            _delete_single_timer_raw(box_copy, t_snap)
+        except Exception:
+            pass
+        try:
+            sync_timer_cache_async()
+        except Exception:
+            pass
+
+    try:
+        threading.Thread(target=_clean_worker, daemon=True).start()
+    except Exception:
+        pass
 
 
 def _get_recent_zap_remaining_sec(box, session=None):
@@ -3517,10 +3625,10 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
                 try:
                     _apply_local_github_update(remote_ts=rem_ts)
                     self._send_json(200, {"ok": True})
-                    # Tvrdy restart GUI se spusti se zpozdenim 0.8s po odeslani odpovedi
+                    # Pozadavek na ciste rozdeleni bezicich zaznamu a restart GUI v hlavnim vlakne Enigma2
                     def _delayed_restart():
-                        time.sleep(0.8)
-                        _force_restart_gui_now()
+                        time.sleep(0.5)
+                        _request_update_gui_restart_from_thread()
                     threading.Thread(target=_delayed_restart, daemon=True).start()
                 except Exception as ue:
                     self._send_json(200, {"ok": False, "err": str(ue)})
@@ -4319,7 +4427,7 @@ DETAILED_HELP_SECTIONS = [
         [
             "Rot [Aufnahme] - aktive Aufnahme (bei Endlosaufnahme wechseln Endzeit / Enddatum / ∞ sowie [Aufnahme] <-> [∞]).",
             "Grün [Wartet] - geplanter zukünftiger Timer (bei Endlos-Timer grünes Blinken mit [∞]).",
-            "Grün [Umgesch.] / grüne Box-Zeile - reines Umschalten (ohne Aufnahme); in der Box-Auswahl leuchtet die Box 1 Minute grün und danach wieder weiß, bei REC-Start sofort rot.",
+            "Grün [Umgesch.] / grüne Box-Zeile - reines Umschalten (ohne Aufnahme); in der Box-Auswahl leuchtet die Box 1 Minute grün und verschwindet nach 1 Minute automatisch aus der Timerliste, bei REC-Start sofort rot.",
             "Blau [Fertig] + blauer Kreis - abgeschlossene Aufnahme (leerer Kreis = nicht angesehen, anteilig gefüllt = teilweise angesehen, voller Kreis = bis zum Ende angesehen).",
             "Orange [Fehlgeschlagen] - Aufnahme fehlgeschlagen oder abgelaufen.",
             "Gelb Double (in roten oder grünen Klammern) - dieselbe Sendung ist auf 2 oder mehr Boxen gleichzeitig geplant oder wird aufgenommen.",
@@ -10799,6 +10907,7 @@ class CombinedTimersScreen(Screen):
         self._handover_timers = []
         self._move_in_progress = False
         self._move_rec_timers = []
+        self._zap_prune_timer = None
 
         desktop_w = 1920
         try:
@@ -10940,6 +11049,7 @@ class CombinedTimersScreen(Screen):
             except Exception:
                 self._blink_timer = None
 
+        self._schedule_zap_prune_check()
         try:
             self["list"].onSelectionChanged.append(self._update_selected_path)
         except Exception:
@@ -11031,6 +11141,7 @@ class CombinedTimersScreen(Screen):
         self._stop_delete_op_timers()
         self._stop_handover_timers()
         self._stop_move_rec_timers()
+        self._stop_zap_prune_timer()
 
     def _stop_rec_info_debounce(self):
         if self._rec_info_debounce_timer is not None:
@@ -12333,6 +12444,80 @@ class CombinedTimersScreen(Screen):
             except Exception:
                 pass
         self._move_rec_timers = []
+
+    def _stop_zap_prune_timer(self):
+        if self._zap_prune_timer is not None:
+            try:
+                self._zap_prune_timer.stop()
+            except Exception:
+                pass
+            self._zap_prune_timer = None
+
+    def _schedule_zap_prune_check(self):
+        self._stop_zap_prune_timer()
+        if self._closing:
+            return
+        now_ts = int(time.time())
+        min_rem = None
+        for rt, payload, _txt in (self.rows_spec or []):
+            if rt != "TIMER" or not isinstance(payload, dict) or not payload.get("justplay"):
+                continue
+            st = str(payload.get("state") or "0")
+            if st != "2":
+                continue
+            b_ts = int(payload.get("begin") or 0)
+            rem = max(1, ZAP_LIST_TTL_SEC - max(0, now_ts - b_ts)) if b_ts > 0 else 1
+            if min_rem is None or rem < min_rem:
+                min_rem = rem
+        if min_rem is not None:
+            try:
+                self._zap_prune_timer = eTimer()
+                self._zap_prune_timer.callback.append(self._prune_expired_zaps_live)
+                self._zap_prune_timer.start((int(min_rem) + 1) * 1000, True)
+            except Exception:
+                self._zap_prune_timer = None
+
+    def _prune_expired_zaps_live(self):
+        self._stop_zap_prune_timer()
+        if self._closing:
+            return
+        now_ts = int(time.time())
+        to_remove = []
+        for idx, (rt, payload, _txt) in enumerate(list(self.rows_spec or [])):
+            if rt == "TIMER" and isinstance(payload, dict) and _is_expired_justplay_timer(payload, now_ts):
+                to_remove.append((idx, payload))
+        if not to_remove:
+            self._schedule_zap_prune_check()
+            return
+        rem_items = [p for _i, p in to_remove]
+        for idx, payload in reversed(to_remove):
+            self._remove_row_in_place(payload, idx)
+        # Smazani vyprselych zap casovacu ze zaznamu boxu
+        remote_to_del = []
+        for p in rem_items:
+            if p.get("is_local"):
+                try:
+                    _delete_local_timer_raw(self.session, p)
+                except Exception:
+                    pass
+            elif p.get("box"):
+                remote_to_del.append((dict(p["box"]), dict(p)))
+        if remote_to_del:
+            def _bg_del_zaps(pairs):
+                for bx, tp in pairs:
+                    try:
+                        _delete_single_timer_raw(bx, tp)
+                    except Exception:
+                        pass
+                try:
+                    sync_timer_cache_async()
+                except Exception:
+                    pass
+            try:
+                threading.Thread(target=_bg_del_zaps, args=(remote_to_del,), daemon=True).start()
+            except Exception:
+                pass
+        self._schedule_zap_prune_check()
 
     def keyMoveRecording(self):
         if self._move_in_progress or self._delete_in_progress or self._handover_in_progress or self._closing:
@@ -14330,7 +14515,7 @@ def get_epg_marks(service, event_id, begin_time, duration):
             for t in list(getattr(rec_timer, "timer_list", [])):
                 if getattr(t, "disabled", False):
                     continue
-                if str(getattr(t, "state", 0)) == "3":
+                if str(getattr(t, "state", 0)) == "3" or _is_expired_local_justplay_obj(t):
                     continue
                 t_sref = _normalize_sref(get_sref_string(getattr(t, "service_ref", None)))
                 if t_sref != sref:
@@ -14354,7 +14539,10 @@ def get_epg_marks(service, event_id, begin_time, duration):
     with _CACHE_LOCK:
         snapshot = list(REMOTE_TIMER_CACHE)
 
+    now_epg_m = int(time.time())
     for t in snapshot:
+        if _is_expired_justplay_timer(t, now_epg_m):
+            continue
         if t["sref"] != sref:
             continue
         matched = False
@@ -14395,7 +14583,7 @@ def find_matching_timers_for_event(session, service, event):
             for t in list(getattr(rec_timer, "timer_list", [])):
                 if getattr(t, "disabled", False):
                     continue
-                if str(getattr(t, "state", 0)) == "3":
+                if str(getattr(t, "state", 0)) == "3" or _is_expired_local_justplay_obj(t):
                     continue
                 t_sref = _normalize_sref(get_sref_string(getattr(t, "service_ref", None)))
                 if t_sref != sref_norm:
@@ -14433,7 +14621,10 @@ def find_matching_timers_for_event(session, service, event):
     with _CACHE_LOCK:
         snapshot = list(REMOTE_TIMER_CACHE)
 
+    now_fm = int(time.time())
     for t in snapshot:
+        if _is_expired_justplay_timer(t, now_fm):
+            continue
         if t["sref"] != sref_norm:
             continue
         matched = False
@@ -14544,7 +14735,9 @@ def add_local_timer(
     now_ts = int(time.time())
     if justplay:
         begin = int(timer_data["raw_begin"])
-        end = int(timer_data["raw_end"])
+        if begin < now_ts:
+            begin = now_ts
+        end = begin + ZAP_LIST_TTL_SEC
         infinite = False
     else:
         begin = int(timer_data["raw_begin"]) - (int(margin_before_min) * 60)
@@ -14596,6 +14789,8 @@ def add_local_timer(
         if conflicts is None:
             if justplay:
                 _mark_recent_zap_box(None)
+                if begin <= (now_ts + 15):
+                    _schedule_local_justplay_cleanup(session, entry, delay_sec=ZAP_LIST_TTL_SEC + 5)
             elif is_truncated_instant:
                 mark_truncated_instant_rec(None, end, is_infinite=was_infinite)
             try:
@@ -14671,7 +14866,9 @@ def send_timer_http(
     now_ts = int(time.time())
     if justplay:
         begin = int(timer_data["raw_begin"])
-        end = int(timer_data["raw_end"])
+        if begin < now_ts:
+            begin = now_ts
+        end = begin + ZAP_LIST_TTL_SEC
         infinite = False
     else:
         begin = int(timer_data["raw_begin"]) - (int(margin_before_min) * 60)
@@ -14791,6 +14988,10 @@ def send_timer_http(
             if state_ok:
                 if justplay:
                     _mark_recent_zap_box(box)
+                    if begin <= (now_ts + 15):
+                        _schedule_remote_justplay_cleanup(
+                            box, timer_data["sref"], begin, end, delay_sec=ZAP_LIST_TTL_SEC + 5
+                        )
                 elif is_truncated_instant:
                     mark_truncated_instant_rec(box, end, is_infinite=was_infinite)
                 cur_ts = int(time.time())
@@ -15024,6 +15225,230 @@ def _apply_local_github_update(remote_ts=0):
         pass
 
 
+_PENDING_UPDATE_RESTART = False
+_UPDATE_RESTART_IN_PROGRESS = False
+_UPDATE_RESTART_WATCH_TIMER = None
+_UPDATE_SPLIT_RESTART_TIMER = None
+
+
+def _compute_update_continuation_range(orig_begin, orig_end, stop_end, now_ts, trunc_state=None):
+    # Zpozdeni startu 2. casti o 8 s, aby Enigma2 pred quitMainloop nevytvorila 0s soubor
+    # a po restartu GUI zaznam hned plynule pokracoval
+    new_begin = max(int(now_ts) + 8, int(stop_end) + 2)
+    is_inf = (
+        (int(orig_begin) > 0 and (int(orig_end) - int(orig_begin)) >= 82800)
+        or (trunc_state == "INFINITE")
+    )
+    if is_inf:
+        if trunc_state == "INFINITE" and int(orig_end) > (new_begin + 60):
+            return new_begin, int(orig_end), True
+        return new_begin, new_begin + 86400, True
+    if int(orig_end) > (new_begin + 30):
+        return new_begin, int(orig_end), False
+    return 0, 0, False
+
+
+def _stop_update_restart_watcher():
+    global _UPDATE_RESTART_WATCH_TIMER, _UPDATE_SPLIT_RESTART_TIMER
+    for tm_name in ("_UPDATE_RESTART_WATCH_TIMER", "_UPDATE_SPLIT_RESTART_TIMER"):
+        tm = globals().get(tm_name)
+        if tm is not None:
+            try:
+                tm.stop()
+            except Exception:
+                pass
+            globals()[tm_name] = None
+
+
+def _start_update_restart_watcher():
+    global _UPDATE_RESTART_WATCH_TIMER
+    if _UPDATE_RESTART_WATCH_TIMER is not None:
+        return
+    try:
+        def _poll_pending_restart():
+            global _PENDING_UPDATE_RESTART
+            if not _PENDING_UPDATE_RESTART:
+                return
+            _PENDING_UPDATE_RESTART = False
+            _prepare_and_restart_gui_for_update()
+
+        tm = eTimer()
+        tm.callback.append(_poll_pending_restart)
+        tm.start(500, False)
+        _UPDATE_RESTART_WATCH_TIMER = tm
+    except Exception:
+        _UPDATE_RESTART_WATCH_TIMER = None
+
+
+def _request_update_gui_restart_from_thread():
+    global _PENDING_UPDATE_RESTART
+    _PENDING_UPDATE_RESTART = True
+    if _UPDATE_RESTART_WATCH_TIMER is None:
+        _force_restart_gui_now()
+
+
+def _prepare_and_restart_gui_for_update():
+    # Pred restartem GUI ciste ukonci bezici nahravky do Hotovo (state=3) a naplanuje plynule pokracovani po startu
+    global _UPDATE_RESTART_IN_PROGRESS, _UPDATE_SPLIT_RESTART_TIMER
+    if _UPDATE_RESTART_IN_PROGRESS:
+        return
+    _UPDATE_RESTART_IN_PROGRESS = True
+
+    nav = None
+    rec_timer = None
+    try:
+        sess = _GLOBAL_SESSION
+        if sess is not None and getattr(sess, "nav", None) is not None:
+            nav = sess.nav
+        if nav is None:
+            nav = getattr(NavigationInstance, "instance", None)
+        rec_timer = getattr(nav, "RecordTimer", None) if nav is not None else None
+    except Exception:
+        rec_timer = None
+
+    if rec_timer is None:
+        _force_restart_gui_now()
+        return
+
+    now_ts = int(time.time())
+    active_objs = []
+    try:
+        for t in list(getattr(rec_timer, "timer_list", [])):
+            if getattr(t, "disabled", False) or getattr(t, "justplay", False):
+                continue
+            if str(getattr(t, "state", 0)) != "2":
+                continue
+            if getattr(t, "record_service", None) is None:
+                continue
+            if int(getattr(t, "end", 0) or 0) > now_ts:
+                active_objs.append(t)
+    except Exception:
+        active_objs = []
+
+    if not active_objs:
+        _force_restart_gui_now()
+        return
+
+    # 1. Zaznamename parametry a ciste zastavime vsechny bezici zaznamy do Hotovo (state=3)
+    snapshots = []
+    for t_obj in active_objs:
+        try:
+            orig_sref = get_sref_string(getattr(t_obj, "service_ref", None))
+            orig_name = str(getattr(t_obj, "name", "") or "Bez názvu")
+            orig_desc = str(getattr(t_obj, "description", "") or "")
+            orig_eit = int(getattr(t_obj, "eit", 0) or 0)
+            orig_begin = int(getattr(t_obj, "begin", 0) or 0)
+            orig_end = int(getattr(t_obj, "end", 0) or 0)
+            orig_dir = str(getattr(t_obj, "dirname", "") or "")
+            orig_tags = _tags_to_list(getattr(t_obj, "tags", None))
+            orig_after = int(getattr(t_obj, "afterEvent", 3) or 3)
+            trunc_state = _extract_trunc_state_from_tags(orig_tags)
+            stop_end = max(orig_begin + 1, now_ts - 1)
+
+            if hasattr(t_obj, "afterEvent"):
+                t_obj.afterEvent = 0
+            t_obj.disabled = False
+            t_obj.end = stop_end
+            rec_timer.timeChanged(t_obj)
+            clear_truncated_instant_rec(None, orig_end)
+
+            snapshots.append(
+                {
+                    "sref": orig_sref,
+                    "name": orig_name,
+                    "desc": orig_desc,
+                    "eit": orig_eit,
+                    "begin": orig_begin,
+                    "end": orig_end,
+                    "stop_end": stop_end,
+                    "dirname": orig_dir,
+                    "tags": orig_tags,
+                    "afterEvent": orig_after,
+                    "trunc_state": trunc_state,
+                }
+            )
+        except Exception:
+            pass
+
+    if not snapshots:
+        _force_restart_gui_now()
+        return
+
+    try:
+        if hasattr(rec_timer, "saveTimer"):
+            rec_timer.saveTimer()
+    except Exception:
+        pass
+
+    # 2. Po 1.2 s (az Enigma2 uzavre .ts a presune 1. cast do processed_timers/Hotovo)
+    #    pridame pokracovaci casovace do timer_list, ulozime timers.xml a restartujeme GUI
+    def _finish_split_and_restart():
+        global _UPDATE_SPLIT_RESTART_TIMER
+        if _UPDATE_SPLIT_RESTART_TIMER is not None:
+            try:
+                _UPDATE_SPLIT_RESTART_TIMER.stop()
+            except Exception:
+                pass
+            _UPDATE_SPLIT_RESTART_TIMER = None
+        try:
+            from RecordTimer import AFTEREVENT, RecordTimerEntry
+            from ServiceReference import ServiceReference
+
+            now_after = int(time.time())
+            for snap in snapshots:
+                if not snap.get("sref"):
+                    continue
+                new_b, new_e, _is_inf = _compute_update_continuation_range(
+                    snap["begin"],
+                    snap["end"],
+                    snap["stop_end"],
+                    now_after,
+                    trunc_state=snap.get("trunc_state"),
+                )
+                if new_b <= 0 or new_e <= new_b:
+                    continue
+                after_ev = snap.get("afterEvent", getattr(AFTEREVENT, "AUTO", 3))
+                new_entry = RecordTimerEntry(
+                    ServiceReference(snap["sref"]),
+                    new_b,
+                    new_e,
+                    snap["name"],
+                    snap["desc"],
+                    snap["eit"],
+                    disabled=False,
+                    justplay=False,
+                    afterEvent=after_ev,
+                    dirname=snap["dirname"] if snap["dirname"] else None,
+                    tags=list(snap["tags"]),
+                )
+                conflicts = rec_timer.record(new_entry)
+                if conflicts is not None:
+                    # Nouzove pridani do timer_list, aby pokracovani po restartu nikdy nezaniklo
+                    try:
+                        rec_timer.timer_list.append(new_entry)
+                    except Exception:
+                        pass
+                if snap.get("trunc_state") in ("INFINITE", "NORMAL"):
+                    mark_truncated_instant_rec(
+                        None,
+                        new_e,
+                        is_infinite=(snap.get("trunc_state") == "INFINITE"),
+                    )
+            if hasattr(rec_timer, "saveTimer"):
+                rec_timer.saveTimer()
+        except Exception:
+            pass
+        _force_restart_gui_now()
+
+    try:
+        tm = eTimer()
+        tm.callback.append(_finish_split_and_restart)
+        tm.start(1200, True)
+        _UPDATE_SPLIT_RESTART_TIMER = tm
+    except Exception:
+        _finish_split_and_restart()
+
+
 def _force_restart_gui_now():
     # Ulozeni timers.xml pred tvrdym restartem GUI, aby bezici nahravani po startu pokracovalo
     try:
@@ -15073,13 +15498,13 @@ def _download_and_install_update(session, remote_ts, update_all=False, force_res
     def _on_dl_closed(_res=None):
         if state["ok"]:
             if force_restart:
-                _force_restart_gui_now()
+                _prepare_and_restart_gui_for_update()
             else:
                 try:
                     from Screens.Standby import TryQuitMainloop
                     session.open(TryQuitMainloop, 3)
                 except Exception:
-                    _force_restart_gui_now()
+                    _prepare_and_restart_gui_for_update()
         else:
             session.open(MessageBox, "Fehler beim Herunterladen des Updates:\n%s" % state["err"], MessageBox.TYPE_ERROR, timeout=7)
 
@@ -19102,15 +19527,20 @@ def stop_any_timer(session, timer_item, delete_after=False):
 
 def auto_cleanup_old_timers(box):
     days = get_auto_cleanup_days()
-    if days <= 0:
-        return 0
     timers = fetch_remote_timers(box)
     now_ts = int(time.time())
-    cutoff_ts = now_ts - (days * 86400)
+    cutoff_ts = now_ts - (days * 86400) if days > 0 else 0
     deleted = 0
 
     for t in timers:
-        if _is_finished_or_failed(t, now_ts) and t["end"] > 0 and t["end"] < cutoff_ts:
+        is_exp_zap = _is_expired_justplay_timer(t, now_ts)
+        is_old_fin = (
+            days > 0
+            and _is_finished_or_failed(t, now_ts)
+            and t["end"] > 0
+            and t["end"] < cutoff_ts
+        )
+        if is_exp_zap or is_old_fin:
             try:
                 ok, _ = _delete_single_timer_raw(box, t)
                 if ok:
@@ -19122,15 +19552,20 @@ def auto_cleanup_old_timers(box):
 
 def auto_cleanup_old_local_timers(session):
     days = get_auto_cleanup_days()
-    if days <= 0:
-        return 0
     timers = fetch_local_timers(session)
     now_ts = int(time.time())
-    cutoff_ts = now_ts - (days * 86400)
+    cutoff_ts = now_ts - (days * 86400) if days > 0 else 0
     deleted = 0
 
     for t in timers:
-        if _is_finished_or_failed(t, now_ts) and t["end"] > 0 and t["end"] < cutoff_ts:
+        is_exp_zap = _is_expired_justplay_timer(t, now_ts)
+        is_old_fin = (
+            days > 0
+            and _is_finished_or_failed(t, now_ts)
+            and t["end"] > 0
+            and t["end"] < cutoff_ts
+        )
+        if is_exp_zap or is_old_fin:
             ok, _ = _delete_local_timer_raw(session, t)
             if ok:
                 deleted += 1
@@ -19344,7 +19779,15 @@ def open_combined_timers(session, initial_select_key=None, **kwargs):
 
     try:
         auto_cleanup_old_local_timers(session)
-        all_timers.extend(fetch_local_timers(session))
+        now_loc_ts = int(time.time())
+        for lt in fetch_local_timers(session):
+            if _is_expired_justplay_timer(lt, now_loc_ts):
+                try:
+                    _delete_local_timer_raw(session, lt)
+                except Exception:
+                    pass
+            else:
+                all_timers.append(lt)
     except Exception:
         pass
 
@@ -19365,7 +19808,7 @@ def open_combined_timers(session, initial_select_key=None, **kwargs):
                 keep = []
                 expired = []
                 for t in b_timers:
-                    if (
+                    if _is_expired_justplay_timer(t, now_fetch_ts) or (
                         cleanup_days > 0
                         and _is_finished_or_failed(t, now_fetch_ts)
                         and t["end"] > 0
@@ -20305,9 +20748,11 @@ def on_session_start(reason, **kwargs):
             _BOOT_RESUMED_TIMER_CHECK.start(3000, True)
         except Exception:
             _BOOT_RESUMED_TIMER_CHECK = None
+        _start_update_restart_watcher()
         apply_plugin_enabled_state()
     elif reason == 1:
         _GLOBAL_SESSION = None
+        _stop_update_restart_watcher()
         _stop_boot_resumed_timer_check()
         _cleanup_free_hdd_toast()
         stop_box_health_monitor()
