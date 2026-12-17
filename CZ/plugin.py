@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.91 cz
+# Remote Timer Select - ver.4.92 cz
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.91"
+PLUGIN_VERSION = "4.92"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4227,7 +4227,7 @@ DETAILED_HELP_SECTIONS = [
         [
             "NAHORU / DOLŮ - výběr boxu (dole se ukazuje, co box přehrává nebo zda nahrává / je ve Standby).",
             "VLEVO / VPRAVO - horní řádek šipkami vybírá box, na kterém chcete zrušit záznam.",
-            "OK - na boxu otevře nastavení posunu času a složky pro záznam; na horním řádku zruší/zastaví existující časovač.",
+            "OK - při zadávání z EPG nebo na volném boxu otevře nastavení posunu času a složky pro záznam; při spuštění z živého TV (REC) se na právě nahrávajícím boxu změní na OK = Stop & Go! (bez varování zastaví záznam, uloží ho do Hotovo a znovu spustí); na horním řádku zruší/zastaví existující časovač.",
             "PLAY (▶) - spustí stream z vybraného boxu (při aktivním REC pustí rovnou nahrávaný kanál, jinak otevře seznam kanálů).",
             "ZELENÉ - přidá časovač pouze pro přepnutí (bez nahrávání; vybraný box svítí 1 minutu zeleně a pak opět bíle, při spuštění REC ihned červeně).",
             "MODRÉ - zkontroluje a spustí aktualizaci pluginu z GitHubu (aktualizuje jeden box nebo všechny boxy najednou).",
@@ -5338,6 +5338,7 @@ class BoxSelectorScreen(Screen):
         initial_idx=0,
         initial_focus_cancel=False,
         stream_only=False,
+        allow_stop_go=False,
     ):
         Screen.__init__(self, session)
         self.setTitle("")
@@ -5349,6 +5350,7 @@ class BoxSelectorScreen(Screen):
         self._has_footer_widget = bool(self.footer_info)
         self._initial_idx = int(initial_idx or 0)
         self.stream_only = bool(stream_only)
+        self.allow_stop_go = bool(allow_stop_go and not stream_only)
         self._live_refresh_cb = live_refresh_cb
         self._live_refresh_ctx = live_refresh_ctx
         self._live_poll_timer = None
@@ -5482,9 +5484,9 @@ class BoxSelectorScreen(Screen):
         tri_w = 18 if is_fhd else 13
         tri_h = 21 if is_fhd else 15
         if is_fhd:
-            lx1, ok_w, tri_x, lx_stream, stream_w, gx_sq, lx_zap, zap_w, bx_sq, bx_lbl, blue_lbl_w = (40, 175, 310, 338, 133, 566, 598, 242, 935, 967, 196)
+            lx1, ok_w, tri_x, lx_stream, stream_w, gx_sq, lx_zap, zap_w, bx_sq, bx_lbl, blue_lbl_w = (40, 258, 310, 338, 133, 566, 598, 242, 935, 967, 196)
         else:
-            lx1, ok_w, tri_x, lx_stream, stream_w, gx_sq, lx_zap, zap_w, bx_sq, bx_lbl, blue_lbl_w = (30, 126, 214, 234, 96, 388, 411, 174, 643, 666, 141)
+            lx1, ok_w, tri_x, lx_stream, stream_w, gx_sq, lx_zap, zap_w, bx_sq, bx_lbl, blue_lbl_w = (30, 178, 214, 234, 96, 388, 411, 174, 643, 666, 141)
         tri_y = legend_y + (legend_h - tri_h) // 2
         by_sq = legend_y + (legend_h - blue_sq_sz) // 2
         if self.stream_only:
@@ -5566,7 +5568,8 @@ class BoxSelectorScreen(Screen):
         )
 
         self["title_text"] = StaticText(title)
-        self["legend_ok"] = StaticText("OK = playlist" if self.stream_only else "OK = nahrát")
+        self._default_ok_legend = "OK = playlist" if self.stream_only else "OK = nahrát"
+        self["legend_ok"] = StaticText(self._default_ok_legend)
         if not self.stream_only:
             self["legend_zap"] = StaticText("= pouze přepnout")
             self["legend_stream"] = StaticText("= stream")
@@ -6108,7 +6111,39 @@ class BoxSelectorScreen(Screen):
         except Exception:
             pass
 
+    def _get_selected_recording_spec(self):
+        if not self.allow_stop_go or self.stream_only or (self.focus_cancel and self.cancel_timers):
+            return None
+        try:
+            idx = self["list"].getSelectedIndex()
+        except Exception:
+            idx = None
+        if idx is None or idx < 0 or idx >= len(self.base_items):
+            return None
+        it = self.base_items[idx]
+        payload = it[3] if len(it) >= 4 else None
+        spec = it[5] if len(it) >= 6 else None
+        if (
+            isinstance(payload, tuple)
+            and len(payload) == 2
+            and payload[0] in ("LOCAL", "BOX")
+            and isinstance(spec, dict)
+            and spec.get("mode") == "REC"
+        ):
+            return spec
+        return None
+
+    def _update_ok_legend(self):
+        if self.stream_only:
+            return
+        try:
+            is_rec_sel = self._get_selected_recording_spec() is not None
+            self["legend_ok"].setText("OK = Stop & Go!" if is_rec_sel else self._default_ok_legend)
+        except Exception:
+            pass
+
     def _update_status_bar(self):
+        self._update_ok_legend()
         try:
             if self.focus_cancel and self.cancel_timers:
                 t = self.cancel_timers[self.cancel_idx]
@@ -6457,6 +6492,15 @@ class BoxSelectorScreen(Screen):
             cur = self["cancel_list"].getCurrent()
         else:
             cur = self["list"].getCurrent()
+            rec_spec = self._get_selected_recording_spec()
+            if cur and rec_spec is not None:
+                left_txt, (action, payload) = cur[0]
+                if action == "LOCAL":
+                    self.close((left_txt, ("STOP_GO_LOCAL", rec_spec)))
+                    return
+                if action == "BOX":
+                    self.close((left_txt, ("STOP_GO_BOX", (payload, rec_spec))))
+                    return
         if cur:
             self.close(cur[0])
 
@@ -17211,6 +17255,334 @@ def start_remote_box_stream(session, box, spec=None, guard_recording=False, bouq
     threading.Thread(target=_worker, daemon=True).start()
 
 
+def _pick_active_local_timer_obj(session, rec_spec=None):
+    rec_timer = getattr(session.nav, "RecordTimer", None)
+    if rec_timer is None:
+        return None
+    now_ts = int(time.time())
+    actives = []
+    for t in list(getattr(rec_timer, "timer_list", [])):
+        if _is_local_timer_actually_recording(session, t):
+            t_end = int(getattr(t, "end", 0) or 0)
+            if t_end > now_ts:
+                actives.append(t)
+    if not actives:
+        return None
+    if isinstance(rec_spec, dict):
+        want_begin = int(rec_spec.get("begin") or 0)
+        want_name = str(rec_spec.get("ename") or "").strip().lower()
+        for t in actives:
+            tb = int(getattr(t, "begin", 0) or 0)
+            tn = str(getattr(t, "name", "") or "").strip().lower()
+            if want_begin > 0 and abs(tb - want_begin) <= 5 and (not want_name or tn == want_name):
+                return t
+        if want_name:
+            for t in actives:
+                if str(getattr(t, "name", "") or "").strip().lower() == want_name:
+                    return t
+    return actives[0]
+
+
+def _pick_active_remote_timer(timers, rec_spec=None):
+    now_ts = int(time.time())
+    actives = [t for t in (timers or []) if _is_timer_recording_now(t) and int(t.get("end") or 0) > now_ts]
+    if not actives:
+        return None
+    if isinstance(rec_spec, dict):
+        want_begin = int(rec_spec.get("begin") or 0)
+        want_name = str(rec_spec.get("ename") or "").strip().lower()
+        for t in actives:
+            tb = int(t.get("begin") or 0)
+            tn = str(t.get("name") or "").strip().lower()
+            if want_begin > 0 and abs(tb - want_begin) <= 5 and (not want_name or tn == want_name):
+                return t
+        if want_name:
+            for t in actives:
+                if str(t.get("name") or "").strip().lower() == want_name:
+                    return t
+    return actives[0]
+
+
+def _compute_stop_go_new_range(orig_begin, orig_end, stop_end, now_ts):
+    new_begin = max(int(now_ts), int(stop_end) + 1)
+    is_inf = int(orig_begin) > 0 and (int(orig_end) - int(orig_begin)) >= 82800
+    if is_inf:
+        new_end = new_begin + 86400
+    elif int(orig_end) > (new_begin + 60):
+        new_end = int(orig_end)
+    else:
+        new_end = new_begin + 3600
+    return new_begin, new_end, is_inf
+
+
+def stop_and_go_recording(session, box, rec_spec=None, on_changed_callback=None):
+    # Stop & Go!: bez varovani zastavi bezici zaznam (ulozi do Hotovo), znovu ho spusti a zobrazi cerveny ramecek
+    def _show_red_notice(msg_txt, is_err=False):
+        try:
+            session.open(
+                DarkOverlayNoticeScreen,
+                msg_txt,
+                timeout=5 if is_err else 4,
+                border_color="#00ff5555",
+                text_color="#00ff7777" if is_err else "#00ffffff",
+            )
+        except Exception:
+            try:
+                session.open(
+                    MessageBox,
+                    msg_txt,
+                    MessageBox.TYPE_ERROR if is_err else MessageBox.TYPE_INFO,
+                    timeout=5 if is_err else 4,
+                )
+            except Exception:
+                pass
+
+    if box is None:
+        rec_timer = getattr(session.nav, "RecordTimer", None)
+        if rec_timer is None:
+            _show_red_notice("Nepodařilo se získat RecordTimer tohoto boxu.", is_err=True)
+            return
+        t_obj = _pick_active_local_timer_obj(session, rec_spec=rec_spec)
+        if t_obj is None:
+            _show_red_notice("Na vybraném boxu již neběží žádný aktivní záznam.", is_err=True)
+            return
+
+        orig_sref = get_sref_string(getattr(t_obj, "service_ref", None))
+        orig_name = str(getattr(t_obj, "name", "") or "Bez názvu")
+        orig_desc = str(getattr(t_obj, "description", "") or "")
+        orig_eit = int(getattr(t_obj, "eit", 0) or 0)
+        orig_begin = int(getattr(t_obj, "begin", 0) or 0)
+        orig_end = int(getattr(t_obj, "end", 0) or 0)
+        orig_dir = str(getattr(t_obj, "dirname", "") or "")
+        orig_tags = _tags_to_list(getattr(t_obj, "tags", None))
+        trunc_state = _extract_trunc_state_from_tags(orig_tags)
+
+        now_ts = int(time.time())
+        stop_end = max(orig_begin + 1, now_ts - 1)
+        try:
+            if hasattr(t_obj, "afterEvent"):
+                t_obj.afterEvent = 0
+            t_obj.disabled = False
+            t_obj.end = stop_end
+            rec_timer.timeChanged(t_obj)
+            clear_truncated_instant_rec(None, orig_end)
+        except Exception as e:
+            _show_red_notice("Stop & Go selhalo:\n%s" % str(e), is_err=True)
+            return
+
+        # Kratka neblokujici pauza (1.2s), aby Enigma2 ciste uzavrela .ts a presunula zaznam do Hotovo
+        restart_tm = eTimer()
+        _ACTIVE_POLL_TIMERS.append(restart_tm)
+
+        def _do_local_restart():
+            try:
+                restart_tm.stop()
+            except Exception:
+                pass
+            try:
+                _ACTIVE_POLL_TIMERS.remove(restart_tm)
+            except Exception:
+                pass
+            try:
+                from RecordTimer import AFTEREVENT, RecordTimerEntry
+                from ServiceReference import ServiceReference
+
+                new_begin, new_end, _is_inf = _compute_stop_go_new_range(
+                    orig_begin, orig_end, stop_end, int(time.time())
+                )
+                after_ev = getattr(AFTEREVENT, "AUTO", 3)
+                new_entry = RecordTimerEntry(
+                    ServiceReference(orig_sref),
+                    new_begin,
+                    new_end,
+                    orig_name,
+                    orig_desc,
+                    orig_eit,
+                    disabled=False,
+                    justplay=False,
+                    afterEvent=after_ev,
+                    dirname=orig_dir if orig_dir else None,
+                    tags=list(orig_tags),
+                )
+                conflicts = rec_timer.record(new_entry)
+                if conflicts is None:
+                    if trunc_state in ("INFINITE", "NORMAL"):
+                        mark_truncated_instant_rec(None, new_end, is_infinite=(trunc_state == "INFINITE"))
+                    try:
+                        if hasattr(rec_timer, "saveTimer"):
+                            rec_timer.saveTimer()
+                    except Exception:
+                        pass
+                    if callable(on_changed_callback):
+                        try:
+                            on_changed_callback()
+                        except Exception:
+                            pass
+                    sync_timer_cache_async()
+                    _show_red_notice("REC byl přerušen a znovu spuštěn!\nNahrávka uložena.", is_err=False)
+                else:
+                    _show_red_notice(
+                        "Stop & Go selhalo:\n%s" % "Kolize časovačů při znovuspuštění záznamu.",
+                        is_err=True,
+                    )
+            except Exception as e:
+                _show_red_notice("Stop & Go selhalo:\n%s" % str(e), is_err=True)
+
+        restart_tm.callback.append(_do_local_restart)
+        restart_tm.start(1200, True)
+        return
+
+    # Vzdaleny box: probehne na pozadi v daemon vlakne a po dokonceni ukaze cervenou hlasku
+    sg_state = {"done": False, "ok": False, "err": ""}
+
+    def _remote_stop_go_worker():
+        try:
+            rem_timers = fetch_remote_timers(box, timeout=5)
+            active_t = _pick_active_remote_timer(rem_timers, rec_spec=rec_spec)
+            if active_t is None:
+                sg_state["err"] = "Na vybraném boxu již neběží žádný aktivní záznam."
+                return
+
+            orig_sref = str(active_t.get("sref") or "")
+            orig_sname = str(active_t.get("sname") or "")
+            orig_name = str(active_t.get("name") or "Bez názvu")
+            orig_desc = str(active_t.get("desc") or "")
+            orig_eit = int(active_t.get("eit") or 0)
+            orig_begin = int(active_t.get("begin") or 0)
+            orig_end = int(active_t.get("end") or 0)
+            orig_dir = str(active_t.get("dirname") or "")
+            orig_tags = str(active_t.get("tags") or "").strip()
+            trunc_state = active_t.get("trunc_state") or _extract_trunc_state_from_tags(orig_tags)
+
+            now_ts = int(time.time())
+            stop_end = max(orig_begin + 1, now_ts - 1)
+            ok_stop, stop_txt = _stop_remote_timer_raw(box, active_t)
+            if not ok_stop:
+                sg_state["err"] = stop_txt or "Stop failed"
+                return
+            clear_truncated_instant_rec(box, orig_end)
+
+            # Pockame, az vzdalena Enigma2 ciste uzavre .ts soubor a presune casovac do Hotovo (state=3)
+            time.sleep(1.3)
+            for _chk in range(3):
+                try:
+                    chk_list = fetch_remote_timers(box, timeout=3)
+                    still_rec = any(
+                        _is_timer_recording_now(ct)
+                        and abs(int(ct.get("begin") or 0) - orig_begin) <= 5
+                        for ct in chk_list
+                    )
+                    if not still_rec:
+                        break
+                except Exception:
+                    break
+                time.sleep(0.5)
+
+            new_begin, new_end, _is_inf = _compute_stop_go_new_range(
+                orig_begin, orig_end, stop_end, int(time.time())
+            )
+            url_base = "http://%s:%d/web/timeradd?" % (box["ip"], box["port"])
+            params = {
+                "sRef": orig_sref,
+                "begin": str(new_begin),
+                "end": str(new_end),
+                "name": orig_name,
+                "description": orig_desc,
+                "eit": str(orig_eit),
+                "disabled": "0",
+                "justplay": "0",
+                "afterevent": "3",
+            }
+            if orig_tags:
+                params["tags"] = orig_tags
+            if orig_dir:
+                params["dirname"] = orig_dir
+
+            url = url_base + urllib.parse.urlencode(params)
+            req = _build_request(box, url)
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                xml_data = resp.read()
+            root = ET.fromstring(xml_data)
+            add_ok = _xml_text(root, "e2state").lower() == "true"
+            add_txt = _xml_text(root, "e2statetext", "Error")
+            if not add_ok:
+                sg_state["err"] = add_txt
+                return
+
+            if trunc_state in ("INFINITE", "NORMAL"):
+                mark_truncated_instant_rec(box, new_end, is_infinite=(trunc_state == "INFINITE"))
+
+            # Okamzita aktualizace REMOTE_TIMER_CACHE pro tento box
+            b_ip = box.get("ip")
+            b_port = box.get("port")
+            with _CACHE_LOCK:
+                REMOTE_TIMER_CACHE[:] = [
+                    x
+                    for x in REMOTE_TIMER_CACHE
+                    if not (
+                        x.get("box")
+                        and x["box"].get("ip") == b_ip
+                        and x["box"].get("port") == b_port
+                        and abs(int(x.get("begin") or 0) - orig_begin) <= 5
+                        and str(x.get("name") or "") == orig_name
+                    )
+                ]
+                REMOTE_TIMER_CACHE.append(
+                    {
+                        "box": box,
+                        "tag": box.get("tag", box["name"][:2].upper()),
+                        "state": "2",
+                        "justplay": False,
+                        "sref": _normalize_sref(orig_sref),
+                        "raw_sref": orig_sref,
+                        "sname": orig_sname,
+                        "eit": orig_eit,
+                        "begin": int(new_begin),
+                        "end": int(new_end),
+                        "name": orig_name,
+                        "tags": orig_tags,
+                        "trunc_state": trunc_state,
+                    }
+                )
+            sync_timer_cache_async()
+            sg_state["ok"] = True
+        except Exception as e:
+            sg_state["err"] = str(e)
+        finally:
+            sg_state["done"] = True
+
+    poll_tm = eTimer()
+    _ACTIVE_POLL_TIMERS.append(poll_tm)
+
+    def _check_sg_done():
+        if not sg_state["done"]:
+            return
+        try:
+            poll_tm.stop()
+        except Exception:
+            pass
+        try:
+            _ACTIVE_POLL_TIMERS.remove(poll_tm)
+        except Exception:
+            pass
+        if sg_state["ok"]:
+            if callable(on_changed_callback):
+                try:
+                    on_changed_callback()
+                except Exception:
+                    pass
+            _show_red_notice("REC byl přerušen a znovu spuštěn!\nNahrávka uložena.", is_err=False)
+        else:
+            _show_red_notice(
+                "Stop & Go selhalo:\n%s" % (sg_state["err"] or "Error"),
+                is_err=True,
+            )
+
+    poll_tm.callback.append(_check_sg_done)
+    poll_tm.start(120, False)
+    threading.Thread(target=_remote_stop_go_worker, daemon=True).start()
+
+
 def on_box_selected(
     session,
     choice,
@@ -17261,6 +17633,25 @@ def on_box_selected(
             0,
             0,
             justplay=True,
+            on_changed_callback=on_changed_callback,
+        )
+        return
+
+    if action == "STOP_GO_LOCAL":
+        stop_and_go_recording(
+            session,
+            None,
+            rec_spec=payload,
+            on_changed_callback=on_changed_callback,
+        )
+        return
+
+    if action == "STOP_GO_BOX":
+        target_b, r_spec = payload
+        stop_and_go_recording(
+            session,
+            target_b,
+            rec_spec=r_spec,
             on_changed_callback=on_changed_callback,
         )
         return
@@ -17591,7 +17982,7 @@ def open_remote_stream_box_selector(session):
     _open_stream_selector_screen()
 
 
-def open_box_selector(session, event, service, local_callback=None, on_changed_callback=None):
+def open_box_selector(session, event, service, local_callback=None, on_changed_callback=None, allow_stop_go=False):
     if event is None or service is None:
         session.open(
             MessageBox,
@@ -17808,6 +18199,7 @@ def open_box_selector(session, event, service, local_callback=None, on_changed_c
             live_refresh_ctx=live_refresh_ctx,
             initial_idx=initial_idx,
             initial_focus_cancel=initial_focus_cancel,
+            allow_stop_go=allow_stop_go,
         )
 
     _open_selector_screen()
@@ -18200,7 +18592,7 @@ def _stop_remote_timer_raw(box, timer_item):
         "begin": str(timer_item["begin"]),
         "end": str(new_end),
         "name": timer_item["name"],
-        "description": "",
+        "description": str(timer_item.get("desc") or ""),
         "channelOld": timer_item["sref"],
         "beginOld": str(timer_item["begin"]),
         "endOld": str(timer_item["end"]),
@@ -19345,6 +19737,7 @@ def _patch_live_rec_method(cls, method_name):
                     event,
                     service,
                     local_callback=call_orig,
+                    allow_stop_go=True,
                 )
                 return
         except Exception:
@@ -19965,7 +20358,7 @@ def main_extension(session, **kwargs):
         )
         return
     event, service = get_current_live_event(session)
-    open_box_selector(session, event, service)
+    open_box_selector(session, event, service, allow_stop_go=True)
 
 
 def Plugins(**kwargs):
