@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.93 de
+# Remote Timer Select - ver.4.94 de
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.93"
+PLUGIN_VERSION = "4.94"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4411,7 +4411,7 @@ DETAILED_HELP_SECTIONS = [
         ]
     ],
     [
-        "9. Remote-Timer Einstellungen (Boxen)",
+        "9. Entfernte Boxen - Einstellungen",
         [
             "OK - öffnet die Tastatur / bestätigt den Eintrag (unten befinden sich Zeilen zum Öffnen dieser Hilfe oder zum Deinstallieren des Plugins).",
             "LINKS / RECHTS - schaltet Ja/Nein-Optionen und Zahlenwerte um.",
@@ -4627,7 +4627,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
     def __init__(self, session):
         Screen.__init__(self, session)
         self.skinName = ["Setup"]
-        self.setTitle("Remote-Timer Einstellungen")
+        self.setTitle("Entfernte Boxen - Einstellungen")
 
         self["key_red"] = StaticText("Abbrechen")
         self["key_green"] = StaticText("Speichern")
@@ -19768,7 +19768,7 @@ def open_combined_timers(session, initial_select_key=None, **kwargs):
     if is_plugin_disabled():
         session.open(
             MessageBox,
-            "Das Plugin ist deaktiviert.\nSie können es in den Remote-Timer Einstellungen wieder aktivieren.",
+            "Das Plugin ist deaktiviert.\nSie können es unter Entfernte Boxen - Einstellungen wieder aktivieren.",
             MessageBox.TYPE_INFO,
             timeout=5,
         )
@@ -20058,7 +20058,7 @@ def timer_menu_entry(menuid, **kwargs):
     if is_plugin_disabled():
         if menuid == "timermenu":
             return [
-                ("Remote-Timer Einstellungen", open_setup_screen, "remote_timer_setup", 51),
+                ("Entfernte Boxen - Einstellungen", open_setup_screen, "remote_timer_setup", 51),
             ]
         return []
     if menuid == "mainmenu":
@@ -20066,7 +20066,7 @@ def timer_menu_entry(menuid, **kwargs):
     if menuid == "timermenu":
         return [
             ("Alle Timer", open_combined_timers, "remote_timer_select", 50),
-            ("Remote-Timer Einstellungen", open_setup_screen, "remote_timer_setup", 51),
+            ("Entfernte Boxen - Einstellungen", open_setup_screen, "remote_timer_setup", 51),
         ]
     return []
 
@@ -20777,7 +20777,7 @@ def eventinfo(session, selectedevent=None, service=None, event=None, **kwargs):
     if is_plugin_disabled():
         session.open(
             MessageBox,
-            "Das Plugin ist deaktiviert.\nSie können es in den Remote-Timer Einstellungen wieder aktivieren.",
+            "Das Plugin ist deaktiviert.\nSie können es unter Entfernte Boxen - Einstellungen wieder aktivieren.",
             MessageBox.TYPE_INFO,
             timeout=5,
         )
@@ -20803,7 +20803,7 @@ def main_extension(session, **kwargs):
     if is_plugin_disabled():
         session.open(
             MessageBox,
-            "Das Plugin ist deaktiviert.\nSie können es in den Remote-Timer Einstellungen wieder aktivieren.",
+            "Das Plugin ist deaktiviert.\nSie können es unter Entfernte Boxen - Einstellungen wieder aktivieren.",
             MessageBox.TYPE_INFO,
             timeout=5,
         )
@@ -20850,7 +20850,7 @@ def Plugins(**kwargs):
             needsRestart=False,
         ),
         PluginDescriptor(
-            name="Remote-Timer - Einstellungen",
+            name="Entfernte Boxen - Einstellungen",
             description="Konfiguration von IP-Adressen und Kennungen entfernter Boxen",
             where=PluginDescriptor.WHERE_PLUGINMENU,
             fnc=open_setup_screen,

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.93 en
+# Remote Timer Select - ver.4.94 en
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.93"
+PLUGIN_VERSION = "4.94"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4411,7 +4411,7 @@ DETAILED_HELP_SECTIONS = [
         ]
     ],
     [
-        "9. Remote Timer Settings (boxes)",
+        "9. Remote Boxes - Settings",
         [
             "OK - opens keyboard / confirms item (at the bottom are rows to open this help or run plugin uninstallation).",
             "LEFT / RIGHT - toggles Yes/No options and numeric values.",
@@ -4627,7 +4627,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
     def __init__(self, session):
         Screen.__init__(self, session)
         self.skinName = ["Setup"]
-        self.setTitle("Remote Timer Settings")
+        self.setTitle("Remote Boxes - Settings")
 
         self["key_red"] = StaticText("Cancel")
         self["key_green"] = StaticText("Save")
@@ -19762,7 +19762,7 @@ def open_combined_timers(session, initial_select_key=None, **kwargs):
     if is_plugin_disabled():
         session.open(
             MessageBox,
-            "Plugin is disabled.\nYou can re-enable it in Remote Timer Settings.",
+            "Plugin is disabled.\nYou can re-enable it in Remote Boxes - Settings.",
             MessageBox.TYPE_INFO,
             timeout=5,
         )
@@ -20052,7 +20052,7 @@ def timer_menu_entry(menuid, **kwargs):
     if is_plugin_disabled():
         if menuid == "timermenu":
             return [
-                ("Remote Timer Settings", open_setup_screen, "remote_timer_setup", 51),
+                ("Remote Boxes - Settings", open_setup_screen, "remote_timer_setup", 51),
             ]
         return []
     if menuid == "mainmenu":
@@ -20060,7 +20060,7 @@ def timer_menu_entry(menuid, **kwargs):
     if menuid == "timermenu":
         return [
             ("All Timers", open_combined_timers, "remote_timer_select", 50),
-            ("Remote Timer Settings", open_setup_screen, "remote_timer_setup", 51),
+            ("Remote Boxes - Settings", open_setup_screen, "remote_timer_setup", 51),
         ]
     return []
 
@@ -20771,7 +20771,7 @@ def eventinfo(session, selectedevent=None, service=None, event=None, **kwargs):
     if is_plugin_disabled():
         session.open(
             MessageBox,
-            "Plugin is disabled.\nYou can re-enable it in Remote Timer Settings.",
+            "Plugin is disabled.\nYou can re-enable it in Remote Boxes - Settings.",
             MessageBox.TYPE_INFO,
             timeout=5,
         )
@@ -20797,7 +20797,7 @@ def main_extension(session, **kwargs):
     if is_plugin_disabled():
         session.open(
             MessageBox,
-            "Plugin is disabled.\nYou can re-enable it in Remote Timer Settings.",
+            "Plugin is disabled.\nYou can re-enable it in Remote Boxes - Settings.",
             MessageBox.TYPE_INFO,
             timeout=5,
         )
@@ -20844,7 +20844,7 @@ def Plugins(**kwargs):
             needsRestart=False,
         ),
         PluginDescriptor(
-            name="Remote Timers - Settings",
+            name="Remote Boxes - Settings",
             description="Configure IP addresses and tags of remote boxes",
             where=PluginDescriptor.WHERE_PLUGINMENU,
             fnc=open_setup_screen,

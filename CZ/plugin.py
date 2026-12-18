@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.93 cz
+# Remote Timer Select - ver.4.94 cz
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.93"
+PLUGIN_VERSION = "4.94"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4411,7 +4411,7 @@ DETAILED_HELP_SECTIONS = [
         ]
     ],
     [
-        "9. Nastavení vzdálených časovačů (boxy)",
+        "9. Vzdálené boxy - nastavení",
         [
             "OK - otevře klávesnici / potvrdí položku (dole jsou řádky pro otevření této nápovědy nebo lze spustit odinstalaci pluginu).",
             "VLEVO / VPRAVO - přepíná volby Ano/Ne a číselné hodnoty.",
@@ -4627,7 +4627,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
     def __init__(self, session):
         Screen.__init__(self, session)
         self.skinName = ["Setup"]
-        self.setTitle("Nastavení vzdálených časovačů")
+        self.setTitle("Vzdálené boxy - nastavení")
 
         self["key_red"] = StaticText("Zrušit")
         self["key_green"] = StaticText("Uložit")
@@ -19762,7 +19762,7 @@ def open_combined_timers(session, initial_select_key=None, **kwargs):
     if is_plugin_disabled():
         session.open(
             MessageBox,
-            "Plugin je vypnutý.\nZapnout ho můžete v Nastavení vzdálených časovačů.",
+            "Plugin je vypnutý.\nZapnout ho můžete ve Vzdálené boxy - nastavení.",
             MessageBox.TYPE_INFO,
             timeout=5,
         )
@@ -20052,7 +20052,7 @@ def timer_menu_entry(menuid, **kwargs):
     if is_plugin_disabled():
         if menuid == "timermenu":
             return [
-                ("Nastavení vzdálených časovačů", open_setup_screen, "remote_timer_setup", 51),
+                ("Vzdálené boxy - nastavení", open_setup_screen, "remote_timer_setup", 51),
             ]
         return []
     if menuid == "mainmenu":
@@ -20060,7 +20060,7 @@ def timer_menu_entry(menuid, **kwargs):
     if menuid == "timermenu":
         return [
             ("Všechny časovače", open_combined_timers, "remote_timer_select", 50),
-            ("Nastavení vzdálených časovačů", open_setup_screen, "remote_timer_setup", 51),
+            ("Vzdálené boxy - nastavení", open_setup_screen, "remote_timer_setup", 51),
         ]
     return []
 
@@ -20771,7 +20771,7 @@ def eventinfo(session, selectedevent=None, service=None, event=None, **kwargs):
     if is_plugin_disabled():
         session.open(
             MessageBox,
-            "Plugin je vypnutý.\nZapnout ho můžete v Nastavení vzdálených časovačů.",
+            "Plugin je vypnutý.\nZapnout ho můžete ve Vzdálené boxy - nastavení.",
             MessageBox.TYPE_INFO,
             timeout=5,
         )
@@ -20797,7 +20797,7 @@ def main_extension(session, **kwargs):
     if is_plugin_disabled():
         session.open(
             MessageBox,
-            "Plugin je vypnutý.\nZapnout ho můžete v Nastavení vzdálených časovačů.",
+            "Plugin je vypnutý.\nZapnout ho můžete ve Vzdálené boxy - nastavení.",
             MessageBox.TYPE_INFO,
             timeout=5,
         )
@@ -20844,7 +20844,7 @@ def Plugins(**kwargs):
             needsRestart=False,
         ),
         PluginDescriptor(
-            name="Vzdálené časovače - nastavení",
+            name="Vzdálené boxy - nastavení",
             description="Konfigurace IP adres a označení vzdálených boxů",
             where=PluginDescriptor.WHERE_PLUGINMENU,
             fnc=open_setup_screen,
