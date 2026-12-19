@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.95 de
+# Remote Timer Select - ver.4.96 de
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.95"
+PLUGIN_VERSION = "4.96"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -10682,6 +10682,152 @@ class DarkOverlayNoticeScreen(Screen):
         self.close(None)
 
 
+class HandoverBoxSelectScreen(Screen):
+    # Prekryvne okno pro vyber ciloveho boxu pri zmene boxu zaznamu (s barevnym zvyraznenim nahravajiciho boxu)
+    def __init__(self, session, title, items):
+        Screen.__init__(self, session)
+        self.setTitle("")
+        self._items = list(items or [])
+
+        desktop_w = 1920
+        desktop_h = 1080
+        try:
+            sz = getDesktop(0).size()
+            desktop_w = sz.width()
+            desktop_h = sz.height()
+        except Exception:
+            pass
+
+        is_fhd = desktop_w >= 1920
+        visible_rows = max(2, min(8, len(self._items)))
+        if is_fhd:
+            win_w = 1220
+            pad_x = 34
+            bar_h, sep_h = 66, 2
+            title_font = 32
+            font_sz = 30
+            item_h = 54
+            hint_font = 23
+            hint_h = 38
+            gap_top, gap_bot, pad_bot = 14, 12, 12
+        else:
+            win_w = 920
+            pad_x = 24
+            bar_h, sep_h = 48, 1
+            title_font = 23
+            font_sz = 21
+            item_h = 38
+            hint_font = 17
+            hint_h = 28
+            gap_top, gap_bot, pad_bot = 10, 8, 8
+
+        list_y = bar_h + sep_h + gap_top
+        list_h = visible_rows * item_h
+        sep2_y = list_y + list_h + gap_bot
+        hint_y = sep2_y + sep_h + 4
+        win_h = hint_y + hint_h + pad_bot
+        pos_x = max(20, (desktop_w - win_w) // 2)
+        pos_y = max(20, (desktop_h - win_h) // 2)
+        inner_w = win_w - (2 * pad_x)
+
+        self.skin = (
+            '<screen name="HandoverBoxSelectScreen" position="%d,%d" size="%d,%d" title="" flags="wfNoBorder" backgroundColor="#18000000">'
+            '<eLabel position="0,0" size="%d,%d" backgroundColor="#0c181818" zPosition="0" />'
+            '<eLabel position="0,%d" size="%d,%d" backgroundColor="#003c3c3c" zPosition="1" />'
+            '<widget source="title_lbl" render="Label" position="%d,0" size="%d,%d" font="Regular;%d" foregroundColor="#00ffcc33" backgroundColor="#0c181818" transparent="1" valign="center" noWrap="1" zPosition="2" />'
+            '<widget name="list" position="%d,%d" size="%d,%d" font="Regular;%d" itemHeight="%d" backgroundColor="#18000000" transparent="1" scrollbarMode="showOnDemand" enableWrapAround="1" />'
+            '<eLabel position="%d,%d" size="%d,%d" backgroundColor="#003c3c3c" zPosition="1" />'
+            '<widget source="hint_lbl" render="Label" position="%d,%d" size="%d,%d" font="Regular;%d" foregroundColor="#00aaaaaa" backgroundColor="#18000000" transparent="1" halign="center" valign="center" noWrap="1" />'
+            "</screen>"
+        ) % (
+            pos_x, pos_y, win_w, win_h,
+            win_w, bar_h,
+            bar_h, win_w, sep_h,
+            pad_x, inner_w, bar_h, title_font,
+            pad_x, list_y, inner_w, list_h, font_sz, item_h,
+            pad_x, sep2_y, inner_w, sep_h,
+            pad_x, hint_y, inner_w, hint_h, hint_font,
+        )
+
+        self["title_lbl"] = StaticText(str(title or ""))
+        self["hint_lbl"] = StaticText("OK = Box wählen   |   EXIT = abbrechen")
+
+        flags = RT_HALIGN_LEFT | RT_VALIGN_CENTER
+        mc_entries = []
+        for it in self._items:
+            lbl = str(it[0] or "")
+            payload = it[1]
+            col = it[2] if len(it) >= 3 else None
+            use_col = int(col) if col is not None else 0x00FFFFFF
+            col_prefix = ("\c%08x" % int(col)) if col is not None else ""
+            disp_lbl = col_prefix + lbl if col_prefix else lbl
+            mc_entries.append(
+                [
+                    (lbl, payload),
+                    MultiContentEntryText(
+                        pos=(12, 0),
+                        size=(inner_w - 24, item_h),
+                        font=0,
+                        flags=flags,
+                        text=disp_lbl,
+                        color=use_col,
+                        color_sel=use_col,
+                    ),
+                ]
+            )
+
+        self["list"] = MenuList(
+            mc_entries,
+            enableWrapAround=True,
+            content=eListboxPythonMultiContent,
+        )
+        self["list"].l.setFont(0, gFont("Regular", font_sz))
+        self["list"].l.setItemHeight(item_h)
+
+        act_map = {
+            "ok": self.keyOk,
+            "green": self.keyOk,
+            "cancel": self.keyCancel,
+            "red": self.keyCancel,
+            "up": self.keyUp,
+            "down": self.keyDown,
+        }
+        for n in range(1, 10):
+            act_map[str(n)] = lambda idx=(n - 1): self._pick_index(idx)
+        self["actions"] = ActionMap(
+            ["OkCancelActions", "ColorActions", "DirectionActions", "NumberActions"],
+            act_map,
+            -2,
+        )
+
+    def _pick_index(self, idx):
+        if 0 <= idx < len(self._items):
+            it = self._items[idx]
+            self.close((str(it[0] or ""), it[1]))
+
+    def keyUp(self):
+        try:
+            self["list"].up()
+        except Exception:
+            pass
+
+    def keyDown(self):
+        try:
+            self["list"].down()
+        except Exception:
+            pass
+
+    def keyOk(self):
+        cur = self["list"].getCurrent()
+        if cur and isinstance(cur[0], tuple):
+            self.close(cur[0])
+        else:
+            self.close(None)
+
+    def keyCancel(self):
+        self.close(None)
+
+
 class DeleteTimerActionScreen(Screen):
     # Prekryvna volba smazani casovace (pripadne i zaznamu) nad seznamem vsech casovacu
     def __init__(self, session, timer_name, is_recording=False):
@@ -12308,7 +12454,7 @@ class CombinedTimersScreen(Screen):
                 if st_p == "OK" and w_tr and p_end > 0:
                     try:
                         dt_p = datetime.fromtimestamp(int(p_end))
-                        return (" (gekürzt bis %d:%02d)" % (dt_p.hour, dt_p.minute)), p_end
+                        return (" (wird gekürzt bis %d:%02d - wartender Timer)" % (dt_p.hour, dt_p.minute)), p_end
                     except Exception:
                         return "", p_end
                 return "", 0
@@ -12330,6 +12476,7 @@ class CombinedTimersScreen(Screen):
             (
                 "[%s] %s%s" % (l_tag, "Diese Box", local_suffix),
                 None,
+                0x00FF5555 if (is_rec_now and cur_is_local) else None,
             )
         ]
         for b in active_boxes:
@@ -12349,6 +12496,7 @@ class CombinedTimersScreen(Screen):
                 (
                     "[%s] %s%s" % (b_tag, b["name"], b_suffix),
                     b,
+                    0x00FF5555 if (is_rec_now and is_same) else None,
                 )
             )
 
@@ -12449,9 +12597,9 @@ class CombinedTimersScreen(Screen):
 
         self.session.openWithCallback(
             _on_target_picked,
-            ChoiceBox,
-            title=pick_title,
-            list=choices,
+            HandoverBoxSelectScreen,
+            pick_title,
+            choices,
         )
 
     def _noop(self):
