@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.94 cz
+# Remote Timer Select - ver.4.95 cz
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.94"
+PLUGIN_VERSION = "4.95"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -11446,6 +11446,26 @@ class CombinedTimersScreen(Screen):
                 ("BANNER", "OPEN_SETUP", "Žádné časovače (ŽLUTÉ tlačítko = nastavení boxů)")
             )
 
+        # Okamzity prepocet dublovanych casovacu (Double) u zbyvajicich radku bez zavirani okna
+        rem_timers = [
+            payload
+            for rt, payload, _txt in self.rows_spec
+            if rt == "TIMER" and isinstance(payload, dict)
+        ]
+        _recompute_duplicate_timer_flags(rem_timers, now_ts)
+        has_blink_row = any(
+            rt == "TIMER"
+            and (
+                _is_infinite_timer(payload)
+                or _is_duplicate_active(payload)
+                or _get_truncated_recording_state(payload) is not None
+            )
+            for rt, payload, _txt in self.rows_spec
+        )
+        if not has_blink_row:
+            self._stop_blink_timer()
+            self._blink_step = 0
+
         mc_entries = self._build_entries(blink_step=self._blink_step)
         self["list"].setList(mc_entries)
         if mc_entries:
@@ -19696,7 +19716,8 @@ def _timers_same_broadcast(t1, t2):
     return ov >= (min_dur * threshold)
 
 
-def _mark_and_sort_combined_timers(all_timers, now_ts):
+def _recompute_duplicate_timer_flags(all_timers, now_ts):
+    # Prepocita priznak is_duplicate pro vsechny aktivni/cekajici casovace na 2+ ruznych boxech
     eligible_idx = []
     for i, t in enumerate(all_timers):
         t["is_duplicate"] = False
@@ -19746,6 +19767,10 @@ def _mark_and_sort_combined_timers(all_timers, now_ts):
             all_timers[i]["is_duplicate"] = True
             all_timers[i]["_dup_sort_begin"] = min_begin
             all_timers[i]["_dup_group_id"] = group_id
+
+
+def _mark_and_sort_combined_timers(all_timers, now_ts):
+    _recompute_duplicate_timer_flags(all_timers, now_ts)
 
     move_done_end = is_finished_rec_at_end_enabled()
 
