@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.96 de
+# Remote Timer Select - ver.4.97 de
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.96"
+PLUGIN_VERSION = "4.97"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -160,6 +160,8 @@ def init_plugin_config():
         cfg.auto_cleanup_days = ConfigSelectionNumber(0, 30, 1, default=2)
     if not hasattr(cfg, "live_rec_selector"):
         cfg.live_rec_selector = ConfigYesNo(default=False)
+    if not hasattr(cfg, "zap_before_rec"):
+        cfg.zap_before_rec = ConfigYesNo(default=True)
     if not hasattr(cfg, "hdd_folder_picker"):
         cfg.hdd_folder_picker = ConfigYesNo(default=False)
     if not hasattr(cfg, "hdd_folder_tree"):
@@ -2432,17 +2434,316 @@ def show_free_hdd_toast_async(session=None, box=None, target_dir="", filename=""
             pass
 
 
+_ZAPPED_BEFORE_REC_KEYS = {}
+
+
+def _is_radio_sref(sref_str):
+    parts = str(sref_str or "").strip().split(":")
+    if len(parts) >= 3:
+        return parts[2].strip().upper() in ("2", "A", "0A")
+    return False
+
+
+def _is_stream_url_sref(sref_str):
+    s = str(sref_str or "").strip()
+    low = s.lower()
+    if low.startswith(("4097:", "5001:", "5002:")):
+        return True
+    parts = s.split(":", 10)
+    if len(parts) > 10:
+        tail = parts[10].lower()
+        if "http%3a" in tail or "https%3a" in tail or "rtsp%3a" in tail or tail.startswith(("http:", "https:", "rtsp:")):
+            return True
+    return False
+
+
+def _extract_stream_url_part(sref_str):
+    parts = str(sref_str or "").strip().split(":", 10)
+    if len(parts) <= 10:
+        return ""
+    tail = parts[10]
+    # Orezani pripadneho zobrazovaneho nazvu za posledni dvojteckou u IPTV
+    if ":" in tail:
+        tail = tail.split(":", 1)[0]
+    try:
+        return urllib.parse.unquote(tail).strip().lower()
+    except Exception:
+        return tail.strip().lower()
+
+
+def _sref_matches_for_bouquet(entry_sref, target_sref):
+    e_raw = str(entry_sref or "").strip()
+    t_raw = str(target_sref or "").strip()
+    if not e_raw or not t_raw:
+        return False
+    if _normalize_sref(e_raw) != _normalize_sref(t_raw):
+        return False
+    if _is_stream_url_sref(t_raw) or _is_stream_url_sref(e_raw):
+        u_e = _extract_stream_url_part(e_raw)
+        u_t = _extract_stream_url_part(t_raw)
+        if u_e or u_t:
+            return u_e == u_t
+    return True
+
+
+def _is_userbouquet_ref(bq_str):
+    low = str(bq_str or "").strip().lower()
+    return ('from bouquet "userbouquet.' in low) or ("from bouquet 'userbouquet." in low)
+
+
+def _is_local_in_standby():
+    try:
+        from Screens.Standby import inStandby
+        return inStandby is not None
+    except Exception:
+        return False
+
+
+def _collect_local_favourite_bouquets(is_radio=False, sc=None, sl=None):
+    # Sestavi poradi oblibenych seznamu (userbouquets): nejprve aktivni oblibeny seznam, pak vsechny ostatni z bouquets.tv/radio
+    ordered = []
+    seen = set()
+
+    def _add_bq(ref_s):
+        s = str(ref_s or "").strip()
+        if not s or s in seen:
+            return
+        if _is_userbouquet_ref(s):
+            seen.add(s)
+            ordered.append(s)
+
+    # 1. Prave aktivni oblibeny seznam (pokud uzivatel neni ve Vsech stanicich / Druzicich)
+    if sl is not None:
+        try:
+            cur_r = sl.getRoot()
+            if cur_r is not None:
+                _add_bq(cur_r.toString())
+        except Exception:
+            pass
+    try:
+        cfg_branch = config.radio if is_radio else config.tv
+        raw_root = str(getattr(cfg_branch, "lastroot", None).value or "")
+        parts = [p.strip() for p in raw_root.split(";") if p.strip()]
+        if parts:
+            _add_bq(parts[-1])
+    except Exception:
+        pass
+
+    # 2. Vsechny oblibene seznamy v poradi z bouquets.tv (nebo bouquets.radio)
+    if sc is None:
+        try:
+            from enigma import eServiceCenter
+            sc = eServiceCenter.getInstance()
+        except Exception:
+            sc = None
+    if sc is None:
+        return ordered
+
+    root_bq = (
+        '1:7:2:0:0:0:0:0:0:0:FROM BOUQUET "bouquets.radio" ORDER BY bouquet'
+        if is_radio
+        else '1:7:1:0:0:0:0:0:0:0:FROM BOUQUET "bouquets.tv" ORDER BY bouquet'
+    )
+    visited_containers = set()
+
+    def _walk_bouquets(container_ref_str, depth=0):
+        if depth > 3 or not container_ref_str or container_ref_str in visited_containers:
+            return
+        visited_containers.add(container_ref_str)
+        try:
+            blist = sc.list(eServiceReference(container_ref_str))
+            raw_entries = blist.getContent("SN", True) if blist is not None else []
+        except Exception:
+            raw_entries = []
+        for sref_s, _sname_s in raw_entries:
+            s_str = str(sref_s or "").strip()
+            if not s_str:
+                continue
+            if _is_userbouquet_ref(s_str):
+                _add_bq(s_str)
+            elif s_str.startswith("1:7:") and "from bouquet" in s_str.lower():
+                _walk_bouquets(s_str, depth + 1)
+
+    _walk_bouquets(root_bq, 0)
+    return ordered
+
+
+def _find_service_in_local_favourites(target_sref, sc=None, sl=None):
+    # Nejprve hleda sluzbu ve vsech oblibenych seznamech (userbouquets); vraci (bouquet_ref, entry_sref, "FAVOURITE"|"DATABASE")
+    t_sref = str(target_sref or "").strip()
+    if not t_sref:
+        return "", "", "DATABASE"
+    if sc is None:
+        try:
+            from enigma import eServiceCenter
+            sc = eServiceCenter.getInstance()
+        except Exception:
+            sc = None
+    if sc is None:
+        return "", t_sref, "DATABASE"
+
+    is_radio = _is_radio_sref(t_sref)
+    bouquets = _collect_local_favourite_bouquets(is_radio=is_radio, sc=sc, sl=sl)
+
+    for bq_str in bouquets:
+        try:
+            blist = sc.list(eServiceReference(bq_str))
+            raw_entries = blist.getContent("SN", True) if blist is not None else []
+        except Exception:
+            raw_entries = []
+        for entry_sref, _entry_name in raw_entries:
+            e_str = str(entry_sref or "").strip()
+            if not e_str or e_str.startswith("1:64:") or e_str.startswith("1:7:"):
+                continue
+            if _sref_matches_for_bouquet(e_str, t_sref):
+                return bq_str, e_str, "FAVOURITE"
+            # Podpora DVB alternativ (1:134:...) uvnitr oblibeneho seznamu
+            if e_str.startswith("1:134:"):
+                try:
+                    alt_list = sc.list(eServiceReference(e_str))
+                    alt_entries = alt_list.getContent("S", True) if alt_list is not None else []
+                    for alt_sref in alt_entries:
+                        if _sref_matches_for_bouquet(alt_sref, t_sref):
+                            return bq_str, e_str, "FAVOURITE"
+                except Exception:
+                    pass
+
+    return "", t_sref, "DATABASE"
+
+
+def _sync_servicelist_to_bouquet(sl, bq_str, entry_sref, is_radio=False, do_zap=True):
+    if sl is None or not bq_str or not entry_sref:
+        return False
+    try:
+        if is_radio:
+            if hasattr(sl, "setModeRadio"):
+                sl.setModeRadio()
+        else:
+            if hasattr(sl, "setModeTv"):
+                sl.setModeTv()
+        b_ref = eServiceReference(bq_str)
+        cur_root = sl.getRoot() if hasattr(sl, "getRoot") else None
+        if cur_root is None or cur_root.toString() != b_ref.toString():
+            if hasattr(sl, "clearPath"):
+                sl.clearPath()
+            b_root = getattr(sl, "bouquet_root", None)
+            if b_root is not None and b_root.toString() != b_ref.toString() and hasattr(sl, "enterPath"):
+                sl.enterPath(b_root)
+            if hasattr(sl, "enterPath"):
+                sl.enterPath(b_ref)
+            if hasattr(sl, "saveRoot"):
+                sl.saveRoot()
+        s_ref = eServiceReference(entry_sref)
+        if hasattr(sl, "setCurrentSelection"):
+            sl.setCurrentSelection(s_ref)
+        if do_zap and hasattr(sl, "zap"):
+            sl.zap()
+        return True
+    except Exception:
+        return False
+
+
+def _zap_local_in_favourites_or_db(target_sref, allow_standby=False):
+    # Prepne lokalni prijimac na target_sref:
+    # 1) Nejprve hleda v oblibenych seznamech (userbouquets) a prepne i seznam pro cislo kanalu a P+/P-
+    # 2) Az pokud neni v zadnem oblibenem seznamu, prepne z celkove databaze (lamedb)
+    t_sref = str(target_sref or "").strip()
+    if not t_sref:
+        return False, "EMPTY"
+    if (not allow_standby) and _is_local_in_standby():
+        return False, "STANDBY"
+
+    nav = None
+    try:
+        if _GLOBAL_SESSION is not None and getattr(_GLOBAL_SESSION, "nav", None) is not None:
+            nav = _GLOBAL_SESSION.nav
+        if nav is None:
+            nav = getattr(NavigationInstance, "instance", None)
+    except Exception:
+        nav = None
+    if nav is None:
+        return False, "NO_NAV"
+
+    sl = None
+    try:
+        from Screens.InfoBar import InfoBar
+        ib = getattr(InfoBar, "instance", None)
+        sl = getattr(ib, "servicelist", None) if ib is not None else None
+    except Exception:
+        sl = None
+
+    cur_sref = ""
+    try:
+        cur_ref = nav.getCurrentlyPlayingServiceReference()
+        if cur_ref is not None:
+            cur_sref = cur_ref.toString()
+    except Exception:
+        cur_sref = ""
+
+    is_radio = _is_radio_sref(t_sref)
+    bq_str, matched_sref, src_kind = _find_service_in_local_favourites(t_sref, sl=sl)
+
+    # Pokud box uz hraje presne stejny kanal, nerusime obraz znovuprepnutim, jen pripadne srovname oblibeny seznam
+    if cur_sref and _sref_matches_for_bouquet(cur_sref, t_sref):
+        if src_kind == "FAVOURITE" and bq_str and sl is not None:
+            _sync_servicelist_to_bouquet(sl, bq_str, matched_sref, is_radio=is_radio, do_zap=False)
+        return True, "ALREADY"
+
+    if src_kind == "FAVOURITE" and bq_str:
+        if _sync_servicelist_to_bouquet(sl, bq_str, matched_sref, is_radio=is_radio, do_zap=True):
+            return True, "FAVOURITE"
+        try:
+            nav.playService(eServiceReference(matched_sref))
+            return True, "FAVOURITE"
+        except Exception:
+            pass
+
+    # Zaloha: kanal neni v zadnem oblibenem seznamu -> prepnuti z celkove databaze (lamedb)
+    try:
+        nav.playService(eServiceReference(t_sref))
+        return True, "DATABASE"
+    except Exception:
+        return False, "ERROR"
+
+
+def _maybe_zap_for_local_timer(timer_obj):
+    try:
+        sref_str = get_sref_string(getattr(timer_obj, "service_ref", None))
+        if not sref_str:
+            return False, "EMPTY"
+        b_ts = int(getattr(timer_obj, "begin", 0) or 0)
+        e_ts = int(getattr(timer_obj, "end", 0) or 0)
+        t_key = (b_ts, e_ts, _normalize_sref(sref_str))
+        now_m = time.monotonic()
+        if t_key in _ZAPPED_BEFORE_REC_KEYS and (now_m - _ZAPPED_BEFORE_REC_KEYS[t_key]) < 300.0:
+            return True, "DEDUP"
+        if len(_ZAPPED_BEFORE_REC_KEYS) > 120:
+            cutoff = now_m - 3600.0
+            for k in list(_ZAPPED_BEFORE_REC_KEYS.keys()):
+                if _ZAPPED_BEFORE_REC_KEYS.get(k, 0.0) < cutoff:
+                    _ZAPPED_BEFORE_REC_KEYS.pop(k, None)
+        _ZAPPED_BEFORE_REC_KEYS[t_key] = now_m
+        return _zap_local_in_favourites_or_db(sref_str, allow_standby=False)
+    except Exception:
+        return False, "ERROR"
+
+
 def _on_local_timer_state_change(timer_obj):
-    # Pri zahajeni zaznamu (state == 2) zobrazime asynchronne Free HDD,
-    # pri dokonceni (state == 3) zmerime a rozesleme statistiku zaznamu
+    # Pri priprave/zahajeni zaznamu (state == 1 nebo 2) provede prepnuti (oblibene -> celkova databaze),
+    # pri zahajeni zaznamu (state == 2) zobrazi Free HDD, pri dokonceni (state == 3) zmeri statistiku zaznamu
     try:
         if is_plugin_disabled():
-            return
-        if bool(getattr(timer_obj, "justplay", False)):
             return
         if bool(getattr(timer_obj, "disabled", False)):
             return
         t_state = int(getattr(timer_obj, "state", 0))
+        is_jp = bool(getattr(timer_obj, "justplay", False))
+        if is_jp:
+            if t_state in (1, 2):
+                _maybe_zap_for_local_timer(timer_obj)
+            return
+        if t_state in (1, 2) and is_zap_before_rec_enabled():
+            _maybe_zap_for_local_timer(timer_obj)
         if t_state == 2:
             show_free_hdd_toast_async(
                 session=None,
@@ -3517,7 +3818,7 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         req_path = self.path.split("?", 1)[0]
-        if req_path not in ("/rt499_dirs", "/rt499_recstats", "/rt499_update", "/rt499_sync_timers", "/rt499_hello", "/rt499_sync_boxes", "/rt499_moverec", "/rt499_updatetimerpath", "/rt499_deleterec"):
+        if req_path not in ("/rt499_dirs", "/rt499_recstats", "/rt499_update", "/rt499_sync_timers", "/rt499_hello", "/rt499_sync_boxes", "/rt499_moverec", "/rt499_updatetimerpath", "/rt499_deleterec", "/rt499_zap"):
             self.send_response(404)
             self.end_headers()
             return
@@ -3619,6 +3920,21 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
                     self._send_json(200, {"ok": bool(ok_d)})
                 except Exception as de:
                     self._send_json(200, {"ok": False, "err": str(de)})
+                return
+            if req_path == "/rt499_zap":
+                try:
+                    z_sref = str(data.get("sref") or "").strip() if isinstance(data, dict) else ""
+                    z_force = bool(data.get("force")) if isinstance(data, dict) else False
+                    if not z_sref:
+                        self._send_json(200, {"ok": False, "source": "EMPTY"})
+                        return
+                    if (not z_force) and get_local_recording_info(_GLOBAL_SESSION)[0] != 0:
+                        self._send_json(200, {"ok": False, "source": "RECORDING"})
+                        return
+                    ok_z, src_z = _request_main_thread_zap(z_sref, timeout=2.5)
+                    self._send_json(200, {"ok": bool(ok_z), "source": str(src_z or "")})
+                except Exception as ze:
+                    self._send_json(200, {"ok": False, "source": "ERROR", "err": str(ze)})
                 return
             if req_path == "/rt499_update":
                 rem_ts = int(data.get("remote_ts") or 0) if isinstance(data, dict) else 0
@@ -3879,6 +4195,13 @@ def is_live_rec_selector_enabled():
         return bool(config.plugins.remotetimerselect.live_rec_selector.value)
     except Exception:
         return False
+
+
+def is_zap_before_rec_enabled():
+    try:
+        return bool(config.plugins.remotetimerselect.zap_before_rec.value)
+    except Exception:
+        return True
 
 
 def is_hdd_folder_picker_enabled():
@@ -4415,6 +4738,7 @@ DETAILED_HELP_SECTIONS = [
         [
             "OK - öffnet die Tastatur / bestätigt den Eintrag (unten befinden sich Zeilen zum Öffnen dieser Hilfe oder zum Deinstallieren des Plugins).",
             "LINKS / RECHTS - schaltet Ja/Nein-Optionen und Zahlenwerte um.",
+            "Vor Aufnahme umschalten - schaltet eine eingeschaltete Box vor Aufnahmestart zuerst über die Favoritenlisten (Bouquets) um und nutzt nur falls nicht vorhanden die Gesamtdatenbank (lamedb); im Standby bleibt die Box aus.",
             "GRÜN - speichert die Einstellungen und schließt das Fenster.",
             "GELB (Namen senden) - sendet Namen und IPs aller Boxen per Knopfdruck an alle anderen Boxen mit Plugin (jede Box erhält lokal L, andere Boxen werden aufsteigend nach dem letzten IP-Oktett sortiert).",
             "Eigene Box vor dem Senden richtig ausfüllen: 'Kennung dieser Box' auf L lassen (jede Box ist für sich selbst lokal). Bei 'Name dieser Box für andere Boxen' den echten Namen eintragen (z. B. SF8008 oder Wohnzimmer, nicht Local) und bei 'Kennung dieser Box für andere' 1-2 Zeichen angeben (nicht L, oder leer lassen für Automatik). Die anderen Boxen sehen diese Box dann unter diesem Namen und dieser Kennung.",
@@ -4650,6 +4974,10 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             (
                 getConfigListEntry("Box-Auswahl auch mit REC-Taste (empfohlen: Ja)", cfg.live_rec_selector),
                 "Öffnet beim Drücken von REC im Live-TV die Box-Auswahl (Aus = klassisches OpenATV-Verhalten).",
+            ),
+            (
+                getConfigListEntry("Vor Aufnahme umschalten (Favoriten -> Datenbank)", cfg.zap_before_rec),
+                "Schaltet die eingeschaltete Box vor Aufnahmestart auf den Sender um: sucht zuerst in den Favoritenlisten (Bouquets) und greift erst bei Bedarf auf die Gesamtdatenbank (lamedb) zurück.",
             ),
             (
                 getConfigListEntry("Auswahl des Aufnahmepfads (HDD)", cfg.hdd_folder_picker),
@@ -15397,6 +15725,17 @@ _PENDING_UPDATE_RESTART = False
 _UPDATE_RESTART_IN_PROGRESS = False
 _UPDATE_RESTART_WATCH_TIMER = None
 _UPDATE_SPLIT_RESTART_TIMER = None
+_PENDING_ZAP_LOCK = threading.Lock()
+_PENDING_ZAP_QUEUE = []
+
+
+def _request_main_thread_zap(target_sref, timeout=2.5):
+    ev = threading.Event()
+    res = {"ok": False, "source": "TIMEOUT"}
+    with _PENDING_ZAP_LOCK:
+        _PENDING_ZAP_QUEUE.append((str(target_sref or "").strip(), ev, res))
+    ev.wait(timeout=timeout)
+    return bool(res.get("ok")), str(res.get("source") or "")
 
 
 def _compute_update_continuation_range(orig_begin, orig_end, stop_end, now_ts, trunc_state=None):
@@ -15435,6 +15774,21 @@ def _start_update_restart_watcher():
     try:
         def _poll_pending_restart():
             global _PENDING_UPDATE_RESTART
+            zap_jobs = []
+            with _PENDING_ZAP_LOCK:
+                if _PENDING_ZAP_QUEUE:
+                    zap_jobs = list(_PENDING_ZAP_QUEUE)
+                    _PENDING_ZAP_QUEUE[:] = []
+            for z_sref, z_ev, z_res in zap_jobs:
+                try:
+                    ok_z, src_z = _zap_local_in_favourites_or_db(z_sref, allow_standby=False)
+                    z_res["ok"] = bool(ok_z)
+                    z_res["source"] = str(src_z or "")
+                except Exception:
+                    z_res["ok"] = False
+                    z_res["source"] = "ERROR"
+                finally:
+                    z_ev.set()
             if not _PENDING_UPDATE_RESTART:
                 return
             _PENDING_UPDATE_RESTART = False
@@ -15442,7 +15796,7 @@ def _start_update_restart_watcher():
 
         tm = eTimer()
         tm.callback.append(_poll_pending_restart)
-        tm.start(500, False)
+        tm.start(250, False)
         _UPDATE_RESTART_WATCH_TIMER = tm
     except Exception:
         _UPDATE_RESTART_WATCH_TIMER = None
@@ -16317,6 +16671,29 @@ def _zap_remote_box_if_awake(box, sref, timeout=4):
             return False
     except Exception:
         pass
+    # 1. Preferovane prepnuti pres port 49980 (nejprve oblibene seznamy, az pak celkova databaze lamedb)
+    try:
+        url_rt_zap = "http://%s:%d/rt499_zap" % (box["ip"], HDD_DIRS_SYNC_PORT)
+        body_z = json.dumps({"sref": str(sref).strip(), "force": False}).encode("utf-8")
+        req_rt_zap = urllib.request.Request(
+            url_rt_zap,
+            data=body_z,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_rt_zap, timeout=min(4.0, float(timeout))) as resp:
+            z_data = json.loads(resp.read(4096).decode("utf-8", errors="ignore"))
+        if isinstance(z_data, dict):
+            z_src = str(z_data.get("source") or "")
+            if z_data.get("ok"):
+                if z_src != "ALREADY":
+                    time.sleep(0.45)
+                return True
+            if z_src in ("STANDBY", "RECORDING"):
+                return False
+    except Exception:
+        pass
+    # 2. Zaloha pres OpenWebif /web/zap pro starsi verze pluginu
     try:
         url_zap = "http://%s:%d/web/zap?%s" % (
             box["ip"],
