@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.97 en
+# Remote Timer Select - ver.4.98 en
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.97"
+PLUGIN_VERSION = "4.98"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -156,6 +156,8 @@ def init_plugin_config():
         cfg.local_remote_tag = ConfigText(default="", fixed_size=False)
     if not hasattr(cfg, "finished_rec_at_end"):
         cfg.finished_rec_at_end = ConfigYesNo(default=False)
+    if not hasattr(cfg, "finished_rec_newest_first"):
+        cfg.finished_rec_newest_first = ConfigYesNo(default=True)
     if not hasattr(cfg, "auto_cleanup_days"):
         cfg.auto_cleanup_days = ConfigSelectionNumber(0, 30, 1, default=2)
     if not hasattr(cfg, "live_rec_selector"):
@@ -4190,6 +4192,16 @@ def is_finished_rec_at_end_enabled():
         return False
 
 
+def is_finished_rec_newest_first_enabled():
+    try:
+        return bool(
+            is_finished_rec_at_end_enabled()
+            and config.plugins.remotetimerselect.finished_rec_newest_first.value
+        )
+    except Exception:
+        return False
+
+
 def is_live_rec_selector_enabled():
     try:
         return bool(config.plugins.remotetimerselect.live_rec_selector.value)
@@ -4966,6 +4978,10 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         self._spacer_item = ConfigNothing()
         self._help_item = ConfigNothing()
         self._uninstall_item = ConfigNothing()
+        self._finished_newest_row = (
+            getConfigListEntry("  Sort finished from newest?", cfg.finished_rec_newest_first),
+            "Sorts finished and failed recordings at the bottom of the list from newest to oldest downward (No = oldest first).",
+        )
         self.list = [
             (
                 getConfigListEntry("Disable plugin", cfg.plugin_disabled),
@@ -5191,6 +5207,11 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             )
         )
 
+        if cfg.finished_rec_at_end.value:
+            for _fi, _fitem in enumerate(self.list):
+                if _fitem[0][1] is cfg.finished_rec_at_end:
+                    self.list.insert(_fi + 1, self._finished_newest_row)
+                    break
         self.cfg_entries = [item[0] for item in self.list]
         self.help_texts = [item[1] for item in self.list]
 
@@ -5216,6 +5237,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         try:
             cfg.hdd_folder_picker.addNotifier(self._on_hdd_picker_changed, initial_call=False)
             cfg.hdd_folder_tree.addNotifier(self._on_hdd_tree_changed, initial_call=False)
+            cfg.finished_rec_at_end.addNotifier(self._on_finished_at_end_changed, initial_call=False)
         except Exception:
             pass
         self.onClose.append(self._detach_cfg_notifiers)
@@ -5233,6 +5255,10 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             pass
         try:
             self._cfg_ref.hdd_folder_tree.removeNotifier(self._on_hdd_tree_changed)
+        except Exception:
+            pass
+        try:
+            self._cfg_ref.finished_rec_at_end.removeNotifier(self._on_finished_at_end_changed)
         except Exception:
             pass
 
@@ -5259,6 +5285,57 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             if self._cfg_ref.hdd_folder_tree.value and not self._cfg_ref.hdd_folder_picker.value:
                 self._cfg_ref.hdd_folder_tree.value = False
                 self._refresh_setup_list()
+        except Exception:
+            pass
+
+    def _sync_finished_newest_row(self, refresh_ui=True):
+        # Dynamicky prida nebo skryje podradek razeni hotovych REC podle volby Presunout hotove REC na konec
+        parent_idx = None
+        sub_idx = None
+        for idx, item in enumerate(self.list):
+            if item[0][1] is self._cfg_ref.finished_rec_at_end:
+                parent_idx = idx
+            elif item[0][1] is self._cfg_ref.finished_rec_newest_first:
+                sub_idx = idx
+        if parent_idx is None:
+            return
+        want_show = bool(self._cfg_ref.finished_rec_at_end.value)
+        changed = False
+        if want_show and sub_idx is None:
+            self.list.insert(parent_idx + 1, self._finished_newest_row)
+            changed = True
+        elif (not want_show) and sub_idx is not None:
+            del self.list[sub_idx]
+            changed = True
+        if not changed:
+            return
+        self.cfg_entries = [item[0] for item in self.list]
+        self.help_texts = [item[1] for item in self.list]
+        if not refresh_ui:
+            return
+        try:
+            cfg_w = self["config"]
+            cur_idx = cfg_w.getCurrentIndex()
+            if hasattr(cfg_w, "setList"):
+                cfg_w.setList(self.cfg_entries)
+            else:
+                cfg_w.list = self.cfg_entries
+                if hasattr(cfg_w, "l") and cfg_w.l is not None:
+                    cfg_w.l.setList(self.cfg_entries)
+            if cur_idx is not None and len(self.cfg_entries) > 0:
+                safe_idx = max(0, min(int(cur_idx), len(self.cfg_entries) - 1))
+                if hasattr(cfg_w, "setCurrentIndex"):
+                    cfg_w.setCurrentIndex(safe_idx)
+                elif hasattr(cfg_w, "instance") and cfg_w.instance is not None:
+                    cfg_w.instance.moveSelectionTo(safe_idx)
+        except Exception:
+            pass
+        self._refresh_setup_list()
+        self._update_help()
+
+    def _on_finished_at_end_changed(self, _elem=None):
+        try:
+            self._sync_finished_newest_row(refresh_ui=True)
         except Exception:
             pass
 
@@ -5338,6 +5415,10 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 entry[1].save()
             except Exception:
                 pass
+        try:
+            self._cfg_ref.finished_rec_newest_first.save()
+        except Exception:
+            pass
         try:
             config.plugins.remotetimerselect.save()
             configfile.save()
@@ -5529,6 +5610,10 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             except Exception:
                 pass
         try:
+            self._cfg_ref.finished_rec_newest_first.save()
+        except Exception:
+            pass
+        try:
             config.plugins.remotetimerselect.save()
             configfile.save()
         except Exception:
@@ -5542,6 +5627,10 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 entry[1].cancel()
             except Exception:
                 pass
+        try:
+            self._cfg_ref.finished_rec_newest_first.cancel()
+        except Exception:
+            pass
         self.close(False)
 
 
@@ -20298,9 +20387,16 @@ def _mark_and_sort_combined_timers(all_timers, now_ts):
     _recompute_duplicate_timer_flags(all_timers, now_ts)
 
     move_done_end = is_finished_rec_at_end_enabled()
+    newest_done_first = is_finished_rec_newest_first_enabled()
 
     def _sort_key(t):
-        end_grp = 1 if (move_done_end and _is_finished_or_failed(t, now_ts)) else 0
+        is_done = _is_finished_or_failed(t, now_ts)
+        end_grp = 1 if (move_done_end and is_done) else 0
+        if end_grp == 1 and newest_done_first:
+            end_v = int(t.get("end") or 0)
+            beg_v = int(t.get("begin") or 0)
+            primary_ts = end_v if end_v > 0 else beg_v
+            return (1, -primary_ts, 1, 0, -beg_v, -end_v, t["name"])
         if t.get("is_duplicate"):
             return (end_grp, t["_dup_sort_begin"], 0, t["_dup_group_id"], t["begin"], t["end"], t["tag"])
         return (end_grp, t["begin"], 1, 0, t["begin"], t["end"], t["name"])
