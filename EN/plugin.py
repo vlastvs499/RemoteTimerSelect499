@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.98 en
+# Remote Timer Select - ver.4.99 en
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.98"
+PLUGIN_VERSION = "4.99"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4716,7 +4716,7 @@ DETAILED_HELP_SECTIONS = [
             "RED - on [Waiting] / [Failed] / [Disabled] deletes timer immediately; on [Done] opens Delete timer / Delete timer and recording; on [Recording] warns Warning, REC will be stopped! with the same options (always stops REC first).",
             "GREEN - searches for matching broadcasts in EPG on the same channel (if none found, Green searches for other episodes of the series).",
             "YELLOW / MENU - opens box settings.",
-            "BLUE - changes the end time of a running or waiting timer (LEFT/RIGHT ±1 min, UP/DOWN ±5 min, OK/GREEN saves).",
+            "BLUE - changes the end time of a running or waiting timer (LEFT/RIGHT ±1 min, UP/DOWN ±5 min, <</>> ±1 h, OK/GREEN saves).",
             "STOP - changes recording box: for [Waiting] moves the timer to a free box; for [Recording] performs a live handover to another box in the same folder with brief overlap and stops the old recording to [Done] (checks collisions, truncates infinite REC before the next timer).",
             "FAST-FORWARD (>>) - on [Done] opens the folder tree (current folder in yellow) and on OK moves the recording with sidecar files and updates its path.",
             "EXIT - closes the window."
@@ -13655,9 +13655,10 @@ class ChangeTimerEndScreen(Screen):
         self["time_lbl"] = StaticText("")
         self["limit_lbl"] = StaticText(next_timer_info)
         self["hint_lbl"] = StaticText(
-            "LEFT/RIGHT = ±1 min  |  UP/DOWN = ±5 min  |  OK = save  |  EXIT = cancel"
+            "LEFT/RIGHT ±1m | UP/DOWN ±5m | <</>> ±1h | OK = save | EXIT = cancel"
         )
 
+        # Vyssi priorita (-3) pro smerove sipky vcetne *Up, aby uvolneni VLEVO/VPRAVO nespadlo do seekBack/seekFwd
         self["actions"] = ActionMap(
             ["OkCancelActions", "DirectionActions", "ColorActions"],
             {
@@ -13665,12 +13666,27 @@ class ChangeTimerEndScreen(Screen):
                 "right": lambda: self._shift_minutes(1),
                 "down": lambda: self._shift_minutes(-5),
                 "up": lambda: self._shift_minutes(5),
+                "leftUp": self._noop,
+                "rightUp": self._noop,
+                "downUp": self._noop,
+                "upUp": self._noop,
                 "ok": self.keySave,
                 "green": self.keySave,
                 "cancel": self.keyCancel,
                 "red": self.keyCancel,
             },
-            -1,
+            -3,
+        )
+        # Dvojite sipky (<< / >>) pro rychloposun o +-1 hodinu
+        self["seek_actions"] = ActionMap(
+            ["InfobarSeekActions", "MediaPlayerActions", "MoviePlayerActions"],
+            {
+                "seekBack": lambda: self._shift_minutes(-60),
+                "rewind": lambda: self._shift_minutes(-60),
+                "seekFwd": lambda: self._shift_minutes(60),
+                "fastforward": lambda: self._shift_minutes(60),
+            },
+            -2,
         )
 
         self._refresh_clock()
@@ -13740,6 +13756,9 @@ class ChangeTimerEndScreen(Screen):
             self.close(None)
         else:
             self.close(self.cur_end)
+
+    def _noop(self):
+        pass
 
     def keyCancel(self):
         self.close(None)

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.4.98 cz
+# Remote Timer Select - ver.4.99 cz
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "4.98"
+PLUGIN_VERSION = "4.99"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4716,7 +4716,7 @@ DETAILED_HELP_SECTIONS = [
             "ČERVENÉ - na [Čeká] / [Selhalo] / [Vypnuto] smaže časovač rovnou; na [Hotovo] otevře volbu Smazat časovač / Smazat časovač i záznam; na [Nahrává] zobrazí varování Pozor, REC bude zastaven! a stejnou volbu (před smazáním vždy zastaví záznam).",
             "ZELENÉ - vyhledá shodu pořadu v EPG (další vysílání na stejné stanici; při nenalezení lze zeleným hledat další díly seriálu).",
             "ŽLUTÉ / MENU - otevře Nastavení boxů.",
-            "MODRÉ - změna času konce běžícího nebo čekajícího záznamu (VLEVO/VPRAVO ±1 min, NAHORU/DOLŮ ±5 min, OK/ZELENÉ uloží).",
+            "MODRÉ - změna času konce běžícího nebo čekajícího záznamu (VLEVO/VPRAVO ±1 min, NAHORU/DOLŮ ±5 min, <</>> ±1 h, OK/ZELENÉ uloží).",
             "STOP - změna boxu záznamu: u [Čeká] přesune časovač na jiný volný box; u [Nahrává] přepne záznam za provozu na jiný box do stejné složky s krátkým překryvem a starý záznam zastaví do [Hotovo] (hlídá kolize, u nekonečného REC zkrátí konec před dalším časovačem).",
             "DVOJŠIPKA VPRAVO (>>) - na [Hotovo] otevře strom složek (aktuální složka je žlutě) a po OK přesune záznam včetně doprovodných souborů a upraví cestu v seznamu.",
             "EXIT - zavře okno."
@@ -13655,9 +13655,10 @@ class ChangeTimerEndScreen(Screen):
         self["time_lbl"] = StaticText("")
         self["limit_lbl"] = StaticText(next_timer_info)
         self["hint_lbl"] = StaticText(
-            "VLEVO/VPRAVO = ±1 min  |  NAHORU/DOLŮ = ±5 min  |  OK = uložit  |  EXIT = zrušit"
+            "VLEVO/VPRAVO ±1m | NAHORU/DOLŮ ±5m | <</>> ±1h | OK = uložit | EXIT = zrušit"
         )
 
+        # Vyssi priorita (-3) pro smerove sipky vcetne *Up, aby uvolneni VLEVO/VPRAVO nespadlo do seekBack/seekFwd
         self["actions"] = ActionMap(
             ["OkCancelActions", "DirectionActions", "ColorActions"],
             {
@@ -13665,12 +13666,27 @@ class ChangeTimerEndScreen(Screen):
                 "right": lambda: self._shift_minutes(1),
                 "down": lambda: self._shift_minutes(-5),
                 "up": lambda: self._shift_minutes(5),
+                "leftUp": self._noop,
+                "rightUp": self._noop,
+                "downUp": self._noop,
+                "upUp": self._noop,
                 "ok": self.keySave,
                 "green": self.keySave,
                 "cancel": self.keyCancel,
                 "red": self.keyCancel,
             },
-            -1,
+            -3,
+        )
+        # Dvojite sipky (<< / >>) pro rychloposun o +-1 hodinu
+        self["seek_actions"] = ActionMap(
+            ["InfobarSeekActions", "MediaPlayerActions", "MoviePlayerActions"],
+            {
+                "seekBack": lambda: self._shift_minutes(-60),
+                "rewind": lambda: self._shift_minutes(-60),
+                "seekFwd": lambda: self._shift_minutes(60),
+                "fastforward": lambda: self._shift_minutes(60),
+            },
+            -2,
         )
 
         self._refresh_clock()
@@ -13740,6 +13756,9 @@ class ChangeTimerEndScreen(Screen):
             self.close(None)
         else:
             self.close(self.cur_end)
+
+    def _noop(self):
+        pass
 
     def keyCancel(self):
         self.close(None)
