@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.5.00 de
+# Remote Timer Select - ver.5.01 de
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "5.00"
+PLUGIN_VERSION = "5.01"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4791,10 +4791,10 @@ DETAILED_HELP_SECTIONS = [
     [
         "11. Auto refresh EPG und Test refresh EPG in 1 Min",
         [
-            "Aktivierung in den Einstellungen: Option 'Auto refresh EPG? (ab 04:01)' unter Auto-Löschen (Standard: Nein). Bei Ja oder OK öffnet sich die Bouquet-Liste, in der Sie das Bouquet und die gewünschten Sender auswählen.",
+            "Aktivierung in den Einstellungen: Option 'Auto refresh EPG? (ab 04:01)' unter Auto-Löschen (Standard: Nein). Ohne Ja können keine Sender gewählt werden; erst nach Umstellen auf Ja öffnet sich die Bouquet- und Senderauswahl.",
             "Bouquet- und Senderauswahl: Standardmäßig sind alle Bouquets und Sender abgewählt. Es können maximal 10 Sender ausgewählt werden (auch über mehrere Bouquets). Jeder Sender bleibt 2 Minuten aktiv (Gesamtdauer: Senderanzahl x 2 Min., max. 20 Min.).",
             "Gemeinsame Senderliste: Die markierten Sender gelten gemeinsam für den nächtlichen Auto refresh EPG und für 'Test refresh EPG in 1 Min' (zwischen Ausführliche Hilfe und Uninstall plugin).",
-            "Test refresh EPG in 1 Min: Öffnet bei Ja die gemeinsame Senderauswahl und prüft laufende Aufnahmen sowie geplante Timer im gesamten Testfenster. Bei Konflikt wird sofort auf Nein zurückgesetzt und eine Warnung angezeigt. Ohne Konflikt startet der Test 1 Minute nach dem Speichern (Grün) und setzt sich nach Abschluss oder Abbruch automatisch auf Nein zurück.",
+            "Test refresh EPG in 1 Min: Ohne Ja keine Senderauswahl. Bei Ja öffnet sich die gemeinsame Auswahl und es werden laufende Aufnahmen sowie geplante Timer im gesamten Testfenster geprüft. Bei Konflikt wird auf Nein zurückgesetzt. Der Suchlauf startet immer erst 1 Minute nach dem Speichern mit Grün und springt nach Abschluss oder Abbruch automatisch auf Nein zurück.",
             "Aufnahme- und Umschalt-Schutz: Beim nächtlichen Zyklus ab 04:01 wird das Fenster von 04:00 bis Zyklusende + 2 Min. geprüft; bei einem Timer startet der Zyklus an diesem Tag nicht. Während des Laufs beendet jedes manuelle Umschalten, Standby-Wechsel oder eine bevorstehende Aufnahme den Zyklus sofort.",
             "Standby-Betrieb und Rückkehr: Bei eingeschalteter Box wird am Ende wieder auf das ursprüngliche Bouquet und den ursprünglichen Sender zurückgeschaltet. Im Standby wird lautlos ohne TV-Wecken getunt und der Tuner danach sauber freigegeben.",
             "Protokoll: Jedes Umschalten wird mit Zeit und Sendername in /etc/enigma2/rt499_epg_refresh.log gespeichert (Auswahl in /etc/enigma2/rt499_epg_refresh.json)."
@@ -5054,13 +5054,15 @@ class EpgRefreshChannelScreen(Screen):
 
         self["title_text"] = StaticText("")
         self["hint_text"] = StaticText('OK = an-/abwählen  |  GRÜN = speichern  |  BLAU = Bouquet leeren  |  EXIT = Bouquets')
+        self._entries = self._build_all_entries()
         self["list"] = MenuList(
-            [],
+            self._entries,
             enableWrapAround=True,
             content=eListboxPythonMultiContent,
         )
         self["list"].l.setFont(0, gFont("Regular", font_sz))
         self["list"].l.setItemHeight(item_h)
+        self._update_title()
 
         self["actions"] = ActionMap(
             ["OkCancelActions", "ColorActions", "DirectionActions", "ChannelSelectBaseActions"],
@@ -5079,13 +5081,11 @@ class EpgRefreshChannelScreen(Screen):
             },
             -2,
         )
-        self.onLayoutFinish.append(self._rebuild_list)
 
     def _selected_norms(self):
         return set(_normalize_sref(ch.get("sref") or "") for ch in self.working_channels if ch.get("sref"))
 
-    def _rebuild_list(self, keep_idx=None):
-        sel_norms = self._selected_norms()
+    def _update_title(self):
         cnt = len(self.working_channels)
         mins = (cnt * AUTO_EPG_REFRESH_DWELL_SEC) // 60
         try:
@@ -5095,47 +5095,53 @@ class EpgRefreshChannelScreen(Screen):
         except Exception:
             pass
 
+    def _make_entry(self, sref_s, sname_s, is_sel):
         flags = RT_HALIGN_LEFT | RT_VALIGN_CENTER
-        entries = []
-        for sref_s, sname_s in self.channels:
-            is_sel = _normalize_sref(sref_s) in sel_norms
-            mark = "[X]" if is_sel else "[ ]"
-            col = 0x0055FF55 if is_sel else 0x00EEEEEE
-            col_sel = 0x0077FF77 if is_sel else 0x00FFFFFF
-            entries.append(
-                [
-                    (sref_s, sname_s),
-                    MultiContentEntryText(
-                        pos=(self._col1_x, 0),
-                        size=(self._col1_w, self._item_h),
-                        font=0,
-                        flags=flags,
-                        text=mark,
-                        color=col,
-                        color_sel=col_sel,
-                    ),
-                    MultiContentEntryText(
-                        pos=(self._col2_x, 0),
-                        size=(self._col2_w, self._item_h),
-                        font=0,
-                        flags=flags,
-                        text=str(sname_s or sref_s),
-                        color=col,
-                        color_sel=col_sel,
-                    ),
-                ]
-            )
-        if keep_idx is None:
-            try:
-                keep_idx = self["list"].getSelectedIndex()
-            except Exception:
-                keep_idx = 0
-        self["list"].setList(entries)
-        if entries and keep_idx is not None:
-            try:
-                self["list"].moveToIndex(max(0, min(int(keep_idx), len(entries) - 1)))
-            except Exception:
-                pass
+        mark = "[X]" if is_sel else "[ ]"
+        col = 0x0055FF55 if is_sel else 0x00EEEEEE
+        col_sel = 0x0077FF77 if is_sel else 0x00FFFFFF
+        return [
+            (sref_s, sname_s),
+            MultiContentEntryText(
+                pos=(self._col1_x, 0),
+                size=(self._col1_w, self._item_h),
+                font=0,
+                flags=flags,
+                text=mark,
+                color=col,
+                color_sel=col_sel,
+            ),
+            MultiContentEntryText(
+                pos=(self._col2_x, 0),
+                size=(self._col2_w, self._item_h),
+                font=0,
+                flags=flags,
+                text=str(sname_s or sref_s),
+                color=col,
+                color_sel=col_sel,
+            ),
+        ]
+
+    def _build_all_entries(self):
+        sel_norms = self._selected_norms()
+        return [
+            self._make_entry(sref_s, sname_s, _normalize_sref(sref_s) in sel_norms)
+            for sref_s, sname_s in self.channels
+        ]
+
+    def _invalidate_row(self, row_idx):
+        # Rychla prekresba jedineho radku bez resetu scrollu seznamu
+        try:
+            lst = self["list"]
+            if hasattr(lst, "l") and lst.l is not None:
+                if hasattr(lst.l, "invalidateEntry"):
+                    lst.l.invalidateEntry(int(row_idx))
+                else:
+                    lst.l.invalidate()
+            if hasattr(lst, "instance") and lst.instance is not None:
+                lst.instance.invalidate()
+        except Exception:
+            pass
 
     def keyUp(self):
         try:
@@ -5162,17 +5168,22 @@ class EpgRefreshChannelScreen(Screen):
             pass
 
     def keyToggle(self):
-        cur = self["list"].getCurrent()
-        if not cur or not isinstance(cur[0], tuple):
+        try:
+            cur_idx = self["list"].getSelectedIndex()
+        except Exception:
+            cur_idx = -1
+        if cur_idx is None or cur_idx < 0 or cur_idx >= len(self.channels):
             return
-        sref_s, sname_s = cur[0]
+        sref_s, sname_s = self.channels[cur_idx]
         norm = _normalize_sref(sref_s)
         if not norm:
             return
         for idx, item in enumerate(self.working_channels):
             if _normalize_sref(item.get("sref") or "") == norm:
                 del self.working_channels[idx]
-                self._rebuild_list()
+                self._entries[cur_idx] = self._make_entry(sref_s, sname_s, False)
+                self._update_title()
+                self._invalidate_row(cur_idx)
                 return
         if len(self.working_channels) >= AUTO_EPG_REFRESH_MAX_CHANNELS:
             self.session.open(
@@ -5190,7 +5201,9 @@ class EpgRefreshChannelScreen(Screen):
                 "bq_name": str(self.bq_name),
             }
         )
-        self._rebuild_list()
+        self._entries[cur_idx] = self._make_entry(sref_s, sname_s, True)
+        self._update_title()
+        self._invalidate_row(cur_idx)
 
     def keyClearBouquet(self):
         bq_norms = set(_normalize_sref(sref_s) for sref_s, _nm in self.channels)
@@ -5198,7 +5211,17 @@ class EpgRefreshChannelScreen(Screen):
             ch for ch in self.working_channels
             if _normalize_sref(ch.get("sref") or "") not in bq_norms
         ]
-        self._rebuild_list()
+        for idx, (sref_s, sname_s) in enumerate(self.channels):
+            self._entries[idx] = self._make_entry(sref_s, sname_s, False)
+        self._update_title()
+        try:
+            lst = self["list"]
+            if hasattr(lst, "l") and lst.l is not None:
+                lst.l.invalidate()
+            if hasattr(lst, "instance") and lst.instance is not None:
+                lst.instance.invalidate()
+        except Exception:
+            pass
 
     def keySaveClose(self):
         self.close(("SAVE_AND_CLOSE", self.working_channels))
@@ -5215,13 +5238,6 @@ class EpgRefreshBouquetScreen(Screen):
         self.bouquets = _list_local_tv_bouquets()
         self.initial_channels = _load_epg_refresh_channels()
         self.working_channels = [dict(x) for x in self.initial_channels]
-        self._bq_sref_sets = {}
-        for bq_ref, _bq_name in self.bouquets:
-            try:
-                ch_list = _list_bouquet_tv_channels(bq_ref)
-                self._bq_sref_sets[bq_ref] = set(_normalize_sref(s) for s, _n in ch_list if s)
-            except Exception:
-                self._bq_sref_sets[bq_ref] = set()
 
         desktop_w = 1920
         desktop_h = 1080
@@ -5277,13 +5293,15 @@ class EpgRefreshBouquetScreen(Screen):
 
         self["title_text"] = StaticText("")
         self["hint_text"] = StaticText('OK = Bouquet öffnen  |  GRÜN = speichern  |  BLAU = alle abwählen  |  EXIT = zurück')
+        self._entries = self._build_all_entries()
         self["list"] = MenuList(
-            [],
+            self._entries,
             enableWrapAround=True,
             content=eListboxPythonMultiContent,
         )
         self["list"].l.setFont(0, gFont("Regular", font_sz))
         self["list"].l.setItemHeight(item_h)
+        self._update_title()
 
         self["actions"] = ActionMap(
             ["OkCancelActions", "ColorActions", "DirectionActions"],
@@ -5300,22 +5318,16 @@ class EpgRefreshBouquetScreen(Screen):
             },
             -2,
         )
-        self.onLayoutFinish.append(self._rebuild_list)
 
     def _count_for_bouquet(self, bq_ref):
-        # Pocet vybranych stanic prirazenych k tomuto buketu (nebo v nem obsazenych)
+        # Rychle spocita vybrane stanice prirazene k tomuto buketu (bez skenovani vsech buketu)
         cnt = 0
-        bq_set = self._bq_sref_sets.get(bq_ref) or set()
         for ch in self.working_channels:
-            ch_bq = str(ch.get("bq_ref") or "")
-            if ch_bq:
-                if ch_bq == bq_ref:
-                    cnt += 1
-            elif _normalize_sref(ch.get("sref") or "") in bq_set:
+            if str(ch.get("bq_ref") or "") == bq_ref:
                 cnt += 1
         return cnt
 
-    def _rebuild_list(self, keep_idx=None):
+    def _update_title(self):
         total = len(self.working_channels)
         mins = (total * AUTO_EPG_REFRESH_DWELL_SEC) // 60
         try:
@@ -5325,59 +5337,61 @@ class EpgRefreshBouquetScreen(Screen):
         except Exception:
             pass
 
+    def _make_entry(self, bq_ref, bq_name):
         flags_l = RT_HALIGN_LEFT | RT_VALIGN_CENTER
         flags_r = RT_HALIGN_RIGHT | RT_VALIGN_CENTER
-        entries = []
-        for bq_ref, bq_name in self.bouquets:
-            b_cnt = self._count_for_bouquet(bq_ref)
-            has_sel = b_cnt > 0
-            mark = "[X]" if has_sel else "[ ]"
-            col = 0x0055FF55 if has_sel else 0x00EEEEEE
-            col_sel = 0x0077FF77 if has_sel else 0x00FFFFFF
-            cnt_txt = ("(%d)" % b_cnt) if has_sel else ""
-            entries.append(
-                [
-                    (bq_ref, bq_name),
-                    MultiContentEntryText(
-                        pos=(self._col1_x, 0),
-                        size=(self._col1_w, self._item_h),
-                        font=0,
-                        flags=flags_l,
-                        text=mark,
-                        color=col,
-                        color_sel=col_sel,
-                    ),
-                    MultiContentEntryText(
-                        pos=(self._col2_x, 0),
-                        size=(self._col2_w, self._item_h),
-                        font=0,
-                        flags=flags_l,
-                        text=str(bq_name),
-                        color=col,
-                        color_sel=col_sel,
-                    ),
-                    MultiContentEntryText(
-                        pos=(self._col3_x, 0),
-                        size=(self._col3_w, self._item_h),
-                        font=0,
-                        flags=flags_r,
-                        text=cnt_txt,
-                        color=col,
-                        color_sel=col_sel,
-                    ),
-                ]
-            )
-        if keep_idx is None:
-            try:
-                keep_idx = self["list"].getSelectedIndex()
-            except Exception:
-                keep_idx = 0
-        self["list"].setList(entries)
-        if entries and keep_idx is not None:
-            try:
-                self["list"].moveToIndex(max(0, min(int(keep_idx), len(entries) - 1)))
-            except Exception:
-                pass
+        b_cnt = self._count_for_bouquet(bq_ref)
+        has_sel = b_cnt > 0
+        mark = "[X]" if has_sel else "[ ]"
+        col = 0x0055FF55 if has_sel else 0x00EEEEEE
+        col_sel = 0x0077FF77 if has_sel else 0x00FFFFFF
+        cnt_txt = ("(%d)" % b_cnt) if has_sel else ""
+        return [
+            (bq_ref, bq_name),
+            MultiContentEntryText(
+                pos=(self._col1_x, 0),
+                size=(self._col1_w, self._item_h),
+                font=0,
+                flags=flags_l,
+                text=mark,
+                color=col,
+                color_sel=col_sel,
+            ),
+            MultiContentEntryText(
+                pos=(self._col2_x, 0),
+                size=(self._col2_w, self._item_h),
+                font=0,
+                flags=flags_l,
+                text=str(bq_name),
+                color=col,
+                color_sel=col_sel,
+            ),
+            MultiContentEntryText(
+                pos=(self._col3_x, 0),
+                size=(self._col3_w, self._item_h),
+                font=0,
+                flags=flags_r,
+                text=cnt_txt,
+                color=col,
+                color_sel=col_sel,
+            ),
+        ]
+
+    def _build_all_entries(self):
+        return [self._make_entry(bq_ref, bq_name) for bq_ref, bq_name in self.bouquets]
+
+    def _refresh_entries_inplace(self):
+        for idx, (bq_ref, bq_name) in enumerate(self.bouquets):
+            self._entries[idx] = self._make_entry(bq_ref, bq_name)
+        self._update_title()
+        try:
+            lst = self["list"]
+            if hasattr(lst, "l") and lst.l is not None:
+                lst.l.invalidate()
+            if hasattr(lst, "instance") and lst.instance is not None:
+                lst.instance.invalidate()
+        except Exception:
+            pass
 
     def keyUp(self):
         try:
@@ -5427,7 +5441,7 @@ class EpgRefreshBouquetScreen(Screen):
                 _save_epg_refresh_channels(self.working_channels)
                 self.close(True)
             else:
-                self._rebuild_list()
+                self._refresh_entries_inplace()
 
         self.session.openWithCallback(
             _on_channels_closed,
@@ -5440,7 +5454,7 @@ class EpgRefreshBouquetScreen(Screen):
 
     def keyClearAll(self):
         self.working_channels = []
-        self._rebuild_list()
+        self._refresh_entries_inplace()
 
     def keySave(self):
         _save_epg_refresh_channels(self.working_channels)
@@ -5487,6 +5501,9 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         cfg = config.plugins.remotetimerselect
         if not cfg.hdd_folder_picker.value and cfg.hdd_folder_tree.value:
             cfg.hdd_folder_tree.value = False
+        global _EPG_SETUP_OPEN
+        _EPG_SETUP_OPEN = True
+        _cancel_test_epg_refresh_countdown()
         self._spacer_item = ConfigNothing()
         self._epg_info_item = ConfigNothing()
         self._help_item = ConfigNothing()
@@ -5530,11 +5547,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             ),
             (
                 getConfigListEntry('Auto refresh EPG? (ab 04:01)', cfg.auto_epg_refresh),
-                'Schaltet jeden Morgen ab 04:01 nacheinander auf die gewählten Sender (max. 10, je 2 Min.) zur EPG-Aktualisierung und kehrt danach zum ursprünglichen Sender und Bouquet zurück. Mit Ja oder OK öffnen Sie die Bouquet- und Senderauswahl.',
-            ),
-            (
-                getConfigListEntry(self._format_epg_info_label(), self._epg_info_item),
-                'Gemeinsame Senderliste für den nächtlichen Auto refresh EPG und für Test refresh EPG in 1 Min. Mit OK öffnen Sie die Bouquet- und Senderauswahl.',
+                'Schaltet jeden Morgen ab 04:01 nacheinander auf die gewählten Sender (max. 10, je 2 Min.) zur EPG-Aktualisierung und kehrt danach zurück. Ohne Ja können keine Sender gewählt werden; erst nach Umstellen auf Ja öffnet sich die Auswahl (Start erst nach Speichern mit Grün).',
             ),
             (
                 getConfigListEntry(" ", self._spacer_item),
@@ -5755,6 +5768,17 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 if _fitem[0][1] is cfg.finished_rec_at_end:
                     self.list.insert(_fi + 1, self._finished_newest_row)
                     break
+        if cfg.auto_epg_refresh.value:
+            for _ei, _eitem in enumerate(self.list):
+                if _eitem[0][1] is cfg.auto_epg_refresh:
+                    self.list.insert(
+                        _ei + 1,
+                        (
+                            getConfigListEntry(self._format_epg_info_label(), self._epg_info_item),
+                            'Gemeinsame Senderliste für den nächtlichen Auto refresh EPG und für Test refresh EPG in 1 Min. Mit OK öffnen Sie die Bouquet- und Senderauswahl.',
+                        ),
+                    )
+                    break
         self.cfg_entries = [item[0] for item in self.list]
         self.help_texts = [item[1] for item in self.list]
 
@@ -5786,7 +5810,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         except Exception:
             pass
         self.onClose.append(self._detach_cfg_notifiers)
-        self.onClose.append(self._stop_epg_picker_timer)
+        self.onClose.append(self._on_epg_setup_closed)
         self.onClose.append(self._stop_sync_boxes_timers)
         try:
             self["config"].onSelectionChanged.append(self._update_help)
@@ -5901,6 +5925,11 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                 pass
             self._epg_picker_timer = None
 
+    def _on_epg_setup_closed(self):
+        global _EPG_SETUP_OPEN
+        self._stop_epg_picker_timer()
+        _EPG_SETUP_OPEN = False
+
     def _format_epg_info_label(self):
         cnt = len(_load_epg_refresh_channels())
         if cnt <= 0:
@@ -5911,23 +5940,44 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
     def _format_test_epg_help(self):
         cnt = len(_load_epg_refresh_channels())
         mins = (cnt * AUTO_EPG_REFRESH_DWELL_SEC) // 60
-        return 'Startet 1 Minute nach dem Speichern (Grün) einen Test-Refresh der gewählten Sender (%d/%d = %d Min., 2 Min./Sender). Springt nach Abschluss oder Abbruch automatisch auf Nein zurück.' % (cnt, AUTO_EPG_REFRESH_MAX_CHANNELS, mins)
+        return 'Ohne Ja können keine Sender gewählt werden. Nach Umstellen auf Ja und Speichern (Grün) startet in 1 Min. der Test-Refresh (%d/%d = %d Min., 2 Min./Sender). Springt danach automatisch auf Nein zurück.' % (cnt, AUTO_EPG_REFRESH_MAX_CHANNELS, mins)
 
     def _update_epg_refresh_rows(self):
-        # Obnovi popisek poctu vybranych stanic a popis testu v seznamu nastaveni
+        # Dynamicky prida/skryje podradek poctu stanic (jen pri Auto refresh = Ano) a obnovi popis testu
         info_lbl = self._format_epg_info_label()
         test_help = self._format_test_epg_help()
+        want_info_row = bool(self._cfg_ref.auto_epg_refresh.value)
+
+        parent_idx = None
+        info_idx = None
         changed = False
         for idx, item in enumerate(self.list):
-            if item[0][1] is self._epg_info_item:
-                self.list[idx] = (
-                    getConfigListEntry(info_lbl, self._epg_info_item),
-                    item[1],
-                )
+            if item[0][1] is self._cfg_ref.auto_epg_refresh:
+                parent_idx = idx
+            elif item[0][1] is self._epg_info_item:
+                info_idx = idx
+
+        if parent_idx is not None:
+            info_entry = (
+                getConfigListEntry(info_lbl, self._epg_info_item),
+                'Gemeinsame Senderliste für den nächtlichen Auto refresh EPG und für Test refresh EPG in 1 Min. Mit OK öffnen Sie die Bouquet- und Senderauswahl.',
+            )
+            if want_info_row:
+                if info_idx is None:
+                    self.list.insert(parent_idx + 1, info_entry)
+                    changed = True
+                else:
+                    self.list[info_idx] = info_entry
+                    changed = True
+            elif info_idx is not None:
+                del self.list[info_idx]
                 changed = True
-            elif item[0][1] is self._cfg_ref.test_epg_refresh:
+
+        for idx, item in enumerate(self.list):
+            if item[0][1] is self._cfg_ref.test_epg_refresh:
                 self.list[idx] = (item[0], test_help)
                 changed = True
+
         if not changed:
             self._refresh_setup_list()
             return
@@ -5961,7 +6011,14 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             self._epg_cfg_guard = False
 
     def _open_epg_refresh_picker(self, mode):
-        # Otevre spolecny vyber buketu a stanic pro Auto refresh EPG i Test refresh EPG za 1 min
+        # Otevre spolecny vyber buketu a stanic jen kdyz je prislusna volba nastavena na Ano
+        if mode == "auto" and not self._cfg_ref.auto_epg_refresh.value:
+            return
+        if mode == "test" and not self._cfg_ref.test_epg_refresh.value:
+            return
+        if mode == "info" and not (self._cfg_ref.auto_epg_refresh.value or self._cfg_ref.test_epg_refresh.value):
+            return
+
         bouquets = _list_local_tv_bouquets()
         if not bouquets:
             if mode == "auto":
@@ -6033,10 +6090,9 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
         if self._epg_cfg_guard:
             return
         try:
+            self._update_epg_refresh_rows()
             if self._cfg_ref.auto_epg_refresh.value:
                 self._schedule_epg_picker("auto")
-            else:
-                self._refresh_setup_list()
         except Exception:
             pass
 
@@ -6066,13 +6122,16 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             cur = None
         if cur and len(cur) >= 2:
             if cur[1] is self._cfg_ref.auto_epg_refresh:
-                self._open_epg_refresh_picker("auto")
+                if self._cfg_ref.auto_epg_refresh.value:
+                    self._open_epg_refresh_picker("auto")
                 return True
             if cur[1] is self._epg_info_item:
-                self._open_epg_refresh_picker("info")
+                if self._cfg_ref.auto_epg_refresh.value:
+                    self._open_epg_refresh_picker("info")
                 return True
             if cur[1] is self._cfg_ref.test_epg_refresh:
-                self._open_epg_refresh_picker("test")
+                if self._cfg_ref.test_epg_refresh.value:
+                    self._open_epg_refresh_picker("test")
                 return True
             if cur[1] is self._help_item:
                 self.session.open(DetailedHelpScreen)
@@ -6339,6 +6398,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             configfile.save()
         except Exception:
             pass
+        global _EPG_SETUP_OPEN
         want_test = bool(self._cfg_ref.test_epg_refresh.value)
         if want_test:
             sel_ch = _load_epg_refresh_channels()
@@ -6361,6 +6421,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                     timeout=6,
                 )
                 return
+        _EPG_SETUP_OPEN = False
         apply_plugin_enabled_state()
         if want_test and not is_plugin_disabled():
             _schedule_test_epg_refresh(AUTO_EPG_REFRESH_TEST_DELAY_SEC)
@@ -6371,6 +6432,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
     def keyCancel(self):
         self._stop_epg_picker_timer()
         self._set_epg_cfg_value_silently(self._cfg_ref.test_epg_refresh, False)
+        _cancel_test_epg_refresh_countdown()
         for entry in self.cfg_entries:
             try:
                 entry[1].cancel()
@@ -22039,6 +22101,7 @@ AUTO_EPG_REFRESH_DWELL_SEC = 120
 AUTO_EPG_REFRESH_TEST_DELAY_SEC = 60
 _EPG_ALL_TV_REF = "1:7:1:0:0:0:0:0:0:0:(type == 1) || (type == 17) || (type == 22) || (type == 25) || (type == 31) || (type == 134) || (type == 195) ORDER BY name"
 
+_EPG_SETUP_OPEN = False
 _EPG_REFRESH_SCHED_TIMER = None
 _EPG_REFRESH_TEST_TIMER = None
 _EPG_REFRESH_STEP_TIMER = None
@@ -22185,7 +22248,7 @@ def _list_local_tv_bouquets(sc=None):
 
 
 def _list_bouquet_tv_channels(bq_ref_str, sc=None):
-    # Vrati vsechny TV stanice ve zvolenem buketu [(sref, name), ...]
+    # Vrati vsechny TV stanice ve zvolenem buketu [(sref, name), ...] bez zbytecneho zatizeni CPU
     if not bq_ref_str:
         return []
     if sc is None:
@@ -22210,7 +22273,15 @@ def _list_bouquet_tv_channels(bq_ref_str, sc=None):
         if not norm or norm in seen:
             continue
         seen.add(norm)
-        nm = str(sname_s or "").strip() or _get_service_name_safe(s_str)
+        nm = str(sname_s or "").strip()
+        if not nm:
+            try:
+                sref_obj = eServiceReference(s_str)
+                sinfo = sc.info(sref_obj)
+                if sinfo is not None:
+                    nm = str(sinfo.getName(sref_obj) or "").strip()
+            except Exception:
+                nm = ""
         entries.append((s_str, nm or s_str))
     return entries
 
@@ -22601,6 +22672,10 @@ def _epg_refresh_run_next_step():
 
 def _start_auto_epg_refresh_cycle(mode="auto"):
     global _EPG_REFRESH_GUARD_TIMER
+    if _EPG_SETUP_OPEN:
+        if mode == "test":
+            _reset_test_epg_refresh_flag()
+        return False
     if _EPG_REFRESH_STATE.get("running"):
         if mode == "test":
             _reset_test_epg_refresh_flag()
@@ -22681,7 +22756,7 @@ def _start_auto_epg_refresh_cycle(mode="auto"):
 
 def _on_test_epg_refresh_fire():
     _cancel_test_epg_refresh_countdown()
-    if is_plugin_disabled() or not is_test_epg_refresh_enabled():
+    if _EPG_SETUP_OPEN or is_plugin_disabled() or not is_test_epg_refresh_enabled():
         _reset_test_epg_refresh_flag()
         return
     if _EPG_REFRESH_STATE.get("running"):
@@ -22717,7 +22792,7 @@ def _on_test_epg_refresh_fire():
 def _schedule_test_epg_refresh(delay_sec=AUTO_EPG_REFRESH_TEST_DELAY_SEC):
     global _EPG_REFRESH_TEST_TIMER
     _cancel_test_epg_refresh_countdown()
-    if is_plugin_disabled() or not is_test_epg_refresh_enabled():
+    if _EPG_SETUP_OPEN or is_plugin_disabled() or not is_test_epg_refresh_enabled():
         return False
     try:
         tm = eTimer()
@@ -22736,7 +22811,7 @@ def _epg_refresh_scheduler_tick():
         if _EPG_REFRESH_STATE.get("running") and _EPG_REFRESH_STATE.get("mode") == "auto":
             _epg_refresh_abort()
         return
-    if _EPG_REFRESH_STATE.get("running"):
+    if _EPG_SETUP_OPEN or _EPG_REFRESH_STATE.get("running"):
         return
 
     now_dt = datetime.now()
