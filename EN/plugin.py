@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.5.02 en
+# Remote Timer Select - ver.5.03 en
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "5.02"
+PLUGIN_VERSION = "5.03"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -1305,6 +1305,8 @@ def _find_recording_on_local_fs(timer_item, physical_only=False, allow_deep_scan
         cached_local_dirs = list(HDD_DIRS_CACHE.get("local_dirs", []))
 
     target_roots = []
+    phys_roots = []
+    net_roots = []
     net_srv_ip = ""
     for r in raw_roots:
         is_net, srv_ip, _fs, _mp = _detect_mount_info(r)
@@ -1313,36 +1315,59 @@ def _find_recording_on_local_fs(timer_item, physical_only=False, allow_deep_scan
                 net_srv_ip = srv_ip
             if not physical_only:
                 target_roots.append(r)
+                net_roots.append(r)
         else:
             target_roots.append(r)
+            phys_roots.append(r)
 
-    if physical_only and not target_roots:
+    if physical_only and not phys_roots:
         return "", True, net_srv_ip
 
-    # Sestaveni prioritniho seznamu cilovych adresaru napric vsemi mounty
+    # Sestaveni prioritniho seznamu cilovych adresaru (fyzicke disky maji prednost pred sitovymi mounty)
     cand_dirs = []
+    phys_cand_dirs = []
+    net_cand_dirs = []
+
+    def _is_under_any(path_n, root_list):
+        return any(path_n == rr or path_n.startswith(rr) for rr in root_list)
 
     def _add_cand(d):
         nd = _normalize_dir_path(d)
         if not nd or nd in cand_dirs:
             return
-        if physical_only:
-            if not any(nd == r or nd.startswith(r) for r in target_roots):
-                return
+        in_phys = _is_under_any(nd, phys_roots)
+        in_net = (not in_phys) and _is_under_any(nd, net_roots)
+        if physical_only and not in_phys:
+            return
         cand_dirs.append(nd)
+        if in_phys:
+            phys_cand_dirs.append(nd)
+        elif in_net:
+            net_cand_dirs.append(nd)
+        else:
+            _dn_net, _dn_srv, _dn_fs, _dn_mp = _detect_mount_info(nd)
+            if _dn_net:
+                net_cand_dirs.append(nd)
+            else:
+                phys_cand_dirs.append(nd)
 
     if dir_part:
         _add_cand(dir_part)
-    for r in target_roots:
+    for r in phys_roots:
         for rc in rel_cands:
             _add_cand(r + rc)
         _add_cand(r)
+    if not physical_only:
+        for r in net_roots:
+            for rc in rel_cands:
+                _add_cand(r + rc)
+            _add_cand(r)
 
     # 1. Rychla kontrola podle presneho nazvu souboru (stat ~1 ms)
     if basename:
         if ts_path and (
             not physical_only
-            or any(ts_path.startswith(r) for r in target_roots)
+            or _is_under_any(ts_path, phys_roots)
         ):
             if os.path.isfile(ts_path):
                 return ts_path, False, net_srv_ip
@@ -1350,21 +1375,27 @@ def _find_recording_on_local_fs(timer_item, physical_only=False, allow_deep_scan
             cand_file = cdir + basename
             if os.path.isfile(cand_file):
                 return cand_file, False, net_srv_ip
-        # Kontrola v dalsich znamych podslozkach v cache (pro jiny mount point ci podslozku)
+        # Kontrola v dalsich znamych podslozkach v cache (nejprve fyzicke disky, u sitovych omezeno)
+        net_cache_checked = 0
         for cdir in cached_local_dirs:
             nd = _normalize_dir_path(cdir)
             if not nd or nd in cand_dirs:
                 continue
-            if physical_only and not any(nd == r or nd.startswith(r) for r in target_roots):
+            in_phys = _is_under_any(nd, phys_roots)
+            if physical_only and not in_phys:
                 continue
+            if not in_phys:
+                net_cache_checked += 1
+                if net_cache_checked > 40:
+                    continue
             cand_file = nd + basename
             if os.path.isfile(cand_file):
                 return cand_file, False, net_srv_ip
 
-    # 1b. Hluboke prohledani podslozek (kdyz je vypnuty picker nebo se lisi struktura mountu)
+    # 1b. Hluboke prohledani podslozek VYHRADNE na fyzickych lokalnich discich (nikdy pres CIFS/NFS!)
     deep_dirs = []
-    if allow_deep_scan and target_roots:
-        deep_dirs = _deep_scan_local_dirs(target_roots, max_depth=4, max_dirs=300)
+    if allow_deep_scan and phys_roots:
+        deep_dirs = _deep_scan_local_dirs(phys_roots, max_depth=4, max_dirs=300)
         if basename:
             for ddir in deep_dirs:
                 if ddir in cand_dirs:
@@ -1373,15 +1404,22 @@ def _find_recording_on_local_fs(timer_item, physical_only=False, allow_deep_scan
                 if os.path.isfile(cand_file):
                     return cand_file, False, net_srv_ip
 
-    # 2. Zaloha podle .ts.meta v cilove, korenove a pripadne hluboce naskenovane slozce
+    # 2. Zaloha podle .ts.meta: na fyzickych discich plne; na sitovem mountu jen pokud server neni nas Enigma2 box
     target_name = str(timer_item.get("name") or "").strip().lower()
     target_begin = int(timer_item.get("begin") or 0)
     if target_name:
-        meta_dirs = list(cand_dirs)
+        meta_dirs = list(phys_cand_dirs)
         if allow_deep_scan and deep_dirs:
             for ddir in deep_dirs:
                 if ddir not in meta_dirs:
                     meta_dirs.append(ddir)
+        if not physical_only and net_cand_dirs:
+            # Pokud sitovy mount miri na jiny nas Enigma2 box, prohleda si ho sam lokalne pres port 49980 (100x rychleji)
+            peer_ips = set(str(b.get("ip") or "").strip() for b in get_active_boxes())
+            if not (net_srv_ip and net_srv_ip in peer_ips):
+                for ndir in net_cand_dirs[:2]:
+                    if ndir not in meta_dirs:
+                        meta_dirs.append(ndir)
         for sdir in meta_dirs:
             if not os.path.isdir(sdir):
                 continue
@@ -1600,6 +1638,45 @@ def _save_rec_stats_cache_locked():
         pass
 
 
+_LOCAL_LAN_IP_CACHE = ("", 0.0)
+
+
+def _get_local_lan_ip_cached():
+    global _LOCAL_LAN_IP_CACHE
+    cached_ip, cached_at = _LOCAL_LAN_IP_CACHE
+    now_m = time.monotonic()
+    if cached_ip and (now_m - cached_at) < 120.0:
+        return cached_ip
+    peer_ip = None
+    try:
+        boxes = get_active_boxes()
+        if boxes:
+            peer_ip = boxes[0].get("ip")
+    except Exception:
+        peer_ip = None
+    ip_s = _get_local_lan_ip(peer_ip)
+    if ip_s:
+        _LOCAL_LAN_IP_CACHE = (ip_s, now_m)
+    return ip_s
+
+
+def _determine_host_ip_for_local_path(ts_path):
+    # Urci IP boxu, ktery muze soubor primo a rychle smazat ze sveho FS (fyzicky disk nebo NAS mount)
+    p = str(ts_path or "").strip()
+    if not p or not p.startswith("/"):
+        return ""
+    is_net, srv_ip, _fs, _mp = _detect_mount_info(p)
+    if is_net and srv_ip:
+        try:
+            peer_ips = set(str(b.get("ip") or "").strip() for b in get_active_boxes())
+            if srv_ip in peer_ips:
+                # Soubor je fyzicky na jinem nasem Enigma2 boxu - neukladame klientskou CIFS/NFS cestu jako serverovou
+                return ""
+        except Exception:
+            pass
+    return _get_local_lan_ip_cached() or "LOCAL"
+
+
 def _load_rec_stats_cache():
     if not os.path.exists(REC_STATS_CACHE_FILE):
         return
@@ -1623,8 +1700,17 @@ def _load_rec_stats_cache():
                 ts_v = int(v.get("ts") or now_ts)
             except Exception:
                 continue
-            if dur > 0 or sz > 0:
-                clean[ks] = {"dur": dur, "size": sz, "ts": ts_v}
+            hip = str(v.get("host_ip") or "").strip()
+            pth = str(v.get("path") or "").strip()
+            if pth and not pth.startswith("/"):
+                pth = ""
+            if dur > 0 or sz > 0 or (pth and hip):
+                rec_e = {"dur": dur, "size": sz, "ts": ts_v}
+                if hip:
+                    rec_e["host_ip"] = hip
+                if pth:
+                    rec_e["path"] = pth
+                clean[ks] = rec_e
         with _REC_STATS_LOCK:
             REC_STATS_CACHE.clear()
             REC_STATS_CACHE.update(clean)
@@ -1650,16 +1736,33 @@ def _merge_rec_stats_entries(entries_dict):
                 ts_v = int(v.get("ts") or now_ts)
             except Exception:
                 continue
-            if dur <= 0 and sz <= 0:
+            hip = str(v.get("host_ip") or "").strip()
+            pth = str(v.get("path") or "").strip()
+            if pth and not pth.startswith("/"):
+                pth = ""
+            if dur <= 0 and sz <= 0 and not (hip and pth):
                 continue
             old = REC_STATS_CACHE.get(ks)
-            if (
-                old is None
-                or old.get("dur") != dur
-                or old.get("size") != sz
-                or ts_v > int(old.get("ts") or 0)
-            ):
-                REC_STATS_CACHE[ks] = {"dur": dur, "size": sz, "ts": ts_v}
+            old_dur = int(old.get("dur") or 0) if isinstance(old, dict) else 0
+            old_sz = int(old.get("size") or 0) if isinstance(old, dict) else 0
+            old_ts = int(old.get("ts") or 0) if isinstance(old, dict) else 0
+            old_hip = str(old.get("host_ip") or "").strip() if isinstance(old, dict) else ""
+            old_pth = str(old.get("path") or "").strip() if isinstance(old, dict) else ""
+
+            final_dur = dur if dur > 0 else old_dur
+            final_sz = sz if sz > 0 else old_sz
+            final_hip = hip if (hip and pth) else old_hip
+            final_pth = pth if (hip and pth) else old_pth
+            final_ts = max(ts_v, old_ts)
+
+            new_rec = {"dur": final_dur, "size": final_sz, "ts": final_ts}
+            if final_hip:
+                new_rec["host_ip"] = final_hip
+            if final_pth:
+                new_rec["path"] = final_pth
+
+            if old != new_rec:
+                REC_STATS_CACHE[ks] = new_rec
                 changed = True
         if changed:
             _prune_rec_stats_locked(now_ts)
@@ -1667,23 +1770,83 @@ def _merge_rec_stats_entries(entries_dict):
     return changed
 
 
-def _store_rec_stats_for_timer(timer_item, dur_sec, size_bytes, resolved_ts_path="", push=True):
+def _store_rec_stats_for_timer(timer_item, dur_sec, size_bytes, resolved_ts_path="", push=True, host_ip=""):
     try:
         dur = max(0, int(dur_sec or 0))
         sz = max(0, int(size_bytes or 0))
     except Exception:
         return False
-    if dur <= 0 and sz <= 0:
+    ts_p = str(resolved_ts_path or "").strip()
+    if ts_p and ts_p.startswith("/") and not ts_p.lower().endswith(".ts"):
+        ts_p = ts_p + ".ts"
+    elif not ts_p.startswith("/"):
+        ts_p = ""
+    h_ip = str(host_ip or "").strip()
+    if dur <= 0 and sz <= 0 and not (h_ip and ts_p):
         return False
-    keys = _rec_stats_keys_for_timer(timer_item, resolved_ts_path=resolved_ts_path)
+    keys = _rec_stats_keys_for_timer(timer_item, resolved_ts_path=ts_p)
     if not keys:
         return False
     now_ts = int(time.time())
-    new_entries = {k: {"dur": dur, "size": sz, "ts": now_ts} for k in keys}
+    local_entry = {"dur": dur, "size": sz, "ts": now_ts}
+    if h_ip and ts_p:
+        local_entry["host_ip"] = h_ip
+        local_entry["path"] = ts_p
+    new_entries = {k: dict(local_entry) for k in keys}
     changed = _merge_rec_stats_entries(new_entries)
     if push and changed:
-        _push_rec_stats_to_partners(new_entries)
+        # Partnerskym boxum neposilame placeholder "LOCAL" bez realne LAN IP
+        if h_ip == "LOCAL":
+            push_entry = {"dur": dur, "size": sz, "ts": now_ts}
+            if dur > 0 or sz > 0:
+                _push_rec_stats_to_partners({k: dict(push_entry) for k in keys})
+        else:
+            _push_rec_stats_to_partners(new_entries)
     return changed
+
+
+def _get_cached_rec_location(timer_item):
+    # Vrati (host_ip, ts_path) z REC_STATS_CACHE pro bleskove prime smazani/prehrani bez skenovani disku
+    keys = _rec_stats_keys_for_timer(timer_item)
+    if not keys:
+        return "", ""
+    with _REC_STATS_LOCK:
+        for k in keys:
+            entry = REC_STATS_CACHE.get(k)
+            if isinstance(entry, dict):
+                hip = str(entry.get("host_ip") or "").strip()
+                pth = str(entry.get("path") or "").strip()
+                if hip and pth and pth.startswith("/"):
+                    return hip, pth
+    return "", ""
+
+
+def _update_cached_rec_location(timer_item, host_ip, new_ts_path, push=True):
+    # Aktualizuje ulozenou fyzickou cestu zaznamu (napr. po presunu >> nebo nalezeni souboru)
+    hip = str(host_ip or "").strip()
+    pth = str(new_ts_path or "").strip()
+    if not hip or not pth or not pth.startswith("/"):
+        return False
+    if not pth.lower().endswith(".ts"):
+        pth = pth + ".ts"
+    keys = _rec_stats_keys_for_timer(timer_item, resolved_ts_path=pth)
+    if not keys:
+        return False
+    dur_ex, sz_ex = 0, 0
+    with _REC_STATS_LOCK:
+        for k in keys:
+            old = REC_STATS_CACHE.get(k)
+            if isinstance(old, dict):
+                dur_ex = max(dur_ex, int(old.get("dur") or 0))
+                sz_ex = max(sz_ex, int(old.get("size") or 0))
+    return _store_rec_stats_for_timer(
+        timer_item,
+        dur_ex,
+        sz_ex,
+        resolved_ts_path=pth,
+        push=push,
+        host_ip=hip,
+    )
 
 
 def _remove_rec_stats_for_timers(timer_items):
@@ -2782,16 +2945,22 @@ def _on_local_timer_state_change(timer_obj):
                     dur_s, sz_b = _get_local_recording_stats(found_path, snap)
                     if dur_s > 0 or sz_b > 0:
                         _store_rec_stats_for_timer(
-                            snap, dur_s, sz_b, resolved_ts_path=found_path, push=True
+                            snap,
+                            dur_s,
+                            sz_b,
+                            resolved_ts_path=found_path,
+                            push=True,
+                            host_ip=_determine_host_ip_for_local_path(found_path),
                         )
                         return
                 # Zaloha: pokud zaznam skoncil na vzdalenem HDD bez lokalniho mountu
-                mode, ts_p, _pb, dur_s, sz_b = _resolve_recording_source_full(
-                    snap, need_stats=True
+                mode, ts_p, pb_box, dur_s, sz_b = _resolve_recording_source_full(
+                    snap, need_stats=True, skip_local=True
                 )
                 if mode in ("LOCAL", "REMOTE") and ts_p and (dur_s > 0 or sz_b > 0):
+                    rem_hip = str(pb_box.get("ip") or "").strip() if (mode == "REMOTE" and isinstance(pb_box, dict)) else _determine_host_ip_for_local_path(ts_p)
                     _store_rec_stats_for_timer(
-                        snap, dur_s, sz_b, resolved_ts_path=ts_p, push=True
+                        snap, dur_s, sz_b, resolved_ts_path=ts_p, push=True, host_ip=rem_hip
                     )
             except Exception:
                 pass
@@ -3719,7 +3888,12 @@ class _HddDirSyncHandler(http.server.BaseHTTPRequestHandler):
             )
             if found_path and (f_dur > 0 or f_size > 0):
                 _store_rec_stats_for_timer(
-                    q_timer, f_dur, f_size, resolved_ts_path=found_path, push=False
+                    q_timer,
+                    f_dur,
+                    f_size,
+                    resolved_ts_path=found_path,
+                    push=False,
+                    host_ip=_determine_host_ip_for_local_path(found_path),
                 )
             self._send_json(
                 200,
@@ -6485,7 +6659,14 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
                     self._open_epg_refresh_picker("test")
                 return True
             if cur[1] is self._epg_send_item:
-                self._open_epg_refresh_box_broadcast()
+                self._stop_epg_picker_timer()
+                try:
+                    tm = eTimer()
+                    tm.callback.append(self._open_epg_refresh_box_broadcast)
+                    tm.start(50, True)
+                    self._epg_picker_timer = tm
+                except Exception:
+                    self._open_epg_refresh_box_broadcast()
                 return True
             if cur[1] is self._help_item:
                 self.session.open(DetailedHelpScreen)
@@ -13458,6 +13639,18 @@ class CombinedTimersScreen(Screen):
                         state["msg"] = "Box %s refused to stop and delete timer:\n%s" % (box["name"], del_txt)
                         return
                 else:
+                    pre_res = None
+                    if delete_recording and not str(rec_snap.get("filename") or "").strip():
+                        c_hip, c_pth = _get_cached_rec_location(rec_snap)
+                        if not (c_hip and c_pth):
+                            try:
+                                pm, pp, pb, _pd, _ps = _resolve_recording_source_full(
+                                    rec_snap, need_stats=False
+                                )
+                                if pm in ("LOCAL", "REMOTE") and pp:
+                                    pre_res = (pm, pp, pb)
+                            except Exception:
+                                pre_res = None
                     ok_del, del_txt = _delete_single_timer_raw(box, t_item)
                     if not ok_del:
                         state["ok"] = False
@@ -13475,8 +13668,9 @@ class CombinedTimersScreen(Screen):
                     return
 
                 if was_recording:
+                    pre_res = None
                     time.sleep(0.9)
-                ok_rec, rec_txt = _delete_recording_for_timer(rec_snap)
+                ok_rec, rec_txt = _delete_recording_for_timer(rec_snap, pre_resolved=pre_res)
                 if ok_rec:
                     state["ok"] = True
                     state["is_err"] = False
@@ -14486,6 +14680,16 @@ class CombinedTimersScreen(Screen):
                         if rem_res_fn:
                             t_new_fn = rem_res_fn
 
+                try:
+                    mv_hip = (
+                        _determine_host_ip_for_local_path(new_ts)
+                        if mode == "LOCAL"
+                        else (str(host_box.get("ip") or "").strip() if isinstance(host_box, dict) else "")
+                    )
+                    if mv_hip and new_ts:
+                        _update_cached_rec_location(t_item, mv_hip, new_ts, push=True)
+                except Exception:
+                    pass
                 mv_state["new_ts_path"] = new_ts
                 mv_state["timer_new_dir"] = t_new_dir
                 mv_state["timer_new_fn"] = t_new_fn
@@ -18316,20 +18520,99 @@ def _fallback_timer_duration_sec(timer_item):
     return 0
 
 
-def _resolve_recording_source_full(timer_item, need_stats=False):
-    # 1. Nejprve zkusime lokalni soubor / jakykoli pripojeny sitovy disk primo na tomto boxu
-    local_ts, _is_net, local_net_srv = _find_recording_on_local_fs(
-        timer_item, physical_only=False, allow_deep_scan=(not need_stats)
-    )
-    if local_ts:
-        dur_s, sz_b = (
-            _get_local_recording_stats(local_ts, timer_item)
-            if need_stats
-            else (0, 0)
-        )
-        return "LOCAL", local_ts, None, dur_s, sz_b
+def _parallel_query_findrec_boxes(boxes, timer_item, timeout=2.0, allow_any=False, skip_offline=True):
+    # Paralelne oslovi online boxy pres port 49980 (/rt499_findrec) a vrati ihned prvni nalezeny vysledek
+    targets = []
+    seen = set()
+    for b in (boxes or []):
+        if not b or not b.get("ip"):
+            continue
+        ip_s = str(b["ip"]).strip()
+        if not ip_s or ip_s in seen:
+            continue
+        seen.add(ip_s)
+        if skip_offline and _is_box_known_offline(b):
+            continue
+        targets.append(b)
+    if not targets:
+        return None, {}
 
-    # 2. Pripravime seznam vzdalenych boxu (boxy s fyzickym HDD maji prednost)
+    done_ev = threading.Event()
+    res_lock = threading.Lock()
+    winner = [None]
+    meta_by_ip = {}
+    remaining = [len(targets)]
+
+    def _worker(cand_box):
+        cand_ip = str(cand_box.get("ip") or "").strip()
+        res = (False, "", False, "", 0, 0)
+        try:
+            res = _query_remote_findrec(cand_box, timer_item, timeout=timeout, allow_any=allow_any)
+        except Exception:
+            res = (False, "", False, "", 0, 0)
+        with res_lock:
+            meta_by_ip[cand_ip] = (cand_box, res)
+            if res[1] and winner[0] is None:
+                winner[0] = (cand_box, res)
+                done_ev.set()
+            remaining[0] -= 1
+            if remaining[0] <= 0:
+                done_ev.set()
+
+    for tb in targets:
+        try:
+            threading.Thread(target=_worker, args=(tb,), daemon=True).start()
+        except Exception:
+            with res_lock:
+                remaining[0] -= 1
+                if remaining[0] <= 0:
+                    done_ev.set()
+
+    done_ev.wait(timeout=float(timeout) + 0.6)
+    with res_lock:
+        return winner[0], dict(meta_by_ip)
+
+
+def _resolve_recording_source_full(timer_item, need_stats=False, skip_local=False):
+    # 0. Rychla kontrola zname fyzicke polohy v REC_STATS_CACHE (nulove skenovani site)
+    if not need_stats:
+        cached_hip, cached_path = _get_cached_rec_location(timer_item)
+        if cached_hip and cached_path:
+            my_ip = _get_local_lan_ip_cached()
+            if cached_hip == "LOCAL" or (my_ip and cached_hip == my_ip):
+                if os.path.isfile(cached_path):
+                    return "LOCAL", cached_path, None, 0, 0
+            else:
+                for b in get_active_boxes():
+                    if str(b.get("ip") or "").strip() == cached_hip and not _is_box_known_offline(b):
+                        return "REMOTE", cached_path, b, 0, 0
+
+    local_net_srv = ""
+    # 1. Lokalni soubor / pripojeny disk na tomto boxu (bez sitoveho deep_scan)
+    if not skip_local:
+        local_ts, _is_net, local_net_srv = _find_recording_on_local_fs(
+            timer_item, physical_only=False, allow_deep_scan=(not need_stats)
+        )
+        if local_ts:
+            dur_s, sz_b = (
+                _get_local_recording_stats(local_ts, timer_item)
+                if need_stats
+                else (0, 0)
+            )
+            loc_hip = _determine_host_ip_for_local_path(local_ts)
+            if loc_hip:
+                _store_rec_stats_for_timer(
+                    timer_item, dur_s, sz_b, resolved_ts_path=local_ts, push=True, host_ip=loc_hip
+                )
+            return "LOCAL", local_ts, None, dur_s, sz_b
+    else:
+        for r in _get_local_hdd_roots():
+            is_net, srv_ip, _fs, _mp = _detect_mount_info(r)
+            if is_net and srv_ip:
+                local_net_srv = srv_ip
+                break
+
+    # 2. Pripravime seznam vzdalenych boxu (boxy s fyzickym HDD maji prednost, offline boxy se preskoci)
     active_boxes = get_active_boxes()
     ip_to_box = {}
     for b in active_boxes:
@@ -18346,62 +18629,62 @@ def _resolve_recording_source_full(timer_item, need_stats=False):
     with _HDD_DIRS_LOCK:
         hdd_host_ips = set(HDD_DIRS_CACHE.get("remote", {}).keys())
 
-    queue = []
-    queued_ips = set()
+    ordered_boxes = []
+    seen_ips = set()
 
-    def _enqueue(b, front=False):
+    def _add_box(b):
         if not b or not b.get("ip"):
             return
         ip_s = str(b["ip"]).strip()
-        if not ip_s or ip_s in queued_ips:
+        if not ip_s or ip_s in seen_ips:
             return
-        queued_ips.add(ip_s)
-        if front:
-            queue.insert(0, b)
-        else:
-            queue.append(b)
+        seen_ips.add(ip_s)
+        ordered_boxes.append(b)
 
-    # Priorita 1: znamy HDD server (vcetne serveru z naseho CIFS/NFS mountu)
     if local_net_srv and local_net_srv in ip_to_box:
-        _enqueue(ip_to_box[local_net_srv])
+        _add_box(ip_to_box[local_net_srv])
     if timer_box and str(timer_box.get("ip") or "").strip() in hdd_host_ips:
-        _enqueue(timer_box)
+        _add_box(timer_box)
     for b in active_boxes:
         if str(b.get("ip") or "").strip() in hdd_host_ips:
-            _enqueue(b)
-
-    # Priorita 2: box casovace (pres port 49980 bleskove vrati hdd_host_ip bez zateze OpenWebif)
+            _add_box(b)
     if timer_box:
-        _enqueue(timer_box)
-
-    # Priorita 3: ostatni nastavene boxy
+        _add_box(timer_box)
     for b in active_boxes:
-        _enqueue(b)
+        _add_box(b)
 
+    # 2a. Prvni paralelni kolo (/rt499_findrec, physical_only=True) - vraci se ihned po prvnim nalezu!
+    winner, meta_map = _parallel_query_findrec_boxes(
+        ordered_boxes, timer_item, timeout=2.0, allow_any=False, skip_offline=True
+    )
+    if winner is not None:
+        cand_box, (_sup, found_path, _is_net, _h_ip, f_dur, f_size) = winner
+        if need_stats:
+            if f_size <= 0:
+                _ex, _to, f_size = _remote_file_stat_safe(cand_box, found_path, timeout=2.0)
+            if f_dur <= 0:
+                f_dur = _fallback_timer_duration_sec(timer_item)
+        _store_rec_stats_for_timer(
+            timer_item,
+            f_dur,
+            f_size,
+            resolved_ts_path=found_path,
+            push=True,
+            host_ip=str(cand_box.get("ip") or "").strip(),
+        )
+        return "REMOTE", found_path, cand_box, f_dur, f_size
+
+    # Zjisteni dodatecneho hdd_host_ip z odpovedi diskless boxu a fallback boxu bez 49980
     diskless_ips = set()
     fallback_boxes = []
-    queried_ips = set()
-
-    while queue:
-        cand_box = queue.pop(0)
-        cand_ip = str(cand_box.get("ip") or "").strip()
-        if not cand_ip or cand_ip in queried_ips:
-            continue
-        queried_ips.add(cand_ip)
-
-        supported, found_path, is_net, hdd_host_ip, f_dur, f_size = _query_remote_findrec(
-            cand_box, timer_item, timeout=2.5
-        )
-        if found_path:
-            if need_stats:
-                if f_size <= 0:
-                    _ex, _to, f_size = _remote_file_stat_safe(cand_box, found_path, timeout=2.0)
-                if f_dur <= 0:
-                    f_dur = _fallback_timer_duration_sec(timer_item)
-            return "REMOTE", found_path, cand_box, f_dur, f_size
+    supported_boxes = []
+    extra_hdd_boxes = []
+    for cand_ip, (cand_box, (supported, _fp, is_net, hdd_host_ip, _fd, _fsz)) in meta_map.items():
+        if supported:
+            supported_boxes.append(cand_box)
         if is_net:
             diskless_ips.add(cand_ip)
-            if hdd_host_ip and hdd_host_ip not in queried_ips:
+            if hdd_host_ip and hdd_host_ip not in meta_map:
                 target_b = ip_to_box.get(hdd_host_ip) or {
                     "ip": hdd_host_ip,
                     "port": 80,
@@ -18410,38 +18693,66 @@ def _resolve_recording_source_full(timer_item, need_stats=False):
                     "name": hdd_host_ip,
                 }
                 hdd_host_ips.add(hdd_host_ip)
-                if hdd_host_ip not in queued_ips:
-                    _enqueue(target_b, front=True)
-                elif target_b in queue:
-                    queue.remove(target_b)
-                    queue.insert(0, target_b)
+                extra_hdd_boxes.append(target_b)
         if not supported and not is_net:
             fallback_boxes.append(cand_box)
 
-    # 2b. Univerzalni druhy pruchod (/rt499_findrec s allow_any=1):
-    # pokud soubor lezi na NASu, jinem mountu nebo USB disku boxu, ktery zaznam poridil,
-    # dotazeme se nejprve primo boxu casovace a pak ostatnich dostupnych boxu
-    retry_any_boxes = []
-    seen_any = set()
-    for cand_b in ([timer_box] if timer_box else []) + list(active_boxes):
-        if not cand_b or not cand_b.get("ip"):
-            continue
-        cip = str(cand_b["ip"]).strip()
-        if not cip or cip in seen_any:
-            continue
-        seen_any.add(cip)
-        retry_any_boxes.append(cand_b)
-
-    for cand_box in retry_any_boxes:
-        supported, found_path, _is_net2, _host2, f_dur, f_size = _query_remote_findrec(
-            cand_box, timer_item, timeout=3.0, allow_any=True
+    if extra_hdd_boxes:
+        winner_ex, _m_ex = _parallel_query_findrec_boxes(
+            extra_hdd_boxes, timer_item, timeout=2.0, allow_any=False, skip_offline=False
         )
-        if found_path:
+        if winner_ex is not None:
+            cand_box, (_sup, found_path, _is_net, _h_ip, f_dur, f_size) = winner_ex
             if need_stats:
                 if f_size <= 0:
                     _ex, _to, f_size = _remote_file_stat_safe(cand_box, found_path, timeout=2.0)
                 if f_dur <= 0:
                     f_dur = _fallback_timer_duration_sec(timer_item)
+            _store_rec_stats_for_timer(
+                timer_item,
+                f_dur,
+                f_size,
+                resolved_ts_path=found_path,
+                push=True,
+                host_ip=str(cand_box.get("ip") or "").strip(),
+            )
+            return "REMOTE", found_path, cand_box, f_dur, f_size
+
+    # 2b. Druhe paralelni kolo (/rt499_findrec s allow_any=1) jen pro boxy, ktere odpovedely na 49980
+    retry_any_boxes = []
+    seen_any = set()
+    for cand_b in ([timer_box] if timer_box else []) + supported_boxes:
+        if not cand_b or not cand_b.get("ip"):
+            continue
+        cip = str(cand_b["ip"]).strip()
+        if not cip or cip in seen_any:
+            continue
+        if _is_box_known_offline(cand_b):
+            continue
+        if cip in meta_map and not meta_map[cip][1][0]:
+            continue
+        seen_any.add(cip)
+        retry_any_boxes.append(cand_b)
+
+    if retry_any_boxes:
+        winner2, _m2 = _parallel_query_findrec_boxes(
+            retry_any_boxes, timer_item, timeout=2.5, allow_any=True, skip_offline=True
+        )
+        if winner2 is not None:
+            cand_box, (_sup, found_path, _is_net2, _host2, f_dur, f_size) = winner2
+            if need_stats:
+                if f_size <= 0:
+                    _ex, _to, f_size = _remote_file_stat_safe(cand_box, found_path, timeout=2.0)
+                if f_dur <= 0:
+                    f_dur = _fallback_timer_duration_sec(timer_item)
+            _store_rec_stats_for_timer(
+                timer_item,
+                f_dur,
+                f_size,
+                resolved_ts_path=found_path,
+                push=True,
+                host_ip=str(cand_box.get("ip") or "").strip(),
+            )
             return "REMOTE", found_path, cand_box, f_dur, f_size
 
     # 3. Bezpecna zaloha pres OpenWebif pro boxy bez portu 49980 (nikdy na sitovych boxech bez HDD)
@@ -18453,7 +18764,7 @@ def _resolve_recording_source_full(timer_item, need_stats=False):
         ]
         for cand_box in ordered_fb:
             cand_ip = str(cand_box.get("ip") or "").strip()
-            if cand_ip in diskless_ips:
+            if cand_ip in diskless_ips or _is_box_known_offline(cand_box):
                 continue
             is_known_hdd = cand_ip in hdd_host_ips
             allow_ml = is_known_hdd or (len(hdd_host_ips) == 0 and cand_box is timer_box)
@@ -18482,13 +18793,18 @@ def _resolve_recording_meta_text(timer_item):
     cached = _get_cached_rec_stats_text(timer_item)
     if cached:
         return cached
-    mode, ts_path, _play_box, dur_s, sz_b = _resolve_recording_source_full(
+    mode, ts_path, play_box, dur_s, sz_b = _resolve_recording_source_full(
         timer_item, need_stats=True
     )
     if mode in ("LOCAL", "REMOTE") and ts_path:
         if dur_s > 0 or sz_b > 0:
+            meta_hip = (
+                str(play_box.get("ip") or "").strip()
+                if (mode == "REMOTE" and isinstance(play_box, dict))
+                else _determine_host_ip_for_local_path(ts_path)
+            )
             _store_rec_stats_for_timer(
-                timer_item, dur_s, sz_b, resolved_ts_path=ts_path, push=True
+                timer_item, dur_s, sz_b, resolved_ts_path=ts_path, push=True, host_ip=meta_hip
             )
         return _format_recording_duration_size(dur_s, sz_b)
     return ""
@@ -21132,65 +21448,111 @@ def _delete_local_ts_files_threadsafe(ts_path):
     return removed_any
 
 
-def _delete_recording_for_timer(timer_item):
-    # 1. Lokalni HDD nebo pripojeny sitovy mount (vcetne podslozek a zalohy pres .ts.meta)
+def _delete_remote_file_via_sync_port(target_ip, ts_path, timeout=4.0):
+    # Prime bleskove smazani souboru zaznamu pres nas LAN port 49980 (/rt499_deleterec)
+    if not target_ip or not ts_path:
+        return False, False
+    ts_p = str(ts_path).strip()
+    if not ts_p.startswith("/"):
+        return False, False
+    if not ts_p.lower().endswith(".ts"):
+        ts_p = ts_p + ".ts"
+    try:
+        del_url = "http://%s:%d/rt499_deleterec" % (str(target_ip).strip(), HDD_DIRS_SYNC_PORT)
+        del_body = json.dumps({"file": ts_p}).encode("utf-8")
+        del_req = urllib.request.Request(
+            del_url,
+            data=del_body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(del_req, timeout=timeout) as d_resp:
+            d_data = json.loads(d_resp.read(8192).decode("utf-8", errors="ignore"))
+        if isinstance(d_data, dict):
+            return True, bool(d_data.get("ok"))
+        return True, False
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return False, False
+        return True, False
+    except Exception:
+        return False, False
+
+
+def _delete_recording_for_timer(timer_item, pre_resolved=None):
+    # 0. Predem dohledana poloha (napr. tesne pred smazanim vzdaleneho casovace)
+    if isinstance(pre_resolved, tuple) and len(pre_resolved) == 3:
+        p_mode, p_path, p_box = pre_resolved
+        if p_mode == "LOCAL" and p_path:
+            if _delete_local_ts_files_threadsafe(p_path):
+                return True, 'Recording deleted'
+        elif p_mode == "REMOTE" and p_path and p_box and p_box.get("ip"):
+            _sup, ok_fast = _delete_remote_file_via_sync_port(p_box["ip"], p_path, timeout=4.0)
+            if ok_fast:
+                return True, 'Recording deleted'
+
+    # 1. Bleskova cesta pres REC_STATS_CACHE (prime smazani na fyzickem HDD serveru bez skenovani site ~50-150 ms)
+    try:
+        cached_hip, cached_path = _get_cached_rec_location(timer_item)
+        if cached_hip and cached_path:
+            my_ip = _get_local_lan_ip_cached()
+            if cached_hip == "LOCAL" or (my_ip and cached_hip == my_ip):
+                if _delete_local_ts_files_threadsafe(cached_path):
+                    return True, 'Recording deleted'
+            else:
+                _sup, ok_fast = _delete_remote_file_via_sync_port(cached_hip, cached_path, timeout=3.5)
+                if ok_fast:
+                    return True, 'Recording deleted'
+    except Exception:
+        pass
+
+    # 2. Rychle prime smazani podle zname cesty souboru na lokalnim FS (~1 ms)
+    fn = str(timer_item.get("filename") or "").strip()
+    if fn.startswith("/"):
+        if _delete_local_ts_files_threadsafe(fn):
+            return True, 'Recording deleted'
+
+    # 3. Lokalni HDD nebo pripojeny mount (bez sitoveho deep_scan!)
     try:
         local_ts, _is_net, _srv_ip = _find_recording_on_local_fs(
             timer_item, physical_only=False, allow_deep_scan=True
         )
         if local_ts and _delete_local_ts_files_threadsafe(local_ts):
-            return True, "Recording deleted"
+            return True, 'Recording deleted'
     except Exception:
         pass
 
-    # 2. Prime smazani podle zname cesty souboru (pokud existuje na lokalnim FS)
-    fn = str(timer_item.get("filename") or "").strip()
-    if fn.startswith("/"):
-        if _delete_local_ts_files_threadsafe(fn):
-            return True, "Recording deleted"
-
-    # 3. Vyhledani souboru na vzdalenem HDD serveru (/rt499_findrec) a smazani pres /web/moviedelete
+    # 4. Paralelni dohledani na online vzdalenych boxech (/rt499_findrec, skip_local=True) a prime smazani (/rt499_deleterec)
     try:
         mode, found_path, target_box, _dur, _sz = _resolve_recording_source_full(
-            timer_item, need_stats=False
+            timer_item, need_stats=False, skip_local=True
         )
         if mode == "LOCAL" and found_path:
             if _delete_local_ts_files_threadsafe(found_path):
-                return True, "Recording deleted"
+                return True, 'Recording deleted'
         elif mode == "REMOTE" and found_path and target_box:
             ts_p = found_path if found_path.endswith(".ts") else (found_path + ".ts")
+            # Primarne pres nas port 49980 (/rt499_deleterec) - rychly a funguje na libovolnem mountu
+            _sup, ok_fast = _delete_remote_file_via_sync_port(target_box.get("ip"), ts_p, timeout=4.0)
+            if ok_fast:
+                return True, 'Recording deleted'
+            # Zaloha pres OpenWebif /web/moviedelete pro starsi verze pluginu
             url_base = "http://%s:%d/web/moviedelete?" % (target_box["ip"], target_box["port"])
             url = url_base + urllib.parse.urlencode({"sRef": "1:0:0:0:0:0:0:0:0:0:" + ts_p})
             req = _build_request(target_box, url)
-            with urllib.request.urlopen(req, timeout=6) as resp:
+            with urllib.request.urlopen(req, timeout=5) as resp:
                 xml_data = resp.read()
             root = ET.fromstring(xml_data)
             state_ok = _xml_text(root, "e2state").lower() == "true"
-            statetext = _xml_text(root, "e2statetext", "No response")
+            statetext = _xml_text(root, "e2statetext", 'No response')
             if state_ok:
                 return True, statetext
-            # Zaloha pro libovolny mount pres port 49980 (/rt499_deleterec)
-            try:
-                del_url = "http://%s:%d/rt499_deleterec" % (target_box["ip"], HDD_DIRS_SYNC_PORT)
-                del_body = json.dumps({"file": ts_p}).encode("utf-8")
-                del_req = urllib.request.Request(
-                    del_url,
-                    data=del_body,
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(del_req, timeout=5.0) as d_resp:
-                    d_data = json.loads(d_resp.read(8192).decode("utf-8", errors="ignore"))
-                if isinstance(d_data, dict) and d_data.get("ok"):
-                    return True, "Recording deleted"
-            except Exception:
-                pass
     except Exception:
         pass
 
-    # 4. Zaloha pres OpenWebif /web/moviedelete primo na boxu casovace
+    # 5. Zaloha pres OpenWebif /web/moviedelete primo na boxu casovace
     box = timer_item.get("box") if not timer_item.get("is_local") else None
-    if box:
+    if box and not _is_box_known_offline(box):
         try:
             ok_r, txt_r = _delete_remote_recording_raw(box, timer_item)
             if ok_r:
@@ -21199,8 +21561,7 @@ def _delete_recording_for_timer(timer_item):
         except Exception as e:
             return False, str(e)
 
-    return False, "Recording file not found on disk"
-
+    return False, 'Recording file not found on disk'
 
 def stop_any_timer(session, timer_item, delete_after=False):
     if timer_item["is_local"]:
@@ -22768,6 +23129,8 @@ def _resolve_epg_refresh_channels_with_bq_names(channels=None, sc=None):
     ch_list = [dict(x) for x in (channels if channels is not None else _load_epg_refresh_channels())]
     if not ch_list:
         return []
+    if all(str(ch.get("bq_name") or "").strip() for ch in ch_list):
+        return ch_list
     local_bqs = _list_local_tv_bouquets(sc=sc)
     bq_name_by_ref = {ref: str(name or "").strip() for ref, name in local_bqs}
     for ch in ch_list:
