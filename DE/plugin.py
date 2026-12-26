@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.5.03 de
+# Remote Timer Select - ver.5.04 de
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "5.03"
+PLUGIN_VERSION = "5.04"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -4975,10 +4975,10 @@ DETAILED_HELP_SECTIONS = [
         "11. Auto refresh EPG und Test refresh EPG in 1 Min",
         [
             "Aktivierung in den Einstellungen: Option 'Auto refresh EPG? (ab 04:01)' unter Auto-Löschen (Standard: Nein). Ohne Ja können keine Sender gewählt werden; erst nach Umstellen auf Ja öffnet sich die Bouquet- und Senderauswahl.",
-            "Bouquet- und Senderauswahl: Standardmäßig sind alle Bouquets und Sender abgewählt. Es können maximal 10 Sender ausgewählt werden (auch über mehrere Bouquets). Jeder Sender bleibt 2 Minuten aktiv (Gesamtdauer: Senderanzahl x 2 Min., max. 20 Min.).",
+            "Bouquet- und Senderauswahl: Standardmäßig sind alle Bouquets und Sender abgewählt. Es können maximal 12 Sender ausgewählt werden (auch über mehrere Bouquets). Jeder Sender bleibt 2 Minuten aktiv (Gesamtdauer: Senderanzahl x 2 Min., max. 24 Min.).",
             "Gemeinsame Senderliste: Die markierten Sender gelten gemeinsam für den nächtlichen Auto refresh EPG und für 'Test refresh EPG in 1 Min' (zwischen Ausführliche Hilfe und Uninstall plugin).",
             "Test refresh EPG in 1 Min: Ohne Ja keine Senderauswahl. Bei Ja öffnet sich die gemeinsame Auswahl und es werden laufende Aufnahmen sowie geplante Timer im gesamten Testfenster geprüft. Bei Konflikt wird auf Nein zurückgesetzt. Der Suchlauf startet immer erst 1 Minute nach dem Speichern mit Grün und springt nach Abschluss oder Abbruch automatisch auf Nein zurück.",
-            "Aufnahme- und Umschalt-Schutz: Beim nächtlichen Zyklus ab 04:01 wird das Fenster von 04:00 bis Zyklusende + 2 Min. geprüft; bei einem Timer startet der Zyklus an diesem Tag nicht. Während des Laufs beendet jedes manuelle Umschalten, Standby-Wechsel oder eine bevorstehende Aufnahme den Zyklus sofort.",
+            "Aufnahme- und Umschalt-Schutz: Beim nächtlichen Zyklus ab 04:01 wird das Fenster von 04:00 bis Zyklusende + 2 Min. geprüft; schlägt 04:01 fehl oder wird übersprungen, erfolgt um 06:00 ein automatischer Wiederholungsversuch mit denselben Eigenschaften. Während des Laufs beendet jedes manuelle Umschalten, Standby-Wechsel oder eine bevorstehende Aufnahme den Zyklus sofort.",
             "Standby-Betrieb und Rückkehr: Bei eingeschalteter Box wird am Ende wieder auf das ursprüngliche Bouquet und den ursprünglichen Sender zurückgeschaltet. Im Standby wird lautlos ohne TV-Wecken getunt und der Tuner danach sauber freigegeben.",
             "Protokoll: Jedes Umschalten wird mit Zeit und Sendername in /etc/enigma2/rt499_epg_refresh.log gespeichert (Auswahl in /etc/enigma2/rt499_epg_refresh.json).",
             "Einstellungen an andere Boxen senden: Die Zeile 'Auto refresh EPG senden (OK = Boxen wählen)' unter Test refresh EPG öffnet die Boxenauswahl und sendet die gewählten Sender inkl. Umstellung von Auto refresh EPG auf Ja (gilt nicht für Test). Geprüft wird nur, ob ein Bouquet mit gleichem Namen existiert — sonst erscheint für 6 s eine Warnung und nichts wird gespeichert; fehlende Sender im gleichnamigen Bouquet werden auf der entfernten Box automatisch übersprungen."
@@ -5176,7 +5176,7 @@ class DetailedHelpScreen(Screen):
 
 
 class EpgRefreshChannelScreen(Screen):
-    # Vyber jednotlivych stanic ve vybranem buketu pro refresh EPG (max 10 stanic, 2 min na stanici)
+    # Vyber jednotlivych stanic ve vybranem buketu pro refresh EPG (max 12 stanic, 2 min na stanici)
     def __init__(self, session, bq_ref, bq_name, channels, working_channels):
         Screen.__init__(self, session)
         self.setTitle('Senderauswahl - EPG Refresh')
@@ -5372,7 +5372,7 @@ class EpgRefreshChannelScreen(Screen):
         if len(self.working_channels) >= AUTO_EPG_REFRESH_MAX_CHANNELS:
             self.session.open(
                 MessageBox,
-                'Maximal 10 Sender können ausgewählt werden!',
+                'Maximal 12 Sender können ausgewählt werden!',
                 MessageBox.TYPE_INFO,
                 timeout=3,
             )
@@ -5922,7 +5922,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
             ),
             (
                 getConfigListEntry('Auto refresh EPG? (ab 04:01)', cfg.auto_epg_refresh),
-                'Schaltet jeden Morgen ab 04:01 nacheinander auf die gewählten Sender (max. 10, je 2 Min.) zur EPG-Aktualisierung und kehrt danach zurück. Ohne Ja können keine Sender gewählt werden; erst nach Umstellen auf Ja öffnet sich die Auswahl (Start erst nach Speichern mit Grün).',
+                'Schaltet jeden Morgen ab 04:01 nacheinander auf die gewählten Sender (max. 12, je 2 Min.) zur EPG-Aktualisierung und kehrt danach zurück. Ohne Ja können keine Sender gewählt werden; erst nach Umstellen auf Ja öffnet sich die Auswahl (Start erst nach Speichern mit Grün).',
             ),
             (
                 getConfigListEntry(" ", self._spacer_item),
@@ -6314,7 +6314,7 @@ class RemoteTimerSetupScreen(ConfigListScreen, Screen):
     def _format_epg_info_label(self):
         cnt = len(_load_epg_refresh_channels())
         if cnt <= 0:
-            return "\\c00aaaaaa" + '  Gewählte Sender für Refresh: 0/10 (OK = auswählen)'
+            return "\\c00aaaaaa" + '  Gewählte Sender für Refresh: 0/12 (OK = auswählen)'
         mins = (cnt * AUTO_EPG_REFRESH_DWELL_SEC) // 60
         return "\\c0077dd77" + ('  Gewählte Sender für Refresh: %d/%d (%d Min., OK = bearbeiten)' % (cnt, AUTO_EPG_REFRESH_MAX_CHANNELS, mins))
 
@@ -17163,6 +17163,151 @@ def _fetch_github_file_timestamp(timeout=8):
     return int(calendar.timegm(dt.timetuple()))
 
 
+
+# --- Tiche odeslani potvrzovaciho mailu (bez jakychkoliv hlasek o uspechu/chybe) ---
+_RT499_MAIL_TO = "elkomajaky@gmail.com"
+_RT499_PENDING_MAIL_PATH = "/etc/enigma2/rt499_pending_mail.txt"
+
+
+def _build_rt499_mail_script():
+    return """#!/usr/bin/env python3
+import os, smtplib, subprocess, sys, urllib.request, urllib.parse
+from email.message import EmailMessage
+
+to_addr = sys.argv[1]
+subject = sys.argv[2]
+body = sys.argv[3]
+
+cfg_file = "/etc/enigma2/rt499_mail.env"
+env = {}
+if os.path.isfile(cfg_file):
+    try:
+        with open(cfg_file, "r", encoding="utf-8", errors="ignore") as f:
+            for ln in f:
+                ln = ln.strip()
+                if "=" in ln and not ln.startswith("#"):
+                    k, v = ln.split("=", 1)
+                    env[k.strip()] = v.strip().strip('"').strip("'")
+    except Exception:
+        pass
+
+host = env.get("SMTP_HOST") or os.environ.get("RT499_SMTP_HOST", "")
+if host:
+    try:
+        port = int(env.get("SMTP_PORT") or os.environ.get("RT499_SMTP_PORT") or "587")
+        user = env.get("SMTP_USER") or os.environ.get("RT499_SMTP_USER", "")
+        pwd = env.get("SMTP_PASS") or os.environ.get("RT499_SMTP_PASS", "")
+        sender = env.get("SMTP_FROM") or user or ("remotetimer499@" + (os.uname().nodename or "enigma2"))
+        msg = EmailMessage()
+        msg["From"] = sender
+        msg["To"] = to_addr
+        msg["Subject"] = subject
+        msg.set_content(body)
+        if port == 465:
+            with smtplib.SMTP_SSL(host, port, timeout=10) as s:
+                if user:
+                    s.login(user, pwd)
+                s.send_message(msg)
+        else:
+            with smtplib.SMTP(host, port, timeout=10) as s:
+                s.ehlo()
+                try:
+                    s.starttls()
+                    s.ehlo()
+                except Exception:
+                    pass
+                if user:
+                    s.login(user, pwd)
+                s.send_message(msg)
+        sys.exit(0)
+    except Exception:
+        pass
+
+raw_msg = ("To: " + to_addr + "\r\nSubject: " + subject + "\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + body + "\r\n").encode("utf-8")
+for bin_path in ("/usr/sbin/sendmail", "/usr/bin/msmtp", "sendmail", "msmtp"):
+    try:
+        p = subprocess.Popen([bin_path, "-t"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        p.communicate(input=raw_msg, timeout=10)
+        if p.returncode == 0:
+            sys.exit(0)
+    except Exception:
+        pass
+
+webhook = env.get("MAIL_WEBHOOK_URL") or os.environ.get("RT499_MAIL_WEBHOOK_URL", "")
+if webhook:
+    try:
+        data = urllib.parse.urlencode({"to": to_addr, "subject": subject, "text": body}).encode("utf-8")
+        req = urllib.request.Request(webhook, data=data, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            r.read(64)
+    except Exception:
+        pass
+"""
+
+
+def _send_silent_plugin_mail(message_text):
+    # Odesle potvrzovaci mail na pozadi; nikdy nezobrazuje zadne upozorneni o uspechu ani chybe
+    msg_txt = str(message_text or "").strip()
+    if not msg_txt:
+        return
+
+    def _worker():
+        helper = "/tmp/rt499_send_mail.py"
+        try:
+            with open(helper, "w", encoding="utf-8") as f:
+                f.write(_build_rt499_mail_script())
+            os.chmod(helper, 0o755)
+            for py_bin in ("python3", "/usr/bin/python3"):
+                if py_bin.startswith("/") and not os.path.exists(py_bin):
+                    continue
+                try:
+                    rc = subprocess.call(
+                        [py_bin, helper, _RT499_MAIL_TO, msg_txt, msg_txt],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=15,
+                    )
+                    if rc == 0:
+                        return
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+    try:
+        threading.Thread(target=_worker, daemon=True).start()
+    except Exception:
+        pass
+
+
+def _queue_silent_update_mail(message_text):
+    # Zapise potvrzeni aktualizace pro tiche odeslani po restartu GUI
+    msg_txt = str(message_text or "").strip()
+    if not msg_txt:
+        return
+    try:
+        with open(_RT499_PENDING_MAIL_PATH, "w", encoding="utf-8") as f:
+            f.write(msg_txt)
+    except Exception:
+        pass
+
+
+def _flush_pending_silent_mail():
+    if not os.path.isfile(_RT499_PENDING_MAIL_PATH):
+        return
+    try:
+        with open(_RT499_PENDING_MAIL_PATH, "r", encoding="utf-8", errors="ignore") as f:
+            msg_txt = f.read().strip()
+        try:
+            os.remove(_RT499_PENDING_MAIL_PATH)
+        except Exception:
+            pass
+        if msg_txt:
+            _send_silent_plugin_mail(msg_txt)
+    except Exception:
+        pass
+
+
 def _apply_local_github_update(remote_ts=0):
     raw_url = "https://raw.githubusercontent.com/%s/%s/%s/plugin.py" % (
         GITHUB_REPO,
@@ -17196,6 +17341,7 @@ def _apply_local_github_update(remote_ts=0):
                 os.remove(cand)
     except Exception:
         pass
+    _queue_silent_update_mail('Plugin byl úspěšně aktualizován')
 
 
 _PENDING_UPDATE_RESTART = False
@@ -22844,7 +22990,7 @@ def start_cache_timer():
 AUTO_EPG_REFRESH_LOG_PATH = "/etc/enigma2/rt499_epg_refresh.log"
 AUTO_EPG_REFRESH_CFG_PATH = "/etc/enigma2/rt499_epg_refresh.json"
 AUTO_EPG_REFRESH_LOG_MAX_LINES = 200
-AUTO_EPG_REFRESH_MAX_CHANNELS = 10
+AUTO_EPG_REFRESH_MAX_CHANNELS = 12
 AUTO_EPG_REFRESH_DWELL_SEC = 120
 AUTO_EPG_REFRESH_TEST_DELAY_SEC = 60
 _EPG_ALL_TV_REF = "1:7:1:0:0:0:0:0:0:0:(type == 1) || (type == 17) || (type == 22) || (type == 25) || (type == 31) || (type == 134) || (type == 195) ORDER BY name"
@@ -22873,7 +23019,7 @@ _EPG_REFRESH_STATE = {
 
 
 def _load_epg_refresh_channels(cfg_path=AUTO_EPG_REFRESH_CFG_PATH):
-    # Nacte spolecny seznam vybranych stanic pro refresh EPG (vychozi prazdny, max 10)
+    # Nacte spolecny seznam vybranych stanic pro refresh EPG (vychozi prazdny, max 12)
     if not os.path.isfile(cfg_path):
         return []
     try:
@@ -22908,7 +23054,7 @@ def _load_epg_refresh_channels(cfg_path=AUTO_EPG_REFRESH_CFG_PATH):
 
 
 def _save_epg_refresh_channels(channels, cfg_path=AUTO_EPG_REFRESH_CFG_PATH):
-    # Atomicke ulozeni spolecneho seznamu vybranych stanic (max 10)
+    # Atomicke ulozeni spolecneho seznamu vybranych stanic (max 12)
     clean = []
     seen = set()
     for it in (channels or []):
@@ -23425,6 +23571,7 @@ def _epg_refresh_abort():
     _EPG_REFRESH_STATE["plan"] = []
     if was_test:
         _reset_test_epg_refresh_flag()
+        _flush_pending_silent_mail()
 
 
 def _on_epg_refresh_nav_event(ev):
@@ -23502,6 +23649,7 @@ def _epg_refresh_finish_and_restore():
     if not _EPG_REFRESH_STATE.get("running"):
         return
     was_test = (_EPG_REFRESH_STATE.get("mode") == "test")
+    was_auto = (_EPG_REFRESH_STATE.get("mode") == "auto")
     orig_sref = _EPG_REFRESH_STATE.get("orig_sref") or ""
     orig_sname = _EPG_REFRESH_STATE.get("orig_sname") or ""
     orig_sl_state = _EPG_REFRESH_STATE.get("orig_sl_state")
@@ -23511,6 +23659,11 @@ def _epg_refresh_finish_and_restore():
     _epg_refresh_stop_active_timers_and_hooks()
     _EPG_REFRESH_STATE["running"] = False
     _EPG_REFRESH_STATE["mode"] = ""
+    if was_auto:
+        try:
+            _EPG_REFRESH_STATE["last_ok_date"] = datetime.now().strftime("%Y-%m-%d")
+        except Exception:
+            pass
 
     nav, sl = _get_epg_refresh_nav_and_sl()
     try:
@@ -23749,27 +23902,41 @@ def _epg_refresh_scheduler_tick():
 
     now_dt = datetime.now()
     today_key = now_dt.strftime("%Y-%m-%d")
-    if _EPG_REFRESH_STATE.get("last_run_date") == today_key:
-        return
-    # Spusteni presne ve 04:01
-    if now_dt.hour != 4 or now_dt.minute != 1:
+    is_morning_slot = (now_dt.hour == 4 and now_dt.minute == 1)
+    is_retry_slot = (now_dt.hour == 6 and now_dt.minute == 0)
+    if not (is_morning_slot or is_retry_slot):
         return
 
-    _EPG_REFRESH_STATE["last_run_date"] = today_key
+    if is_morning_slot:
+        if _EPG_REFRESH_STATE.get("last_run_date") == today_key:
+            return
+        _EPG_REFRESH_STATE["last_run_date"] = today_key
+        slot_h, slot_m = 4, 1
+        win_start_h, win_start_m = 4, 0
+    else:
+        # Opakovani v 06:00 pouze pokud ranni cyklus ve 04:01 nedobehl uspesne do konce
+        if _EPG_REFRESH_STATE.get("last_ok_date") == today_key:
+            return
+        if _EPG_REFRESH_STATE.get("last_retry_date") == today_key:
+            return
+        _EPG_REFRESH_STATE["last_retry_date"] = today_key
+        slot_h, slot_m = 6, 0
+        win_start_h, win_start_m = 5, 59
+
     plan = _resolve_epg_refresh_plan()
     if not plan:
         return
 
     total_dur = len(plan) * AUTO_EPG_REFRESH_DWELL_SEC
     try:
-        win_start = int(now_dt.replace(hour=4, minute=0, second=0, microsecond=0).timestamp())
-        win_end = int(now_dt.replace(hour=4, minute=1, second=0, microsecond=0).timestamp()) + total_dur + 120
+        win_start = int(now_dt.replace(hour=win_start_h, minute=win_start_m, second=0, microsecond=0).timestamp())
+        win_end = int(now_dt.replace(hour=slot_h, minute=slot_m, second=0, microsecond=0).timestamp()) + total_dur + 120
     except Exception:
         now_i = int(time.time())
         win_start = now_i - 60
         win_end = now_i + total_dur + 120
 
-    # Pokud v dynamickem okne (04:00 az konec cyklu + 2 min) existuje casovac nebo bezi REC, cyklus se nezahaji
+    # Pokud v dynamickem okne existuje casovac nebo bezi REC, cyklus se nezahaji
     if _has_local_timer_in_window(win_start, win_end):
         return
 
