@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.5.10 cz
+# Remote Timer Select - ver.5.11 cz
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "5.10"
+PLUGIN_VERSION = "5.11"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -9587,14 +9587,38 @@ class RemoteStreamPlayerScreen(_RT499SubtitleMixin, Screen):
         d = int(delta_sec or 0)
         if d == 0:
             return
+        # Pri posunu u HTTP/TS nahravek (zejmena delsi skoky 5 min) resynchronizujeme AV/titulky
+        # pres pause/unpause nebo kratky restart dekoderu, aby nedoslo k rozjeti zvuku a obrazu
+        sought = False
         try:
             cur_srv = self.session.nav.getCurrentService()
             seek = cur_srv.seek() if cur_srv else None
             if seek is not None:
                 direction = 1 if d >= 0 else -1
                 seek.seekRelative(direction, abs(d) * 90000)
+                sought = True
         except Exception:
             pass
+        if sought and abs(d) >= 120:
+            try:
+                cur_srv = self.session.nav.getCurrentService()
+                pause = cur_srv.pause() if cur_srv else None
+                if pause is not None:
+                    def _rt499_resume_av():
+                        try:
+                            p = self.session.nav.getCurrentService().pause()
+                            if p is not None:
+                                p.unpause()
+                        except Exception:
+                            pass
+                        self._rt499_show_subtitle_window()
+                    pause.pause()
+                    t = eTimer()
+                    t.callback.append(_rt499_resume_av)
+                    t.start(180, True)
+                    self._rt499_av_sync_timer = t
+            except Exception:
+                pass
         self._schedule_post_seek_refresh()
 
     def _queue_number_seek(self, sign, cfg_attr, fallback_sec):
