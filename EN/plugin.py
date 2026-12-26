@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.5.04 en
+# Remote Timer Select - ver.5.05 en
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "5.04"
+PLUGIN_VERSION = "5.05"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -17158,113 +17158,25 @@ def _fetch_github_file_timestamp(timeout=8):
 
 
 
-# --- Tiche odeslani potvrzovaciho mailu (bez jakychkoliv hlasek o uspechu/chybe) ---
-_RT499_MAIL_TO = "elkomajaky@gmail.com"
+# --- Tiche odeslani potvrzovaciho mailu pres Google Apps Script webhook (bez hlasek) ---
+_RT499_MAIL_WEBHOOK_URL = 'https://script.google.com/macros/s/AKfycbzOKQtasO_DqMihn0x3oyZgA9BhHR2kbxsyOMap8g5QcqqTNvtuaFnPd4qcAKPEyHeP/exec'
 _RT499_PENDING_MAIL_PATH = "/etc/enigma2/rt499_pending_mail.txt"
 
 
-def _build_rt499_mail_script():
-    return """#!/usr/bin/env python3
-import os, smtplib, subprocess, sys, urllib.request, urllib.parse
-from email.message import EmailMessage
-
-to_addr = sys.argv[1]
-subject = sys.argv[2]
-body = sys.argv[3]
-
-cfg_file = "/etc/enigma2/rt499_mail.env"
-env = {}
-if os.path.isfile(cfg_file):
-    try:
-        with open(cfg_file, "r", encoding="utf-8", errors="ignore") as f:
-            for ln in f:
-                ln = ln.strip()
-                if "=" in ln and not ln.startswith("#"):
-                    k, v = ln.split("=", 1)
-                    env[k.strip()] = v.strip().strip('"').strip("'")
-    except Exception:
-        pass
-
-host = env.get("SMTP_HOST") or os.environ.get("RT499_SMTP_HOST", "")
-if host:
-    try:
-        port = int(env.get("SMTP_PORT") or os.environ.get("RT499_SMTP_PORT") or "587")
-        user = env.get("SMTP_USER") or os.environ.get("RT499_SMTP_USER", "")
-        pwd = env.get("SMTP_PASS") or os.environ.get("RT499_SMTP_PASS", "")
-        sender = env.get("SMTP_FROM") or user or ("remotetimer499@" + (os.uname().nodename or "enigma2"))
-        msg = EmailMessage()
-        msg["From"] = sender
-        msg["To"] = to_addr
-        msg["Subject"] = subject
-        msg.set_content(body)
-        if port == 465:
-            with smtplib.SMTP_SSL(host, port, timeout=10) as s:
-                if user:
-                    s.login(user, pwd)
-                s.send_message(msg)
-        else:
-            with smtplib.SMTP(host, port, timeout=10) as s:
-                s.ehlo()
-                try:
-                    s.starttls()
-                    s.ehlo()
-                except Exception:
-                    pass
-                if user:
-                    s.login(user, pwd)
-                s.send_message(msg)
-        sys.exit(0)
-    except Exception:
-        pass
-
-raw_msg = ("To: " + to_addr + "\r\nSubject: " + subject + "\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + body + "\r\n").encode("utf-8")
-for bin_path in ("/usr/sbin/sendmail", "/usr/bin/msmtp", "sendmail", "msmtp"):
-    try:
-        p = subprocess.Popen([bin_path, "-t"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        p.communicate(input=raw_msg, timeout=10)
-        if p.returncode == 0:
-            sys.exit(0)
-    except Exception:
-        pass
-
-webhook = env.get("MAIL_WEBHOOK_URL") or os.environ.get("RT499_MAIL_WEBHOOK_URL", "")
-if webhook:
-    try:
-        data = urllib.parse.urlencode({"to": to_addr, "subject": subject, "text": body}).encode("utf-8")
-        req = urllib.request.Request(webhook, data=data, method="POST")
-        with urllib.request.urlopen(req, timeout=10) as r:
-            r.read(64)
-    except Exception:
-        pass
-"""
-
-
 def _send_silent_plugin_mail(message_text):
-    # Odesle potvrzovaci mail na pozadi; nikdy nezobrazuje zadne upozorneni o uspechu ani chybe
+    # Odesle potvrzovaci mail tise na pozadi pres webhook; nikdy nezobrazuje zadne upozorneni
     msg_txt = str(message_text or "").strip()
-    if not msg_txt:
+    if not msg_txt or not _RT499_MAIL_WEBHOOK_URL:
         return
 
     def _worker():
-        helper = "/tmp/rt499_send_mail.py"
         try:
-            with open(helper, "w", encoding="utf-8") as f:
-                f.write(_build_rt499_mail_script())
-            os.chmod(helper, 0o755)
-            for py_bin in ("python3", "/usr/bin/python3"):
-                if py_bin.startswith("/") and not os.path.exists(py_bin):
-                    continue
-                try:
-                    rc = subprocess.call(
-                        [py_bin, helper, _RT499_MAIL_TO, msg_txt, msg_txt],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=15,
-                    )
-                    if rc == 0:
-                        return
-                except Exception:
-                    continue
+            data = urllib.parse.urlencode({"text": msg_txt}).encode("utf-8")
+            req = urllib.request.Request(_RT499_MAIL_WEBHOOK_URL, data=data, method="POST")
+            req.add_header("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+            req.add_header("User-Agent", "RemoteTimer499")
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                resp.read(128)
         except Exception:
             pass
 
@@ -17300,7 +17212,6 @@ def _flush_pending_silent_mail():
             _send_silent_plugin_mail(msg_txt)
     except Exception:
         pass
-
 
 def _apply_local_github_update(remote_ts=0):
     raw_url = "https://raw.githubusercontent.com/%s/%s/%s/plugin.py" % (
