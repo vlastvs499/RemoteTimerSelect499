@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.5.07 cz
+# Remote Timer Select - ver.5.08 cz
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "5.07"
+PLUGIN_VERSION = "5.08"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -5009,6 +5009,7 @@ class DetailedHelpScreen(Screen):
     def __init__(self, session):
         Screen.__init__(self, session)
         self.setTitle("")
+        self._rt499_init_subtitles()
 
         desktop_w = 1920
         desktop_h = 1080
@@ -8744,7 +8745,47 @@ class AudioTrackSelectScreen(Screen):
         self.close(None)
 
 
-class RemoteStreamPlayerScreen(Screen):
+
+# --- Podpora titulkoveho vystupu a nabidky titulku v RemoteStreamPlayerScreen ---
+try:
+    from Screens.InfoBarGenerics import InfoBarSubtitleSupport
+except Exception:
+    InfoBarSubtitleSupport = object
+
+
+class _RT499SubtitleMixin(InfoBarSubtitleSupport if InfoBarSubtitleSupport is not object else object):
+    def _rt499_init_subtitles(self):
+        self._rt499_sub_ready = False
+        if InfoBarSubtitleSupport is object:
+            return
+        try:
+            InfoBarSubtitleSupport.__init__(self)
+            self._rt499_sub_ready = True
+        except Exception:
+            self._rt499_sub_ready = False
+
+    def keySubtitleSelect(self):
+        # Otevre systemovou nabidku titulku (DVB, teletext, embedded) pro stream i nahravky
+        if getattr(self, "_rt499_sub_ready", False):
+            for attr in ("subtitleSelection", "openSubtitleSelection", "selectSubtitle"):
+                fn = getattr(self, attr, None)
+                if callable(fn):
+                    try:
+                        fn()
+                        return
+                    except Exception:
+                        pass
+        try:
+            from Screens.AudioSelection import SubtitleSelection
+            self.session.open(SubtitleSelection, self)
+        except Exception:
+            try:
+                self.keyAudioSelect()
+            except Exception:
+                pass
+
+
+class RemoteStreamPlayerScreen(_RT499SubtitleMixin, Screen):
     def __init__(
         self,
         session,
@@ -8950,6 +8991,9 @@ class RemoteStreamPlayerScreen(Screen):
             "info": self.keyToggleBar,
             "yellow": self.keyAudioSelect,
             "audioSelection": self.keyAudioSelect,
+            "subtitle": self.keySubtitleSelect,
+            "subtitleSelection": self.keySubtitleSelect,
+            "text": self.keySubtitleSelect,
             "cancel": self.keyExit,
             "stop": self.keyExit,
             "leavePlayer": self.keyExit,
@@ -8961,6 +9005,7 @@ class RemoteStreamPlayerScreen(Screen):
             "OkCancelActions",
             "ColorActions",
             "InfobarAudioSelectionActions",
+            "InfobarSubtitleSelectionActions",
             "MediaPlayerActions",
             "MoviePlayerActions",
             "EPGSelectActions",
