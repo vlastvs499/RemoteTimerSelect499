@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.5.13 cz
+# Remote Timer Select - ver.5.14 cz
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "5.13"
+PLUGIN_VERSION = "5.14"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -8742,6 +8742,136 @@ class AudioTrackSelectScreen(Screen):
 
     def keyCancel(self):
         self.close(None)
+
+
+
+# --- Nativni OpenATV MoviePlayer pro dokoncene nahravky (stabilni posun, zvuk i titulky) ---
+try:
+    from Screens.InfoBar import MoviePlayer as _E2MoviePlayer
+except Exception:
+    _E2MoviePlayer = None
+
+
+if _E2MoviePlayer is not None:
+    class RT499NativeMoviePlayer(_E2MoviePlayer):
+        def __init__(
+            self,
+            session,
+            service,
+            resume_sec=0,
+            resume_timer_item=None,
+            resume_ts_path="",
+        ):
+            self._rt499_resume_target_sec = max(0, int(resume_sec or 0))
+            self._rt499_resume_applied = (self._rt499_resume_target_sec <= 0)
+            self._rt499_resume_timer_item = resume_timer_item
+            self._rt499_resume_ts_path = str(resume_ts_path or "")
+            self._rt499_resume_saved = False
+            self._rt499_resume_timer = None
+            self._rt499_resume_tries = 0
+            _E2MoviePlayer.__init__(self, session, service)
+            self.skinName = ["MoviePlayer", "InfoBar"]
+            self.onClose.append(self._rt499_on_close)
+            if not self._rt499_resume_applied:
+                self._rt499_schedule_resume_seek()
+
+        def _rt499_stop_resume_timer(self):
+            if self._rt499_resume_timer is not None:
+                try:
+                    self._rt499_resume_timer.stop()
+                except Exception:
+                    pass
+                self._rt499_resume_timer = None
+
+        def _rt499_schedule_resume_seek(self):
+            self._rt499_stop_resume_timer()
+            try:
+                self._rt499_resume_timer = eTimer()
+                self._rt499_resume_timer.callback.append(self._rt499_try_resume_seek)
+                self._rt499_resume_timer.start(500, True)
+            except Exception:
+                self._rt499_resume_timer = None
+
+        def _rt499_try_resume_seek(self):
+            self._rt499_stop_resume_timer()
+            if self._rt499_resume_applied or self._rt499_resume_target_sec <= 0:
+                return
+            self._rt499_resume_tries += 1
+            try:
+                cur_srv = self.session.nav.getCurrentService()
+                seek = cur_srv.seek() if cur_srv else None
+                if seek is not None:
+                    pos_r = seek.getPlayPosition()
+                    if pos_r and pos_r[0] == 0:
+                        seek.seekTo(int(self._rt499_resume_target_sec) * 90000)
+                        self._rt499_resume_applied = True
+                        return
+            except Exception:
+                pass
+            if self._rt499_resume_tries < 12:
+                self._rt499_schedule_resume_seek()
+
+        def _rt499_save_resume(self, finished=False):
+            if self._rt499_resume_saved or self._rt499_resume_timer_item is None:
+                return
+            pos_s = -1
+            len_s = -1
+            try:
+                cur_srv = self.session.nav.getCurrentService()
+                seek = cur_srv.seek() if cur_srv else None
+                if seek is not None:
+                    pos_r = seek.getPlayPosition()
+                    len_r = seek.getLength()
+                    if pos_r and pos_r[0] == 0 and pos_r[1] >= 0:
+                        pos_s = int(pos_r[1] // 90000)
+                    if len_r and len_r[0] == 0 and len_r[1] > 0:
+                        len_s = int(len_r[1] // 90000)
+            except Exception:
+                pass
+            if len_s <= 0:
+                try:
+                    b_ts = int(self._rt499_resume_timer_item.get("begin") or 0)
+                    e_ts = int(self._rt499_resume_timer_item.get("end") or 0)
+                    if b_ts > 0 and e_ts > b_ts:
+                        len_s = e_ts - b_ts
+                except Exception:
+                    pass
+            if (
+                not finished
+                and not self._rt499_resume_applied
+                and self._rt499_resume_target_sec > 0
+                and pos_s < 5
+            ):
+                self._rt499_resume_saved = True
+                return
+            self._rt499_resume_saved = True
+            try:
+                _store_rec_resume_for_timer(
+                    self._rt499_resume_timer_item,
+                    max(0, pos_s),
+                    max(0, len_s),
+                    finished=bool(finished),
+                    resolved_ts_path=self._rt499_resume_ts_path,
+                )
+            except Exception:
+                pass
+
+        def _rt499_on_close(self):
+            self._rt499_stop_resume_timer()
+            self._rt499_save_resume(finished=False)
+
+        def leavePlayer(self):
+            # Prime ukonceni zpet do pluginu bez systemoveho dotazu na smazani nahravky
+            self._rt499_stop_resume_timer()
+            self._rt499_save_resume(finished=False)
+            self.close()
+
+        def doEofInternal(self, playing):
+            self._rt499_stop_resume_timer()
+            self._rt499_save_resume(finished=True)
+            self.close()
+else:
+    RT499NativeMoviePlayer = None
 
 
 class RemoteStreamPlayerScreen(Screen):
@@ -18953,6 +19083,28 @@ def start_timer_recording_playback(session, timer_item, on_finished=None):
         )
 
         def _open_player(start_sec):
+            if RT499NativeMoviePlayer is not None:
+                try:
+                    play_ref = _build_stream_sref(
+                        play_url,
+                        play_sref,
+                        is_file_stream=True,
+                    )
+                    try:
+                        play_ref.setName(play_title)
+                    except Exception:
+                        pass
+                    session.openWithCallback(
+                        _finish,
+                        RT499NativeMoviePlayer,
+                        play_ref,
+                        resume_sec=int(start_sec or 0),
+                        resume_timer_item=timer_item,
+                        resume_ts_path=ts_path,
+                    )
+                    return
+                except Exception:
+                    pass
             session.openWithCallback(
                 _finish,
                 RemoteStreamPlayerScreen,
