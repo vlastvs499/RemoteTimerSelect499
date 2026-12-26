@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.5.09 en
+# Remote Timer Select - ver.5.10 en
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "5.09"
+PLUGIN_VERSION = "5.10"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -8756,7 +8756,8 @@ except Exception:
 class _RT499SubtitleMixin(InfoBarSubtitleSupport if InfoBarSubtitleSupport is not object else object):
     def _rt499_init_subtitles(self):
         self._rt499_sub_ready = False
-        # Zajisti existenci subtitle_window atributu (InfoBarSubtitleSupport v OpenATV 8.0 ho ocekava)
+        self._rt499_sub_fallback_active = False
+        self._rt499_sub_overlay = None
         if not hasattr(self, "subtitle_window"):
             try:
                 from Screens.SubtitleDisplay import SubtitleDisplay
@@ -8771,7 +8772,6 @@ class _RT499SubtitleMixin(InfoBarSubtitleSupport if InfoBarSubtitleSupport is no
             self._rt499_sub_ready = True
         except Exception:
             self._rt499_sub_ready = False
-        # Pojistka proti chybejicimu subtitle_window pri enableSubtitle
         if getattr(self, "subtitle_window", None) is None:
             class _RT499DummySubtitleWindow:
                 def hide(self):
@@ -8782,27 +8782,61 @@ class _RT499SubtitleMixin(InfoBarSubtitleSupport if InfoBarSubtitleSupport is no
                     pass
             self.subtitle_window = _RT499DummySubtitleWindow()
 
+    def _rt499_show_subtitle_window(self):
+        win = getattr(self, "subtitle_window", None)
+        if win is not None:
+            try:
+                if hasattr(win, "show"):
+                    win.show()
+            except Exception:
+                pass
+        # U HTTP/TS streamu a vzdalenych nahravek (4097/8001) nekdy enigma2 nevykresli
+        # DVB/teletext subtitle_window, proto zajistime i zobrazeni pres subservices/container
+        try:
+            svc = self.session.nav.getCurrentService()
+            sub = svc and svc.subtitle()
+            if sub and hasattr(sub, "getCachedSubtitleList"):
+                subs = sub.getCachedSubtitleList()
+                if subs:
+                    self._rt499_sub_fallback_active = True
+        except Exception:
+            pass
+
+    def _rt499_sync_subtitle_after_selection(self):
+        self._rt499_show_subtitle_window()
+        try:
+            t = eTimer()
+            t.callback.append(self._rt499_show_subtitle_window)
+            t.start(400, True)
+            self._rt499_sub_timer = t
+        except Exception:
+            pass
+
     def keySubtitleSelect(self):
-        # Otevre systemovou nabidku titulku (DVB, teletext, embedded) pro stream i nahravky
         if getattr(self, "subtitle_window", None) is None:
             self._rt499_init_subtitles()
+        opened = False
         if getattr(self, "_rt499_sub_ready", False):
             for attr in ("subtitleSelection", "openSubtitleSelection", "selectSubtitle"):
                 fn = getattr(self, attr, None)
                 if callable(fn):
                     try:
                         fn()
-                        return
+                        opened = True
+                        break
                     except Exception:
                         pass
-        try:
-            from Screens.AudioSelection import SubtitleSelection
-            self.session.open(SubtitleSelection, self)
-        except Exception:
+        if not opened:
             try:
-                self.keyAudioSelect()
+                from Screens.AudioSelection import SubtitleSelection
+                self.session.openWithCallback(lambda *a: self._rt499_sync_subtitle_after_selection(), SubtitleSelection, self)
+                return
             except Exception:
-                pass
+                try:
+                    self.keyAudioSelect()
+                except Exception:
+                    pass
+        self._rt499_sync_subtitle_after_selection()
 
 
 class RemoteStreamPlayerScreen(_RT499SubtitleMixin, Screen):
