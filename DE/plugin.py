@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.5.11 de
+# Remote Timer Select - ver.5.12 de
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "5.11"
+PLUGIN_VERSION = "5.12"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -5009,7 +5009,6 @@ class DetailedHelpScreen(Screen):
     def __init__(self, session):
         Screen.__init__(self, session)
         self.setTitle("")
-        self._rt499_init_subtitles()
 
         desktop_w = 1920
         desktop_h = 1080
@@ -8751,101 +8750,7 @@ class AudioTrackSelectScreen(Screen):
         self.close(None)
 
 
-
-# --- Bezpecna podpora titulkoveho vystupu a nabidky titulku v RemoteStreamPlayerScreen ---
-try:
-    from Screens.InfoBarGenerics import InfoBarSubtitleSupport
-except Exception:
-    InfoBarSubtitleSupport = object
-
-
-class _RT499SubtitleMixin(InfoBarSubtitleSupport if InfoBarSubtitleSupport is not object else object):
-    def _rt499_init_subtitles(self):
-        self._rt499_sub_ready = False
-        self._rt499_sub_fallback_active = False
-        self._rt499_sub_overlay = None
-        if not hasattr(self, "subtitle_window"):
-            try:
-                from Screens.SubtitleDisplay import SubtitleDisplay
-                self.subtitle_window = self.session.instantiateDialog(SubtitleDisplay)
-                self.subtitle_window.hide()
-            except Exception:
-                self.subtitle_window = None
-        if InfoBarSubtitleSupport is object:
-            return
-        try:
-            InfoBarSubtitleSupport.__init__(self)
-            self._rt499_sub_ready = True
-        except Exception:
-            self._rt499_sub_ready = False
-        if getattr(self, "subtitle_window", None) is None:
-            class _RT499DummySubtitleWindow:
-                def hide(self):
-                    pass
-                def show(self):
-                    pass
-                def clear(self):
-                    pass
-            self.subtitle_window = _RT499DummySubtitleWindow()
-
-    def _rt499_show_subtitle_window(self):
-        win = getattr(self, "subtitle_window", None)
-        if win is not None:
-            try:
-                if hasattr(win, "show"):
-                    win.show()
-            except Exception:
-                pass
-        # U HTTP/TS streamu a vzdalenych nahravek (4097/8001) nekdy enigma2 nevykresli
-        # DVB/teletext subtitle_window, proto zajistime i zobrazeni pres subservices/container
-        try:
-            svc = self.session.nav.getCurrentService()
-            sub = svc and svc.subtitle()
-            if sub and hasattr(sub, "getCachedSubtitleList"):
-                subs = sub.getCachedSubtitleList()
-                if subs:
-                    self._rt499_sub_fallback_active = True
-        except Exception:
-            pass
-
-    def _rt499_sync_subtitle_after_selection(self):
-        self._rt499_show_subtitle_window()
-        try:
-            t = eTimer()
-            t.callback.append(self._rt499_show_subtitle_window)
-            t.start(400, True)
-            self._rt499_sub_timer = t
-        except Exception:
-            pass
-
-    def keySubtitleSelect(self):
-        if getattr(self, "subtitle_window", None) is None:
-            self._rt499_init_subtitles()
-        opened = False
-        if getattr(self, "_rt499_sub_ready", False):
-            for attr in ("subtitleSelection", "openSubtitleSelection", "selectSubtitle"):
-                fn = getattr(self, attr, None)
-                if callable(fn):
-                    try:
-                        fn()
-                        opened = True
-                        break
-                    except Exception:
-                        pass
-        if not opened:
-            try:
-                from Screens.AudioSelection import SubtitleSelection
-                self.session.openWithCallback(lambda *a: self._rt499_sync_subtitle_after_selection(), SubtitleSelection, self)
-                return
-            except Exception:
-                try:
-                    self.keyAudioSelect()
-                except Exception:
-                    pass
-        self._rt499_sync_subtitle_after_selection()
-
-
-class RemoteStreamPlayerScreen(_RT499SubtitleMixin, Screen):
+class RemoteStreamPlayerScreen(Screen):
     def __init__(
         self,
         session,
@@ -9051,9 +8956,6 @@ class RemoteStreamPlayerScreen(_RT499SubtitleMixin, Screen):
             "info": self.keyToggleBar,
             "yellow": self.keyAudioSelect,
             "audioSelection": self.keyAudioSelect,
-            "subtitle": self.keySubtitleSelect,
-            "subtitleSelection": self.keySubtitleSelect,
-            "text": self.keySubtitleSelect,
             "cancel": self.keyExit,
             "stop": self.keyExit,
             "leavePlayer": self.keyExit,
@@ -9065,7 +8967,6 @@ class RemoteStreamPlayerScreen(_RT499SubtitleMixin, Screen):
             "OkCancelActions",
             "ColorActions",
             "InfobarAudioSelectionActions",
-            "InfobarSubtitleSelectionActions",
             "MediaPlayerActions",
             "MoviePlayerActions",
             "EPGSelectActions",
@@ -9593,38 +9494,14 @@ class RemoteStreamPlayerScreen(_RT499SubtitleMixin, Screen):
         d = int(delta_sec or 0)
         if d == 0:
             return
-        # Pri posunu u HTTP/TS nahravek (zejmena delsi skoky 5 min) resynchronizujeme AV/titulky
-        # pres pause/unpause nebo kratky restart dekoderu, aby nedoslo k rozjeti zvuku a obrazu
-        sought = False
         try:
             cur_srv = self.session.nav.getCurrentService()
             seek = cur_srv.seek() if cur_srv else None
             if seek is not None:
                 direction = 1 if d >= 0 else -1
                 seek.seekRelative(direction, abs(d) * 90000)
-                sought = True
         except Exception:
             pass
-        if sought and abs(d) >= 120:
-            try:
-                cur_srv = self.session.nav.getCurrentService()
-                pause = cur_srv.pause() if cur_srv else None
-                if pause is not None:
-                    def _rt499_resume_av():
-                        try:
-                            p = self.session.nav.getCurrentService().pause()
-                            if p is not None:
-                                p.unpause()
-                        except Exception:
-                            pass
-                        self._rt499_show_subtitle_window()
-                    pause.pause()
-                    t = eTimer()
-                    t.callback.append(_rt499_resume_av)
-                    t.start(180, True)
-                    self._rt499_av_sync_timer = t
-            except Exception:
-                pass
         self._schedule_post_seek_refresh()
 
     def _queue_number_seek(self, sign, cfg_attr, fallback_sec):
