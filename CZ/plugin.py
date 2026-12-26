@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.5.12 cz
+# Remote Timer Select - ver.5.13 cz
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "5.12"
+PLUGIN_VERSION = "5.13"
 PLUGIN_LANG = "CZ"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -8780,6 +8780,7 @@ class RemoteStreamPlayerScreen(Screen):
         self._eof_handled = False
         self._eof_overrun_ticks = 0
         self._eof_stall_ticks = 0
+        self._seek_guard_until = 0.0
         self._last_play_pos_s = -1
         self._last_valid_pos_s = -1
         self._last_play_len_s = -1
@@ -9211,6 +9212,7 @@ class RemoteStreamPlayerScreen(Screen):
             self._playback_started
             and not self._paused
             and self._pending_seek_sec == 0
+            and time.monotonic() >= float(getattr(self, "_seek_guard_until", 0.0))
             and len_s > 5
             and pos_s >= 0
         ):
@@ -9488,12 +9490,52 @@ class RemoteStreamPlayerScreen(Screen):
         d = int(delta_sec or 0)
         if d == 0:
             return
+        self._eof_overrun_ticks = 0
+        self._eof_stall_ticks = 0
+        # Kratka ochrana po posunu, aby se pri ustaleni bufferu nespustil falesny EOF
+        self._seek_guard_until = time.monotonic() + 4.0
         try:
             cur_srv = self.session.nav.getCurrentService()
             seek = cur_srv.seek() if cur_srv else None
             if seek is not None:
-                direction = 1 if d >= 0 else -1
-                seek.seekRelative(direction, abs(d) * 90000)
+                pos_s = -1
+                len_s = -1
+                try:
+                    pos_r = seek.getPlayPosition()
+                    if pos_r and pos_r[0] == 0 and pos_r[1] >= 0:
+                        pos_s = int(pos_r[1] // 90000)
+                except Exception:
+                    pass
+                try:
+                    len_r = seek.getLength()
+                    if len_r and len_r[0] == 0 and len_r[1] > 0:
+                        len_s = int(len_r[1] // 90000)
+                except Exception:
+                    pass
+                if pos_s < 0 and self._last_valid_pos_s >= 0:
+                    pos_s = int(self._last_valid_pos_s)
+                if len_s <= 0 and self._last_play_len_s > 0:
+                    len_s = int(self._last_play_len_s)
+
+                did_seek = False
+                if pos_s >= 0 and len_s > 5:
+                    max_target = max(0, len_s - 5)
+                    target_s = max(0, min(max_target, pos_s + d))
+                    if hasattr(seek, "seekTo"):
+                        try:
+                            seek.seekTo(int(target_s) * 90000)
+                            did_seek = True
+                        except Exception:
+                            did_seek = False
+                    if not did_seek:
+                        clamped_d = int(target_s - pos_s)
+                        if clamped_d != 0:
+                            direction = 1 if clamped_d >= 0 else -1
+                            seek.seekRelative(direction, abs(clamped_d) * 90000)
+                            did_seek = True
+                if not did_seek:
+                    direction = 1 if d >= 0 else -1
+                    seek.seekRelative(direction, abs(d) * 90000)
         except Exception:
             pass
         self._schedule_post_seek_refresh()
