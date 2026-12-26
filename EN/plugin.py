@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.5.08 en
+# Remote Timer Select - ver.5.09 en
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "5.08"
+PLUGIN_VERSION = "5.09"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -8746,7 +8746,7 @@ class AudioTrackSelectScreen(Screen):
 
 
 
-# --- Podpora titulkoveho vystupu a nabidky titulku v RemoteStreamPlayerScreen ---
+# --- Bezpecna podpora titulkoveho vystupu a nabidky titulku v RemoteStreamPlayerScreen ---
 try:
     from Screens.InfoBarGenerics import InfoBarSubtitleSupport
 except Exception:
@@ -8756,6 +8756,14 @@ except Exception:
 class _RT499SubtitleMixin(InfoBarSubtitleSupport if InfoBarSubtitleSupport is not object else object):
     def _rt499_init_subtitles(self):
         self._rt499_sub_ready = False
+        # Zajisti existenci subtitle_window atributu (InfoBarSubtitleSupport v OpenATV 8.0 ho ocekava)
+        if not hasattr(self, "subtitle_window"):
+            try:
+                from Screens.SubtitleDisplay import SubtitleDisplay
+                self.subtitle_window = self.session.instantiateDialog(SubtitleDisplay)
+                self.subtitle_window.hide()
+            except Exception:
+                self.subtitle_window = None
         if InfoBarSubtitleSupport is object:
             return
         try:
@@ -8763,9 +8771,21 @@ class _RT499SubtitleMixin(InfoBarSubtitleSupport if InfoBarSubtitleSupport is no
             self._rt499_sub_ready = True
         except Exception:
             self._rt499_sub_ready = False
+        # Pojistka proti chybejicimu subtitle_window pri enableSubtitle
+        if getattr(self, "subtitle_window", None) is None:
+            class _RT499DummySubtitleWindow:
+                def hide(self):
+                    pass
+                def show(self):
+                    pass
+                def clear(self):
+                    pass
+            self.subtitle_window = _RT499DummySubtitleWindow()
 
     def keySubtitleSelect(self):
         # Otevre systemovou nabidku titulku (DVB, teletext, embedded) pro stream i nahravky
+        if getattr(self, "subtitle_window", None) is None:
+            self._rt499_init_subtitles()
         if getattr(self, "_rt499_sub_ready", False):
             for attr in ("subtitleSelection", "openSubtitleSelection", "selectSubtitle"):
                 fn = getattr(self, attr, None)
