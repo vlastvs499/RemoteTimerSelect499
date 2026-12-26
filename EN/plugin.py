@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.5.15 en
+# Remote Timer Select - ver.5.16 en
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "5.15"
+PLUGIN_VERSION = "5.16"
 PLUGIN_LANG = "EN"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -8744,209 +8744,6 @@ class AudioTrackSelectScreen(Screen):
         self.close(None)
 
 
-
-# --- Nativni OpenATV MoviePlayer pro dokoncene nahravky (stabilni posun, zvuk i titulky) ---
-try:
-    from Screens.InfoBar import MoviePlayer as _E2MoviePlayer
-except Exception:
-    _E2MoviePlayer = None
-
-
-if _E2MoviePlayer is not None:
-    class RT499NativeMoviePlayer(_E2MoviePlayer):
-        def __init__(
-            self,
-            session,
-            service,
-            resume_sec=0,
-            resume_timer_item=None,
-            resume_ts_path="",
-        ):
-            self._rt499_resume_target_sec = max(0, int(resume_sec or 0))
-            self._rt499_resume_applied = (self._rt499_resume_target_sec <= 0)
-            self._rt499_resume_timer_item = resume_timer_item
-            self._rt499_resume_ts_path = str(resume_ts_path or "")
-            self._rt499_resume_saved = False
-            self._rt499_resume_timer = None
-            self._rt499_pos_track_timer = None
-            self._rt499_resume_tries = 0
-            self._rt499_resume_seek_sent = False
-            self._rt499_last_valid_pos_s = -1
-            self._rt499_last_valid_len_s = -1
-            _E2MoviePlayer.__init__(self, session, service)
-            self.skinName = ["MoviePlayer", "InfoBar"]
-            self.onClose.append(self._rt499_on_close)
-            self._rt499_start_pos_tracker()
-            if not self._rt499_resume_applied:
-                self._rt499_schedule_resume_seek(600)
-
-        def _rt499_stop_resume_timer(self):
-            if self._rt499_resume_timer is not None:
-                try:
-                    self._rt499_resume_timer.stop()
-                except Exception:
-                    pass
-                self._rt499_resume_timer = None
-
-        def _rt499_stop_pos_tracker(self):
-            if self._rt499_pos_track_timer is not None:
-                try:
-                    self._rt499_pos_track_timer.stop()
-                except Exception:
-                    pass
-                self._rt499_pos_track_timer = None
-
-        def _rt499_start_pos_tracker(self):
-            self._rt499_stop_pos_tracker()
-            try:
-                self._rt499_pos_track_timer = eTimer()
-                self._rt499_pos_track_timer.callback.append(self._rt499_poll_pos)
-                self._rt499_pos_track_timer.start(1000, False)
-            except Exception:
-                self._rt499_pos_track_timer = None
-
-        def _rt499_read_pos_len(self):
-            pos_s = -1
-            len_s = -1
-            try:
-                cur_srv = self.session.nav.getCurrentService()
-                seek = cur_srv.seek() if cur_srv else None
-                if seek is not None:
-                    pos_r = seek.getPlayPosition()
-                    len_r = seek.getLength()
-                    if pos_r and pos_r[0] == 0 and pos_r[1] >= 0:
-                        pos_s = int(pos_r[1] // 90000)
-                    if len_r and len_r[0] == 0 and len_r[1] > 0:
-                        len_s = int(len_r[1] // 90000)
-            except Exception:
-                pass
-            return pos_s, len_s
-
-        def _rt499_poll_pos(self):
-            if self._rt499_resume_saved:
-                return
-            pos_s, len_s = self._rt499_read_pos_len()
-            if len_s > 0:
-                self._rt499_last_valid_len_s = len_s
-            # Pokud jeste nebyl dokoncen resume skok, neprepisujeme posledni pozici nulou ze startu
-            if pos_s >= 0:
-                if self._rt499_resume_applied or pos_s >= 5:
-                    self._rt499_last_valid_pos_s = pos_s
-
-        def _rt499_schedule_resume_seek(self, delay_ms=500):
-            self._rt499_stop_resume_timer()
-            try:
-                self._rt499_resume_timer = eTimer()
-                self._rt499_resume_timer.callback.append(self._rt499_try_resume_seek)
-                self._rt499_resume_timer.start(int(delay_ms), True)
-            except Exception:
-                self._rt499_resume_timer = None
-
-        def _rt499_try_resume_seek(self):
-            self._rt499_stop_resume_timer()
-            if self._rt499_resume_applied or self._rt499_resume_target_sec <= 0:
-                return
-            self._rt499_resume_tries += 1
-            try:
-                cur_srv = self.session.nav.getCurrentService()
-                seek = cur_srv.seek() if cur_srv else None
-                if seek is not None:
-                    pos_s, len_s = self._rt499_read_pos_len()
-                    target_s = int(self._rt499_resume_target_sec)
-                    if len_s > 5:
-                        target_s = max(0, min(len_s - 5, target_s))
-                    # Overeni, zda uz skok sedl k cilove pozici
-                    if self._rt499_resume_seek_sent and pos_s >= 0 and abs(pos_s - target_s) <= 15:
-                        self._rt499_resume_applied = True
-                        self._rt499_last_valid_pos_s = pos_s
-                        return
-                    # Pockame, az prehravac opravdu bezi (ma delku nebo bezi cas), pak skocime
-                    ready = (pos_s >= 0 and (len_s > 0 or pos_s > 0 or self._rt499_resume_tries >= 4))
-                    if ready:
-                        did_seek = False
-                        if hasattr(seek, "seekTo"):
-                            try:
-                                seek.seekTo(int(target_s) * 90000)
-                                did_seek = True
-                            except Exception:
-                                did_seek = False
-                        if not did_seek and pos_s >= 0:
-                            delta = int(target_s - pos_s)
-                            if delta != 0:
-                                direction = 1 if delta >= 0 else -1
-                                seek.seekRelative(direction, abs(delta) * 90000)
-                                did_seek = True
-                        if did_seek:
-                            self._rt499_resume_seek_sent = True
-                            if self._rt499_resume_tries < 16:
-                                self._rt499_schedule_resume_seek(700)
-                            else:
-                                self._rt499_resume_applied = True
-                            return
-            except Exception:
-                pass
-            if self._rt499_resume_tries < 16:
-                self._rt499_schedule_resume_seek(500)
-            else:
-                self._rt499_resume_applied = True
-
-        def _rt499_save_resume(self, finished=False):
-            if self._rt499_resume_saved or self._rt499_resume_timer_item is None:
-                return
-            pos_s, len_s = self._rt499_read_pos_len()
-            if pos_s < 0 or (pos_s == 0 and self._rt499_last_valid_pos_s > 5):
-                pos_s = self._rt499_last_valid_pos_s
-            if len_s <= 0 and self._rt499_last_valid_len_s > 0:
-                len_s = self._rt499_last_valid_len_s
-            if len_s <= 0:
-                try:
-                    b_ts = int(self._rt499_resume_timer_item.get("begin") or 0)
-                    e_ts = int(self._rt499_resume_timer_item.get("end") or 0)
-                    if b_ts > 0 and e_ts > b_ts:
-                        len_s = e_ts - b_ts
-                except Exception:
-                    pass
-            if (
-                not finished
-                and not self._rt499_resume_applied
-                and self._rt499_resume_target_sec > 0
-                and pos_s < 5
-            ):
-                self._rt499_resume_saved = True
-                return
-            self._rt499_resume_saved = True
-            try:
-                _store_rec_resume_for_timer(
-                    self._rt499_resume_timer_item,
-                    max(0, pos_s),
-                    max(0, len_s),
-                    finished=bool(finished),
-                    resolved_ts_path=self._rt499_resume_ts_path,
-                )
-            except Exception:
-                pass
-
-        def _rt499_on_close(self):
-            self._rt499_stop_resume_timer()
-            self._rt499_stop_pos_tracker()
-            self._rt499_save_resume(finished=False)
-
-        def leavePlayer(self):
-            # Prime ukonceni zpet do pluginu bez systemoveho dotazu na smazani nahravky
-            self._rt499_stop_resume_timer()
-            self._rt499_stop_pos_tracker()
-            self._rt499_save_resume(finished=False)
-            self.close()
-
-        def doEofInternal(self, playing):
-            self._rt499_stop_resume_timer()
-            self._rt499_stop_pos_tracker()
-            self._rt499_save_resume(finished=True)
-            self.close()
-else:
-    RT499NativeMoviePlayer = None
-
-
 class RemoteStreamPlayerScreen(Screen):
     def __init__(
         self,
@@ -9720,34 +9517,28 @@ class RemoteStreamPlayerScreen(Screen):
                 if len_s <= 0 and self._last_play_len_s > 0:
                     len_s = int(self._last_play_len_s)
 
-                did_seek = False
+                # Omezeni cile tesne pred konec nahravky, vzdy cisty jeden seekRelative
+                eff_d = d
                 if pos_s >= 0 and len_s > 5:
                     max_target = max(0, len_s - 5)
                     target_s = max(0, min(max_target, pos_s + d))
-                    if hasattr(seek, "seekTo"):
-                        try:
-                            seek.seekTo(int(target_s) * 90000)
-                            did_seek = True
-                        except Exception:
-                            did_seek = False
-                    if not did_seek:
-                        clamped_d = int(target_s - pos_s)
-                        if clamped_d != 0:
-                            direction = 1 if clamped_d >= 0 else -1
-                            seek.seekRelative(direction, abs(clamped_d) * 90000)
-                            did_seek = True
-                if not did_seek:
-                    direction = 1 if d >= 0 else -1
-                    seek.seekRelative(direction, abs(d) * 90000)
+                    eff_d = int(target_s - pos_s)
+                if eff_d != 0:
+                    direction = 1 if eff_d >= 0 else -1
+                    seek.seekRelative(direction, abs(eff_d) * 90000)
         except Exception:
             pass
         self._schedule_post_seek_refresh()
 
-    def _queue_number_seek(self, sign, cfg_attr, fallback_sec):
+    def _queue_seek_delta(self, delta_sec):
         if not self.is_recording:
             return
-        step = self._get_e2_seek_seconds(cfg_attr, fallback_sec)
-        self._pending_seek_sec += (int(sign) * int(step))
+        d = int(delta_sec or 0)
+        if d == 0:
+            return
+        self._eof_overrun_ticks = 0
+        self._eof_stall_ticks = 0
+        self._pending_seek_sec += d
         self._stop_seek_commit_timer()
         if self._pending_seek_sec == 0:
             self._show_bar()
@@ -9756,10 +9547,16 @@ class RemoteStreamPlayerScreen(Screen):
         try:
             self._seek_commit_timer = eTimer()
             self._seek_commit_timer.callback.append(self._commit_pending_seek)
-            self._seek_commit_timer.start(700, True)
+            self._seek_commit_timer.start(800, True)
         except Exception:
             self._seek_commit_timer = None
             self._commit_pending_seek()
+
+    def _queue_number_seek(self, sign, cfg_attr, fallback_sec):
+        if not self.is_recording:
+            return
+        step = self._get_e2_seek_seconds(cfg_attr, fallback_sec)
+        self._queue_seek_delta(int(sign) * int(step))
 
     def _commit_pending_seek(self):
         self._stop_seek_commit_timer()
@@ -9773,15 +9570,8 @@ class RemoteStreamPlayerScreen(Screen):
         pass
 
     def _seek_relative(self, delta_sec):
-        if not self.is_recording:
-            return
-        d = int(delta_sec or 0)
-        self._eof_overrun_ticks = 0
-        self._eof_stall_ticks = 0
-        if self._pending_seek_sec != 0:
-            self._commit_pending_seek()
-        self._do_seek_now(d)
-        self._show_bar()
+        # Sipky uz nezahlcuji dekoder okamzitym skokem, ale scitaji posun na liste
+        self._queue_seek_delta(delta_sec)
 
     def _stop_play_delay_timer(self):
         if self._play_delay_timer is not None:
@@ -19156,28 +18946,6 @@ def start_timer_recording_playback(session, timer_item, on_finished=None):
         )
 
         def _open_player(start_sec):
-            if RT499NativeMoviePlayer is not None:
-                try:
-                    play_ref = _build_stream_sref(
-                        play_url,
-                        play_sref,
-                        is_file_stream=True,
-                    )
-                    try:
-                        play_ref.setName(play_title)
-                    except Exception:
-                        pass
-                    session.openWithCallback(
-                        _finish,
-                        RT499NativeMoviePlayer,
-                        play_ref,
-                        resume_sec=int(start_sec or 0),
-                        resume_timer_item=timer_item,
-                        resume_ts_path=ts_path,
-                    )
-                    return
-                except Exception:
-                    pass
             session.openWithCallback(
                 _finish,
                 RemoteStreamPlayerScreen,
