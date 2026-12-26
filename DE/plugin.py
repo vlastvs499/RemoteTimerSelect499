@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Remote Timer Select - ver.5.06 de
+# Remote Timer Select - ver.5.07 de
 import base64
 import calendar
 import ctypes
@@ -79,7 +79,7 @@ from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 
 # Verze pluginu
-PLUGIN_VERSION = "5.06"
+PLUGIN_VERSION = "5.07"
 PLUGIN_LANG = "DE"
 GITHUB_REPO = "vlastvs499/RemoteTimerSelect499"
 GITHUB_BRANCH = "main"
@@ -23482,7 +23482,6 @@ def _epg_refresh_abort():
     _EPG_REFRESH_STATE["plan"] = []
     if was_test:
         _reset_test_epg_refresh_flag()
-        _flush_pending_silent_mail()
 
 
 def _on_epg_refresh_nav_event(ev):
@@ -24017,6 +24016,7 @@ def on_session_start(reason, **kwargs):
         except Exception:
             _BOOT_RESUMED_TIMER_CHECK = None
         _reset_test_epg_refresh_flag()
+        _flush_pending_silent_mail()
         _start_update_restart_watcher()
         apply_plugin_enabled_state()
     elif reason == 1:
